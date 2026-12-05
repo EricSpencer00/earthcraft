@@ -1055,7 +1055,7 @@ class Worker:
             self.plan = prepare_scope(self.control, self.frame)
         # An atlas page plan (scripts/atlas_page.py) names its own tile root and per-page indexes;
         # the Chicago plan names neither and keeps tiles/v2 and the regional state indexes.
-        set_tile_root(self.plan.get('tile_prefix', 'tiles/v2'))
+        self.tile_root = set_tile_root(self.plan.get('tile_prefix', 'tiles/v2'))
         indexes = self.plan.get('indexes') or {}
         self.way_indexes = tuple(indexes.get('ways', WAY_INDEXES))
         self.footprint_index = indexes.get('footprints', FOOTPRINT_INDEX)
@@ -1074,6 +1074,10 @@ class Worker:
 
     def retire_lake(self, journal):
         """Open-water plan tiles are published as lake/v1 (built from bathymetry): never lease them."""
+        if getattr(self, 'tile_root', 'tiles/v2') != 'tiles/v2':
+            # lake/v1 lists Lake Michigan tiles by id in the Chicago frame. An atlas page reuses the
+            # same 'tx_tz' ids in its own frame, so matching them would retire unrelated tiles.
+            return
         try:
             commit = self.reader.head_revision()
             expected = self.reader.info([LAKE_INDEX], commit).get(LAKE_INDEX)

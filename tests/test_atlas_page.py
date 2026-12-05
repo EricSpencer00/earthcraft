@@ -109,6 +109,23 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(skip['state'], 'deferred')
 
 
+class LakeRetirementTests(unittest.TestCase):
+    def test_atlas_pages_never_match_the_chicago_lake_index(self):
+        import regional_generate
+
+        class Reader:
+            def head_revision(self):
+                raise AssertionError('an atlas page must not read the Chicago lake index')
+
+        class Journal:
+            def retire_tiles(self, *args, **kwargs):
+                raise AssertionError('an atlas page must not retire tiles as lake')
+
+        worker = mock.Mock(tile_root='tiles/atlas/ec1/b0865/c0309', reader=Reader(), tiles={'17_17': {}})
+        regional_generate.Worker.retire_lake(worker, Journal())
+        worker.log.assert_not_called()
+
+
 class OvertureTagTests(unittest.TestCase):
     def test_overture_tags_keep_osm_source_tags_and_map_classes(self):
         water = overture_ways.tags_for('base/type=water', {'source_tags': {'natural': 'water', 'water': 'lake'},
