@@ -109,6 +109,25 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(skip['state'], 'deferred')
 
 
+class CompletionEvidenceTests(unittest.TestCase):
+    def test_only_tiles_published_under_the_page_count_as_done(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = sqlite3.connect(Path(tmp) / 'jobs.sqlite')
+            db.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER, state TEXT, evidence TEXT)')
+            root = 'tiles/atlas/ec1/b0865/c0309'
+            db.executemany('INSERT INTO jobs VALUES (?,?,?,?)', [
+                ('1_1', 0, 'complete', root + '/1_1/receipts/sources.json'),
+                ('1_1', 1, 'complete', root + '/1_1/receipts/geometry.json'),
+                ('2_2', 1, 'complete', 'lake/v1/index.json'),
+                ('3_3', 1, 'failed', '/tmp/x'),
+                ('4_4', 2, 'complete', 'anything')])
+            db.commit()
+            db.close()
+            self.assertEqual(atlas_page.foreign_evidence(tmp, root), 1)
+            self.assertEqual(atlas_page.foreign_evidence(Path(tmp) / 'missing', root), 0)
+
+
 class LakeRetirementTests(unittest.TestCase):
     def test_atlas_pages_never_match_the_chicago_lake_index(self):
         import regional_generate

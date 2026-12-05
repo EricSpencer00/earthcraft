@@ -379,6 +379,20 @@ def open_stages(control):
     return dict(rows)
 
 
+def foreign_evidence(control, root):
+    """Completed lq stages whose evidence is not a tile published under this page's root.
+
+    A page is complete only when every finished tile was built and published here; any other
+    evidence (another plan's index, a local path) means something retired tiles it should not have."""
+    path = Path(control) / 'jobs.sqlite'
+    if not path.exists():
+        return 0
+    with sqlite3.connect(path, timeout=20) as db:
+        return db.execute(f'SELECT count(*) FROM jobs WHERE stage IN ({",".join(map(str, LANE_STAGES))}) '
+                          "AND state='complete' AND coalesce(evidence,'') NOT LIKE ?",
+                          (root + '/%',)).fetchone()[0]
+
+
 # --------------------------------------------------------------------------
 # Run: pages until the time budget is spent
 
@@ -439,6 +453,14 @@ def run(args, log=print):
         code = run_generator(control, scratch, args, deadline, log=log)
         states = open_stages(control)
         unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed'))
+        foreign = foreign_evidence(control, page_root(address))
+        if states and unfinished == 0 and foreign:
+            record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles']), 'stages': states,
+                                          'foreign_evidence_stages': foreign})
+            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            log(json.dumps({'event': 'atlas_page_suspect', 'page': address.id, 'foreign_evidence_stages': foreign,
+                            'action': 'left active; stages were completed by evidence outside the page'}), flush=True)
+            break
         if states and unfinished == 0:
             failed = states.get('failed', 0)
             record_page(ledger, address, {'state': 'complete', 'tiles': len(plan['tiles']),
