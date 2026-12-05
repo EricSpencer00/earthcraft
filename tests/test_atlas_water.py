@@ -34,6 +34,16 @@ def square(x0, z0, x1, z1):
     return [(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)]
 
 
+class OceanFillTests(unittest.TestCase):
+    def test_ocean_layers_end_at_sea_level(self):
+        for min_y in (-64, -2032):
+            layers = atlas_water.ocean_layers(min_y)
+            self.assertEqual(min_y + sum(h for _, h in layers) - 1, 0)
+            self.assertEqual(layers[-1], ('water', -atlas_water.OCEAN_FILL_FLOOR_Y))
+        with self.assertRaises(ValueError):
+            atlas_water.ocean_layers(-16)
+
+
 class AtlasWaterTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -148,6 +158,29 @@ class WaterBuildTests(AtlasWaterTests):
         self.assertEqual(lake[68], 'air')
         island = columns[(25, 25)]
         self.assertNotIn('water', set(island.values()))
+
+    def test_sea_level_datum_frame_builds_in_the_full_range_with_ocean_fill(self):
+        import nbtlib
+        from metric_world import build
+        from verify_metric_world import verify
+        frame = FRAME | {'vertical_offset_m': 0, 'dimension_min_y': -2032, 'dimension_height': 4064,
+                         'unbuilt_fill': atlas_water.OCEAN_FILL}
+        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5):
+            atlas_water.apply(self.source, self.ways, frame, self.tmp.name)
+        (self.source / 'osm-ways.json').write_text('[]')
+        (self.source / 'cook-buildings-2022.json').write_text('{"features": []}')
+        world = Path(self.tmp.name) / 'world'
+        build(self.source, world, world_frame=frame)
+        verify(world)
+        report = json.loads((world / 'earthcraft.json').read_text())
+        self.assertEqual((report['dimension_min_y'], report['dimension_height']), (-2032, 4064))
+        self.assertEqual(report['unbuilt_fill'], 'ocean-v1')
+        generator = nbtlib.load(world / 'level.dat')['Data']['WorldGenSettings']['dimensions'][
+            'minecraft:overworld']['generator']['settings']
+        layers = [(str(l['block']), int(l['height'])) for l in generator['layers']]
+        self.assertEqual(layers[-1], ('minecraft:water', 40))
+        self.assertEqual(sum(h for _, h in layers), 2032 + 1)      # top layer ends at y 0: sea level
+        self.assertEqual(str(generator['biome']), 'minecraft:ocean')
 
     def test_an_all_sea_tile_spawns_on_the_surface_and_verifies(self):
         from metric_world import build

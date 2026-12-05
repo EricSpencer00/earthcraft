@@ -4,16 +4,16 @@ The atlas (global_projection.py, earthcraft-atlas-v1) splits the planet into ~16
 with its own transverse Mercator chart and page-local block coordinates. This tool turns one
 page into a regional plan the unchanged generator builds in its LQ lane:
 
-  frame     the page chart; west/north at the page's generation envelope, a vertical offset
-            sized from a terrain sample, the common 1024-block dimension
-  tiles     every 512 m tile of the envelope grid that touches the page's own area (its halo
-            belongs to its neighbours), sea tiles included; a page with no land at all is open
-            ocean and is not planned
-  water     sea and lake volumes from coastline polygons and bathymetry (atlas_water.py)
+  frame     the page chart; west/north at the page's generation envelope; y = metres above sea
+            level on every page (vertical offset 0), 1 block = 1 m, Minecraft's whole y -2032..2031
+  tiles     512 m tiles of the envelope grid that touch the page's own area (its halo belongs to
+            its neighbours) and hold land; all-sea tiles and open-ocean pages are not built: the
+            save's flat generator is sea up to y 0, so Minecraft colours them in
+  water     sea and lake volumes in built tiles from coastline polygons and bathymetry (atlas_water.py)
   indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
-  root      tiles/atlas/v2/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
+  root      tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
 
-Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v2/ec1/ledger.json on the
+Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v3/ec1/ledger.json on the
 dataset records each finished, empty or deferred page, so any runner resumes where the last
 stopped; a page's plan and index are published beside its tiles and reused, not rebuilt.
 
@@ -50,7 +50,7 @@ import atlas_water  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-ATLAS_ROOT = 'tiles/atlas/v2/ec1'   # v2: sea and lake water (atlas_water); v1 test tiles are superseded
+ATLAS_ROOT = 'tiles/atlas/v3/ec1'   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
 LEDGER = f'{ATLAS_ROOT}/ledger.json'
 LEDGER_SCHEMA = 'earthcraft-atlas-ledger-v1'
 PLAN_SCHEMA = 'earthcraft-atlas-page-plan-v1'
@@ -59,17 +59,16 @@ TILE_M = 512
 STRIDE_TILES = 36
 STRIDE_BLOCKS = STRIDE_TILES * TILE_M
 WORLD_LIMIT = 29_999_984
-DIMENSION_MIN_Y = -64
-DIMENSION_HEIGHT = 1024
-GROUND_Y = -44            # lowest sampled ground goes here: 20 m below it stays inside the dimension
-SEA_Y = 62                # where sea level sits on coastal pages: 125 blocks of sea depth below it
+DIMENSION_MIN_Y = -2032   # Minecraft's whole vertical range at 1 block = 1 m: y -2032 .. 2031
+DIMENSION_HEIGHT = 4064
+SEA_LEVEL_Y = 0           # one global datum: y = metres above mean sea level, on every page
 BUILDING_HEADROOM_M = 200  # above the highest sampled ground, for buildings
 SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
 TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
-SEA_M = -2.0               # a page whose every sample is below this is open ocean, not planned
+SEA_M = -2.0               # a tile whose every sample is below this is sea: Minecraft generates it
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
-DONE_STATES = ('complete', 'empty', 'deferred')
+DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
 
 
@@ -211,8 +210,9 @@ def plan_page(address, cache, *, seed=None):
     crs = manifest['projection']['wkt']
     if envelope['east'] - envelope['west'] > STRIDE_BLOCKS or envelope['north'] - envelope['south'] > STRIDE_BLOCKS:
         raise ValueError('Page envelope exceeds its save stride')
-    frame = {'crs': crs, 'west': envelope['west'], 'north': envelope['north'], 'vertical_offset_m': 0,
-             'dimension_min_y': DIMENSION_MIN_Y, 'dimension_height': DIMENSION_HEIGHT, 'atlas_page': address.id}
+    frame = {'crs': crs, 'west': envelope['west'], 'north': envelope['north'], 'vertical_offset_m': SEA_LEVEL_Y,
+             'dimension_min_y': DIMENSION_MIN_Y, 'dimension_height': DIMENSION_HEIGHT, 'atlas_page': address.id,
+             'unbuilt_fill': atlas_water.OCEAN_FILL}
     project = Transformer.from_crs(4326, crs, always_xy=True)
     owned = transform(project.transform, box(bounds['west'], bounds['south'], bounds['east'], bounds['north'])
                       .segmentize(0.01))
@@ -229,21 +229,20 @@ def plan_page(address, cache, *, seed=None):
                                    'source_bounds': [west - 32, north - TILE_M - 32, west + TILE_M + 32, north + 32],
                                    'world_offset_xz': [tx * TILE_M, tz * TILE_M]})
     elevations = sample_tiles(address, frame, candidates, cache)
-    if not any(elevations[tile['id']][1] > SEA_M for tile in candidates):
-        return None, {'state': 'empty', 'reason': 'open ocean: every tile samples below sea level'}
-    # A page with land keeps its sea tiles too: water is built from bathymetry (atlas_water).
-    tiles = candidates
+    # Sea level is y 0 and the save's flat generator is sea up to y 0 (atlas_water.ocean_layers), so a
+    # tile that is all sea costs nothing: it is not built or stored, Minecraft colours it in.
+    tiles = [tile for tile in candidates if elevations[tile['id']][1] > SEA_M]
+    if not tiles:
+        return None, {'state': 'sea', 'reason': 'open ocean: generated by Minecraft at sea level, nothing to build'}
     low = min(elevations[tile['id']][0] for tile in tiles)
     high = max(elevations[tile['id']][1] for tile in tiles)
-    # The lowest ground goes to GROUND_Y, but sea level never rises above SEA_Y: deeper sea floor is
-    # held above the dimension floor by atlas_water, not allowed to push the land up.
-    offset = GROUND_Y - math.floor(max(low, GROUND_Y - SEA_Y))
     top = DIMENSION_MIN_Y + DIMENSION_HEIGHT - 2
-    if high + offset + BUILDING_HEADROOM_M >= top:
-        return None, {'state': 'deferred', 'reason': f'relief {high - low:.0f} m exceeds the '
-                      f'{DIMENSION_HEIGHT}-block dimension with {BUILDING_HEADROOM_M} m building headroom',
+    # Only the top can overflow: no dry land lies below -2029 m, and sea floor deeper than that is held
+    # above the dimension floor by atlas_water and counted.
+    if high + SEA_LEVEL_Y + BUILDING_HEADROOM_M >= top:
+        return None, {'state': 'deferred', 'reason': f'ground up to {high:.0f} m does not fit under y {top} at '
+                      f'1 block = 1 m with {BUILDING_HEADROOM_M} m building headroom',
                       'elevation_range_m': [low, high]}
-    frame['vertical_offset_m'] = offset
     if seed is not None and atlas.address_for(*seed) == address:
         focus = atlas.page_coordinates(seed[0], seed[1], address)
         fx, fz = focus['x'], focus['z']
@@ -257,12 +256,12 @@ def plan_page(address, cache, *, seed=None):
         tile['sampled_elevation_m'] = list(elevations[tile['id']])
     tiles.sort(key=lambda tile: (tile['priority'], tile['id']))
     plan = {'schema': PLAN_SCHEMA, 'schema_version': 1,
-            'scope': f'Atlas page {address.id}: every tile of the page area, land and water; the halo belongs '
-                     'to neighbouring pages',
+            'scope': f'Atlas page {address.id}: tiles of the page area with land; all-sea tiles are generated '
+                     'by Minecraft at sea level; the halo belongs to neighbouring pages',
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
             'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
-            'water': atlas_water.VERSION, 'sea_level_y': offset,
+            'water': atlas_water.VERSION, 'sea_level_y': SEA_LEVEL_Y,
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
             'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
                       'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
@@ -270,7 +269,7 @@ def plan_page(address, cache, *, seed=None):
                       'terrain_sample': {'source': 'Mapzen Terrain Tiles on AWS (Terrarium)', 'zoom': TERRAIN_ZOOM,
                                          'samples_per_tile': SAMPLES_PER_TILE ** 2, 'range_m': [low, high],
                                          'sea_threshold_m': SEA_M,
-                                         'water_tiles': sum(elevations[t['id']][1] <= SEA_M for t in tiles)}},
+                                         'sea_tiles_generated_by_minecraft': len(candidates) - len(tiles)}},
             'quality_policy': 'LQ: terrain, Overture/OSM ways and buildings with presentation estimates',
             'llm_used': False, 'installed': False}
     return plan, None

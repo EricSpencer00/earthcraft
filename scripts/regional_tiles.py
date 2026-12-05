@@ -78,7 +78,7 @@ def tile_coords(tile):
     return int(match[1]), int(match[2])
 
 
-TILE_PREFIX = re.compile(r'tiles/v2|tiles/atlas/(v2/)?ec1/b\d{4}/c\d{4}')
+TILE_PREFIX = re.compile(r'tiles/v2|tiles/atlas/(v[23]/)?ec1/b\d{4}/c\d{4}')
 
 
 def set_prefix(prefix):

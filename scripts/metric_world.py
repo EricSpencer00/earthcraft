@@ -446,7 +446,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         _, _, world_height = vertical_layout(elevation, max_y)
     else:
         _,_,world_height,_=tile_layout(meta,elevation,world_frame,max_y)
-    min_y = -64
+    min_y = world_frame['dimension_min_y'] if world_frame is not None else -64
     destination.mkdir(parents=True)
     (destination/'region').mkdir()
     template = chunk_template(ROOT)
@@ -464,6 +464,14 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     d['WorldGenSettings']['generate_features'] = n.Byte(0)
     settings = d['WorldGenSettings']['dimensions']['minecraft:overworld']['generator']['settings']
     settings['layers'] = n.List[n.Compound]([n.Compound({'height':n.Int(1),'block':n.String('minecraft:air')})])
+    unbuilt_fill = (world_frame or {}).get('unbuilt_fill')
+    if unbuilt_fill is not None:  # atlas: sea level is y 0, so the generator colours in the ocean for free
+        import atlas_water
+        if unbuilt_fill != atlas_water.OCEAN_FILL:
+            raise ValueError(f'Unknown unbuilt fill {unbuilt_fill!r}')
+        settings['layers'] = n.List[n.Compound]([n.Compound({'height':n.Int(h),'block':n.String('minecraft:'+b)})
+                                                 for b,h in atlas_water.ocean_layers(min_y)])
+        settings['biome'] = n.String('minecraft:ocean')
     settings['structure_overrides'] = n.List[n.String]([])
     water_top = None
     spawn_surface = surface
@@ -669,7 +677,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             'spawn_rotation':[yaw,0],
             'coverage_edge':'Unscanned surroundings are void; use Human at spawn to return.',
         'dem_path':str((source/meta.get('elevation_raster','usgs-elevation.tif')).resolve()),
-        'vertical_offset_m':offset,'dimension_min_y':min_y,'dimension_height':world_height,
+        'vertical_offset_m':offset,'dimension_min_y':min_y,'dimension_height':world_height,**({'unbuilt_fill':unbuilt_fill,'unbuilt_fill_floor_y':atlas_water.OCEAN_FILL_FLOOR_Y} if unbuilt_fill else {}),
         'buildings':[{'county_objectid':b['id'],'height_m':b['height'],'base_y':b['low'],'roof_y':b['high'],
             'county_ground_m':b.get('county_ground_m'),'topology_ground_m':b.get('topology_ground_m')} for b in buildings],
         'skipped_county_buildings':county_skipped,'osm_incomplete_extrusions_replaced':len(skipped),

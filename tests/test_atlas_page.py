@@ -32,7 +32,7 @@ class AtlasPageTests(unittest.TestCase):
 
     def test_page_root_is_an_accepted_tile_root(self):
         root = atlas_page.page_root(atlas.address_for(*SF))
-        self.assertEqual(root, 'tiles/atlas/v2/ec1/b0865/c0309')
+        self.assertEqual(root, 'tiles/atlas/v3/ec1/b0865/c0309')
         try:
             self.assertEqual(regional_tiles.set_prefix(root), root)
             self.assertEqual(regional_tiles.tile_prefix('3_4'), root + '/3_4')
@@ -72,7 +72,7 @@ class AtlasPageTests(unittest.TestCase):
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
-    def test_plan_page_keeps_sea_tiles_and_sizes_the_vertical_offset(self):
+    def test_plan_page_builds_land_tiles_on_the_sea_level_datum(self):
         def fake_samples(address, frame, candidates, cache):
             # west half land (0..120 m), east half sea
             return {t['id']: ((0.0, 120.0) if t['tx'] < 17 else (-40.0, -5.0)) for t in candidates}
@@ -82,11 +82,14 @@ class AtlasPageTests(unittest.TestCase):
         self.assertIsNone(skip)
         self.assertEqual(plan['tile_prefix'], atlas_page.page_root(address))
         self.assertEqual(plan['indexes'], {'ways': ['overture-ways'], 'footprints': None})
-        self.assertTrue(any(tile['tx'] >= 17 for tile in plan['tiles']))
+        self.assertTrue(all(tile['tx'] < 17 for tile in plan['tiles']))   # sea tiles: Minecraft generates them
         self.assertEqual(plan['water'], 'sea-level-v1')
         frame = plan['frame']
-        self.assertEqual(frame['vertical_offset_m'], atlas_page.GROUND_Y + 40)  # the 40 m sea floor sits at GROUND_Y
-        self.assertEqual(plan['sea_level_y'], frame['vertical_offset_m'])
+        self.assertEqual(frame['vertical_offset_m'], 0)                    # y = metres above sea level
+        self.assertEqual((frame['dimension_min_y'], frame['dimension_height']), (-2032, 4064))
+        self.assertEqual(frame['unbuilt_fill'], 'ocean-v1')
+        self.assertEqual(plan['sea_level_y'], 0)
+        self.assertGreater(plan['atlas']['terrain_sample']['sea_tiles_generated_by_minecraft'], 0)
         self.assertEqual(frame['west'], plan['atlas']['envelope']['west'])
         self.assertEqual(frame['north'], plan['atlas']['envelope']['north'])
         tile = plan['tiles'][0]
@@ -94,19 +97,22 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(tile['north'], frame['north'] - tile['tz'] * 512)
         self.assertEqual(plan['tiles'], sorted(plan['tiles'], key=lambda t: (t['priority'], t['id'])))
 
-    def test_deep_sea_never_lifts_sea_level_above_sea_y(self):
+    def test_every_page_shares_one_datum(self):
         address = atlas.address_for(*SF)
-        fake = lambda a, f, c, cache: {t['id']: ((0.0, 80.0) if t['tx'] < 5 else (-3000.0, -900.0)) for t in c}
-        with mock.patch.object(atlas_page, 'sample_tiles', fake):
-            plan, _ = atlas_page.plan_page(address, self.cache)
-        self.assertEqual(plan['frame']['vertical_offset_m'], atlas_page.SEA_Y)
+        for low, high in ((0.0, 80.0), (1500.0, 1700.0), (-3000.0, 300.0)):
+            fake = lambda a, f, c, cache: {t['id']: (low, high) for t in c}
+            with mock.patch.object(atlas_page, 'sample_tiles', fake):
+                plan, skip = atlas_page.plan_page(address, self.cache)
+            self.assertIsNone(skip)
+            self.assertEqual(plan['frame']['vertical_offset_m'], 0)
 
     def test_plan_page_skips_open_water_and_defers_high_relief(self):
         address = atlas.address_for(*SF)
         with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (-900.0, -50.0) for t in c}):
             plan, skip = atlas_page.plan_page(address, self.cache)
         self.assertIsNone(plan)
-        self.assertEqual(skip['state'], 'empty')
+        self.assertEqual(skip['state'], 'sea')
+        self.assertIn('sea', atlas_page.DONE_STATES)
         with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (100.0, 2500.0) for t in c}):
             plan, skip = atlas_page.plan_page(address, self.cache)
         self.assertIsNone(plan)
