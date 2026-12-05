@@ -1,0 +1,521 @@
+"""Generate the whole Earth one atlas page at a time with the regional generator.
+
+The atlas (global_projection.py, earthcraft-atlas-v1) splits the planet into ~16 km pages, each
+with its own transverse Mercator chart and page-local block coordinates. This tool turns one
+page into a regional plan the unchanged generator builds in its LQ lane:
+
+  frame     the page chart; west/north at the page's generation envelope, a vertical offset
+            sized from a terrain sample, the common 1024-block dimension
+  tiles     512 m tiles of the envelope grid that touch the page's own area (its halo belongs
+            to its neighbours) and hold land: tiles wholly below sea level are not planned
+  indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
+  root      tiles/atlas/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
+
+Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/ec1/ledger.json on the
+dataset records each finished, empty or deferred page, so any runner resumes where the last
+stopped; a page's plan and index are published beside its tiles and reused, not rebuilt.
+
+  atlas_page.py page --lonlat LON LAT                    the page and its manifest
+  atlas_page.py next [--count N]                         the next pages to build
+  atlas_page.py plan --page ec1/b0865/c0309 --out DIR    plan one page locally (no upload)
+  atlas_page.py run --budget-minutes 50 --workers 2      build pages until the budget is spent
+
+Placement: every page also records save_offset_blocks, a fixed position for page (b, c) in one
+Minecraft save. Pages sit on an 18,432-block (36-region) grid: x from the column's offset from
+the band's middle column, z from the band's offset from the equator band. The whole Earth fits
+inside the +/-29,999,984-block world border.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+
+import numpy as np
+from pyproj import Transformer
+from shapely.geometry import box
+from shapely.ops import transform
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import global_projection as atlas  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+ATLAS_ROOT = 'tiles/atlas/ec1'
+LEDGER = f'{ATLAS_ROOT}/ledger.json'
+LEDGER_SCHEMA = 'earthcraft-atlas-ledger-v1'
+PLAN_SCHEMA = 'earthcraft-atlas-page-plan-v1'
+SEEDS = ROOT / 'configs' / 'atlas-seeds.json'
+TILE_M = 512
+STRIDE_TILES = 36
+STRIDE_BLOCKS = STRIDE_TILES * TILE_M
+WORLD_LIMIT = 29_999_984
+DIMENSION_MIN_Y = -64
+DIMENSION_HEIGHT = 1024
+GROUND_Y = -44            # lowest sampled ground goes here: 20 m below it stays inside the dimension
+BUILDING_HEADROOM_M = 200  # above the highest sampled ground, for buildings
+SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
+TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
+SEA_M = -2.0               # a tile whose every sample is below this is open water, not planned
+WEB_MERCATOR_LIMIT = 85.0
+WAY_INDEX = 'overture-ways'
+DONE_STATES = ('complete', 'empty', 'deferred')
+LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+# --------------------------------------------------------------------------
+# Pages
+
+
+def parse_page(text):
+    """'ec1/b0865/c0309', 'b0865/c0309' or '865,309' -> PageAddress."""
+    text = str(text).strip()
+    if ',' in text:
+        band, column = (int(part) for part in text.split(','))
+    else:
+        pieces = [p for p in text.split('/') if p and p != 'ec1']
+        if len(pieces) != 2 or pieces[0][0] != 'b' or pieces[1][0] != 'c':
+            raise ValueError(f'Page must look like ec1/bBBBB/cCCCC, not {text!r}')
+        band, column = int(pieces[0][1:]), int(pieces[1][1:])
+    if not 0 <= band < atlas.BAND_COUNT or not 0 <= column < atlas.columns_in_band(band):
+        raise ValueError(f'Page outside the atlas: {text!r}')
+    return atlas.PageAddress(band, column)
+
+
+def page_root(address):
+    return f'{ATLAS_ROOT}/b{address.band:04d}/c{address.column:04d}'
+
+
+def save_offset(address):
+    """Fixed block position of the page's frame origin in one save (see module docstring)."""
+    columns = atlas.columns_in_band(address.band)
+    x = (address.column - columns // 2) * STRIDE_BLOCKS
+    z = (atlas.BAND_COUNT // 2 - 1 - address.band) * STRIDE_BLOCKS
+    if abs(x) + STRIDE_BLOCKS >= WORLD_LIMIT or abs(z) + STRIDE_BLOCKS >= WORLD_LIMIT:
+        raise ValueError('Page placement outside the Minecraft world border')
+    return [x, z]
+
+
+def load_seeds(path=SEEDS):
+    seeds = json.loads(Path(path).read_text())['seeds']
+    if not seeds:
+        raise ValueError('At least one atlas seed is required')
+    return [(seed['id'], float(seed['lonlat'][0]), float(seed['lonlat'][1])) for seed in seeds]
+
+
+def _band_center_lat(band):
+    return atlas.band_latitudes(band)[1]
+
+
+def ring(lon, lat, k):
+    """Pages at Chebyshev distance k (in bands, and in columns of each band) from (lon, lat)."""
+    origin = atlas.address_for(lon, lat)
+    for band in range(origin.band - k, origin.band + k + 1):
+        if not 0 <= band < atlas.BAND_COUNT:
+            continue
+        columns = atlas.columns_in_band(band)
+        center = atlas.address_for(lon, _band_center_lat(band)).column
+        edge = abs(band - origin.band) == k
+        for offset in (range(-k, k + 1) if edge else (-k, k)):
+            if 2 * k + 1 > columns and abs(offset) > columns // 2:
+                continue
+            yield atlas.PageAddress(band, (center + offset) % columns)
+
+
+def page_order(seeds, *, max_ring=None):
+    """Every page once: ring 0 of each seed, then ring 1 of each seed, and so on."""
+    seen = set()
+    limit = max_ring if max_ring is not None else atlas.BAND_COUNT + max(
+        atlas.columns_in_band(b) for b in range(atlas.BAND_COUNT))
+    for k in range(limit + 1):
+        for _, lon, lat in seeds:
+            for address in ring(lon, lat, k):
+                if address not in seen:
+                    seen.add(address)
+                    yield address
+
+
+def next_pages(ledger, seeds, count=1):
+    pages = ledger.get('pages', {})
+    found = []
+    for address in page_order(seeds):
+        if pages.get(address.id, {}).get('state') in DONE_STATES:
+            continue
+        found.append(address)
+        if len(found) >= count:
+            break
+    return found
+
+
+# --------------------------------------------------------------------------
+# Terrain sample and plan
+
+
+def sample_tiles(address, frame, candidates, cache):
+    """{tile id: (min, max)} of Terrarium elevations on a SAMPLES_PER_TILE grid inside each tile."""
+    from PIL import Image
+    import aws_terrain
+    inverse = Transformer.from_crs(frame['crs'], 4326, always_xy=True)
+    step = TILE_M / SAMPLES_PER_TILE
+    offsets = (np.arange(SAMPLES_PER_TILE) + 0.5) * step
+    xs, ys, owners = [], [], []
+    for tile in candidates:
+        gx, gy = np.meshgrid(tile['west'] + offsets, tile['north'] - offsets)
+        xs.append(gx.ravel())
+        ys.append(gy.ravel())
+        owners.extend([tile['id']] * gx.size)
+    lon, lat = inverse.transform(np.concatenate(xs), np.concatenate(ys))
+    lon, lat = np.asarray(lon), np.asarray(lat)
+    px, py = aws_terrain.tile_pixels(lon, lat, TERRAIN_ZOOM)
+    values = np.full(lon.shape, np.nan)
+    pairs = np.unique(np.column_stack((px // 256, py // 256)), axis=0)
+    if len(pairs) > 256:
+        raise ValueError('Terrain sample exceeds 256 source tiles')
+    for x, y in pairs:
+        path, _ = aws_terrain.fetch_tile(Path(cache), TERRAIN_ZOOM, int(x), int(y))
+        with Image.open(path) as image:
+            grid = aws_terrain.decode(np.asarray(image.convert('RGB')))
+        mask = (px // 256 == x) & (py // 256 == y)
+        values[mask] = grid[py[mask] % 256, px[mask] % 256]
+    if not np.isfinite(values).all():
+        raise ValueError('Missing terrain samples')
+    result = {}
+    owners = np.asarray(owners)
+    for tile in candidates:
+        chosen = values[owners == tile['id']]
+        result[tile['id']] = (float(chosen.min()), float(chosen.max()))
+    return result
+
+
+def plan_page(address, cache, *, seed=None):
+    """(plan, None) for a buildable page, or (None, {'state': ..., 'reason': ...}) for one to skip."""
+    manifest = atlas.page_manifest(address)
+    bounds = manifest['geographic_bounds']
+    if max(abs(bounds['south']), abs(bounds['north'])) > WEB_MERCATOR_LIMIT:
+        return None, {'state': 'deferred', 'reason': 'polar page: the terrain source stops at 85 degrees'}
+    envelope = manifest['generation']['envelope']
+    crs = manifest['projection']['wkt']
+    if envelope['east'] - envelope['west'] > STRIDE_BLOCKS or envelope['north'] - envelope['south'] > STRIDE_BLOCKS:
+        raise ValueError('Page envelope exceeds its save stride')
+    frame = {'crs': crs, 'west': envelope['west'], 'north': envelope['north'], 'vertical_offset_m': 0,
+             'dimension_min_y': DIMENSION_MIN_Y, 'dimension_height': DIMENSION_HEIGHT, 'atlas_page': address.id}
+    project = Transformer.from_crs(4326, crs, always_xy=True)
+    owned = transform(project.transform, box(bounds['west'], bounds['south'], bounds['east'], bounds['north'])
+                      .segmentize(0.01))
+    columns = math.ceil((envelope['east'] - envelope['west']) / TILE_M)
+    rows = math.ceil((envelope['north'] - envelope['south']) / TILE_M)
+    candidates = []
+    for tz in range(rows):
+        for tx in range(columns):
+            west, north = envelope['west'] + tx * TILE_M, envelope['north'] - tz * TILE_M
+            area = owned.intersection(box(west, north - TILE_M, west + TILE_M, north)).area
+            if area > 0:
+                candidates.append({'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': west, 'north': north,
+                                   'size': TILE_M, 'city_area_m2': area,
+                                   'source_bounds': [west - 32, north - TILE_M - 32, west + TILE_M + 32, north + 32],
+                                   'world_offset_xz': [tx * TILE_M, tz * TILE_M]})
+    elevations = sample_tiles(address, frame, candidates, cache)
+    tiles = [tile for tile in candidates if elevations[tile['id']][1] > SEA_M]
+    if not tiles:
+        return None, {'state': 'empty', 'reason': 'open water: every tile samples below sea level'}
+    low = min(elevations[tile['id']][0] for tile in tiles)
+    high = max(elevations[tile['id']][1] for tile in tiles)
+    offset = GROUND_Y - math.floor(low)
+    top = DIMENSION_MIN_Y + DIMENSION_HEIGHT - 2
+    if high + offset + BUILDING_HEADROOM_M >= top:
+        return None, {'state': 'deferred', 'reason': f'relief {high - low:.0f} m exceeds the '
+                      f'{DIMENSION_HEIGHT}-block dimension with {BUILDING_HEADROOM_M} m building headroom',
+                      'elevation_range_m': [low, high]}
+    frame['vertical_offset_m'] = offset
+    if seed is not None and atlas.address_for(*seed) == address:
+        focus = atlas.page_coordinates(seed[0], seed[1], address)
+        fx, fz = focus['x'], focus['z']
+    else:
+        fx = fz = None
+    for tile in tiles:
+        cx, cz = tile['tx'] * TILE_M + TILE_M / 2, tile['tz'] * TILE_M + TILE_M / 2
+        if fx is None:
+            fx, fz = (envelope['east'] - envelope['west']) / 2, (envelope['north'] - envelope['south']) / 2
+        tile['priority'] = (cx - fx) ** 2 + (cz - fz) ** 2
+        tile['sampled_elevation_m'] = list(elevations[tile['id']])
+    tiles.sort(key=lambda tile: (tile['priority'], tile['id']))
+    plan = {'schema': PLAN_SCHEMA, 'schema_version': 1,
+            'scope': f'Atlas page {address.id}: land tiles of the page area; the halo belongs to neighbouring pages',
+            'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
+            'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
+            'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
+            'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
+            'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
+                      'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
+                      'save_stride_blocks': STRIDE_BLOCKS, 'proj_version': manifest['proj_version'],
+                      'terrain_sample': {'source': 'Mapzen Terrain Tiles on AWS (Terrarium)', 'zoom': TERRAIN_ZOOM,
+                                         'samples_per_tile': SAMPLES_PER_TILE ** 2, 'range_m': [low, high],
+                                         'sea_threshold_m': SEA_M, 'water_tiles_skipped': len(candidates) - len(tiles)}},
+            'quality_policy': 'LQ: terrain, Overture/OSM ways and buildings with presentation estimates',
+            'llm_used': False, 'installed': False}
+    return plan, None
+
+
+def way_window(plan):
+    """WGS84 box around the page's generation envelope (plus the tile halo) for the way crop."""
+    envelope = plan['atlas']['envelope']
+    inverse = Transformer.from_crs(plan['frame']['crs'], 4326, always_xy=True)
+    shape = transform(inverse.transform, box(envelope['west'] - 64, envelope['south'] - 64,
+                                             envelope['east'] + 64, envelope['north'] + 64).segmentize(500))
+    return list(shape.bounds)
+
+
+# --------------------------------------------------------------------------
+# Dataset state
+
+
+def reader(repo):
+    from hf_store import DatasetReader
+    return DatasetReader(repo)
+
+
+def read_json(dataset, path):
+    try:
+        return json.loads(dataset.read(path, limit=64 * 2**20))
+    except FileNotFoundError:
+        return None
+
+
+def publish(paths_root, dest, *, repo, scratch, python=sys.executable, min_free='8GiB'):
+    """Upload a small local folder to dest/ with hf_store (verified, ledgered commits)."""
+    env = dict(os.environ)
+    env.setdefault('HF_TOKEN', 'proxy-injected')  # cloud sessions: the network proxy supplies the real token
+    command = [str(python), str(ROOT / 'scripts' / 'hf_store.py'), '--repo', repo, '--scratch', str(scratch),
+               '--cap', '6GiB', '--min-free', min_free, 'push-files', '--src', str(paths_root), '--dest', dest]
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'hf_store push-files {dest} failed: {result.stderr[-2000:]}')
+    return result.stdout
+
+
+def record_page(ledger, address, entry):
+    ledger.setdefault('pages', {})[address.id] = {**entry, 'updated_utc': utc_now()}
+    ledger['schema'], ledger['updated_utc'] = LEDGER_SCHEMA, utc_now()
+
+
+def save_ledger(ledger, *, repo, scratch, python):
+    staging = Path(scratch) / 'ledger'
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    (staging / 'ledger.json').write_text(json.dumps(ledger, indent=1, sort_keys=True))
+    publish(staging, ATLAS_ROOT, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+    shutil.rmtree(staging, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# Prepare one page's control directory
+
+
+def prepare_page(address, control, cache, *, dataset, repo, scratch, python, seed=None, log=print):
+    """Control dir with plan.json, frame.json and indexes/, from the dataset if published, else built.
+
+    Returns (plan, skip): skip is a ledger entry when the page has nothing to build."""
+    control = Path(control)
+    root = page_root(address)
+    indexes = control / 'indexes'
+    if (control / 'plan.json').exists() and (indexes / f'{WAY_INDEX}.sqlite').exists():
+        return json.loads((control / 'plan.json').read_text()), None
+    control.mkdir(parents=True, exist_ok=True)
+    published = read_json(dataset, f'{root}/plan.json')
+    if published is not None:
+        plan = published
+        remote = dataset.info([f'{root}/indexes/{WAY_INDEX}.sqlite', f'{root}/indexes/{WAY_INDEX}.json'])
+        if len(remote) == 2:
+            for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+                dataset.download(f'{root}/indexes/{name}', indexes / name, expected=remote[f'{root}/indexes/{name}'])
+            log(json.dumps({'event': 'atlas_page_fetched', 'page': address.id, 'tiles': len(plan['tiles'])}), flush=True)
+    else:
+        started = time.time()
+        plan, skip = plan_page(address, cache, seed=seed)
+        if skip is not None:
+            return None, skip
+        log(json.dumps({'event': 'atlas_page_planned', 'page': address.id, 'tiles': len(plan['tiles']),
+                        'vertical_offset_m': plan['frame']['vertical_offset_m'],
+                        'seconds': round(time.time() - started, 1)}), flush=True)
+    if not (indexes / f'{WAY_INDEX}.sqlite').exists():
+        import overture_ways
+        started = time.time()
+        receipt = overture_ways.build_index(way_window(plan), indexes / f'{WAY_INDEX}.sqlite', plan['frame']['crs'],
+                                            log=log)
+        log(json.dumps({'event': 'atlas_ways_indexed', 'page': address.id, 'ways': receipt['metadata']['ways'],
+                        'seconds': round(time.time() - started, 1)}), flush=True)
+        staging = Path(scratch) / 'page-publish'
+        shutil.rmtree(staging, ignore_errors=True)
+        (staging / 'indexes').mkdir(parents=True)
+        (staging / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+        for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+            os.link(indexes / name, staging / 'indexes' / name)
+        publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+        shutil.rmtree(staging, ignore_errors=True)
+        log(json.dumps({'event': 'atlas_page_published', 'page': address.id, 'root': root}), flush=True)
+    (control / 'plan.json').write_text(json.dumps(plan))
+    (control / 'frame.json').write_text(json.dumps(plan['frame']))
+    return plan, None
+
+
+def open_stages(control):
+    """{state: count} of the page's lq-lane jobs; empty before the first worker starts."""
+    path = Path(control) / 'jobs.sqlite'
+    if not path.exists():
+        return {}
+    with sqlite3.connect(path, timeout=20) as db:
+        rows = db.execute(f'SELECT state, count(*) FROM jobs WHERE stage IN ({",".join(map(str, LANE_STAGES))}) '
+                          'GROUP BY state').fetchall()
+    return dict(rows)
+
+
+# --------------------------------------------------------------------------
+# Run: pages until the time budget is spent
+
+
+def run_generator(control, scratch, args, deadline, log=print):
+    """The regional supervisor on one page until its lq lane finishes or the deadline passes."""
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'))
+    env.setdefault('HF_TOKEN', 'proxy-injected')
+    command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_supervisor.py'),
+               '--control', str(control), '--frame', str(Path(control) / 'frame.json'),
+               '--scratch', str(scratch), '--lane', 'lq', '--workers', str(args.workers),
+               '--index-dir', str(Path(control) / 'indexes'), '--hf-python', str(args.hf_python or sys.executable),
+               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap, '--min-free', args.min_free,
+               '--tile-cap', args.tile_cap, '--batch-tiles', str(args.batch_tiles), '--min-memory', '1GiB']
+    logs = Path(control) / 'logs'
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / 'atlas-run.log').open('a') as out:
+        child = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        while child.poll() is None:
+            if time.time() >= deadline:
+                log(json.dumps({'event': 'atlas_budget_spent', 'action': 'stopping workers after their tile'}),
+                    flush=True)
+                os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=args.stop_grace)
+                except subprocess.TimeoutExpired:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+                break
+            time.sleep(10)
+    return child.returncode
+
+
+def run(args, log=print):
+    started = time.time()
+    deadline = started + args.budget_minutes * 60
+    seeds = load_seeds(args.seeds)
+    dataset = reader(args.repo)
+    work = Path(args.work).resolve()
+    scratch = work / 'scratch'
+    cache = work / 'terrain-sample-cache'
+    ledger = read_json(dataset, LEDGER) or {'schema': LEDGER_SCHEMA, 'pages': {}}
+    python = args.hf_python or sys.executable
+    pages_seen = 0
+    while time.time() < deadline - args.min_page_minutes * 60 and pages_seen < args.max_pages:
+        address = next_pages(ledger, seeds, 1)[0]
+        pages_seen += 1
+        control = work / 'pages' / address.id.replace('/', '-')
+        seed = next(((lon, lat) for _, lon, lat in seeds if atlas.address_for(lon, lat) == address), None)
+        plan, skip = prepare_page(address, control, cache, dataset=dataset, repo=args.repo, scratch=scratch,
+                                  python=python, seed=seed, log=log)
+        if skip is not None:
+            record_page(ledger, address, skip)
+            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
+            continue
+        record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
+        code = run_generator(control, scratch, args, deadline, log=log)
+        states = open_stages(control)
+        unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed'))
+        if states and unfinished == 0:
+            failed = states.get('failed', 0)
+            record_page(ledger, address, {'state': 'complete', 'tiles': len(plan['tiles']),
+                                          'failed_stages': failed})
+            log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed}), flush=True)
+            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            shutil.rmtree(control, ignore_errors=True)
+            continue
+        record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles']), 'stages': states})
+        save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+        log(json.dumps({'event': 'atlas_page_paused', 'page': address.id, 'supervisor_exit': code,
+                        'stages': states}), flush=True)
+        break
+    log(json.dumps({'event': 'atlas_run_done', 'pages': pages_seen,
+                    'minutes': round((time.time() - started) / 60, 1)}), flush=True)
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--repo', default='EricSpencer00/earthcraft')
+    parser.add_argument('--seeds', type=Path, default=SEEDS)
+    sub = parser.add_subparsers(dest='command', required=True)
+    page = sub.add_parser('page', help='the atlas page at a point, with its placement')
+    page.add_argument('--lonlat', nargs=2, type=float, required=True)
+    nxt = sub.add_parser('next', help='the next pages the ledger has not finished')
+    nxt.add_argument('--count', type=int, default=5)
+    plan = sub.add_parser('plan', help='plan one page into a local folder (no upload)')
+    plan.add_argument('--page', required=True)
+    plan.add_argument('--out', type=Path, required=True)
+    plan.add_argument('--cache', type=Path, default=ROOT / 'runs/scratch/atlas/terrain-sample-cache')
+    go = sub.add_parser('run', help='build pages until the time budget is spent')
+    go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
+    go.add_argument('--budget-minutes', type=float, default=50)
+    go.add_argument('--min-page-minutes', type=float, default=10,
+                    help='do not start another page with less time than this left')
+    go.add_argument('--max-pages', type=int, default=50, help='pages visited per run, skipped pages included')
+    go.add_argument('--workers', type=int, default=2)
+    go.add_argument('--hf-python', type=Path, default=None)
+    go.add_argument('--cache-cap', default='6GiB')
+    go.add_argument('--footprint-cap', default='24GiB')
+    go.add_argument('--min-free', default='8GiB')
+    go.add_argument('--tile-cap', default='4GiB')
+    go.add_argument('--batch-tiles', type=int, default=4)
+    go.add_argument('--stop-grace', type=float, default=600, help='seconds workers get to finish a tile and commit')
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    if args.command == 'page':
+        address = atlas.address_for(*args.lonlat)
+        manifest = atlas.page_manifest(address)
+        print(json.dumps({'page': address.id, 'root': page_root(address), 'save_offset_blocks': save_offset(address),
+                          'geographic_bounds': manifest['geographic_bounds'],
+                          'envelope': manifest['generation']['envelope']}, indent=1))
+        return 0
+    if args.command == 'next':
+        ledger = read_json(reader(args.repo), LEDGER) or {'pages': {}}
+        for address in next_pages(ledger, load_seeds(args.seeds), args.count):
+            print(address.id)
+        return 0
+    if args.command == 'plan':
+        address = parse_page(args.page)
+        plan, skip = plan_page(address, args.cache)
+        args.out.mkdir(parents=True, exist_ok=True)
+        if skip is not None:
+            print(json.dumps({'page': address.id, **skip}))
+            return 0
+        (args.out / 'plan.json').write_text(json.dumps(plan, indent=1))
+        (args.out / 'frame.json').write_text(json.dumps(plan['frame']))
+        print(json.dumps({'page': address.id, 'tiles': len(plan['tiles']),
+                          'vertical_offset_m': plan['frame']['vertical_offset_m'],
+                          'terrain': plan['atlas']['terrain_sample']}))
+        return 0
+    return run(args)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
