@@ -81,6 +81,8 @@ def worker_command(args, owner):
         command.append('--ground')
     if args.shard:
         command += ['--shard', '%d/%d' % args.shard]
+    if getattr(args, 'index_dir', None):
+        command += ['--index-dir', str(args.index_dir.resolve())]
     return low_priority(command + ['--nice', '0'], args.qos)
 
 
@@ -271,6 +273,7 @@ def build_parser():
     parser.add_argument('--shard', type=parse_shard, default=parse_shard(os.environ.get('EARTHCRAFT_SHARD')),
                         help='i/N: this machine\'s deterministic share of the plan (default EARTHCRAFT_SHARD)')
     parser.add_argument('--hf-python', type=Path, default=None)
+    parser.add_argument('--index-dir', type=Path, default=None, help='local per-page indexes (atlas pages)')
     parser.add_argument('--footprints', action='store_true')
     parser.add_argument('--trees', action='store_true', help='plant LiDAR trees into every delivered tile')
     parser.add_argument('--facades', action='store_true', help='keyless facade detail in every delivered tile')

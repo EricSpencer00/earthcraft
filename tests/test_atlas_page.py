@@ -1,0 +1,204 @@
+"""Atlas pages: addressing, placement, page order, planning and Overture tag mapping (offline)."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import atlas_page  # noqa: E402
+import global_projection as atlas  # noqa: E402
+import overture_ways  # noqa: E402
+import regional_tiles  # noqa: E402
+
+SF = (-122.4194, 37.7749)
+
+
+class AtlasPageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse_page_forms_agree(self):
+        address = atlas.address_for(*SF)
+        self.assertEqual(atlas_page.parse_page(address.id), address)
+        self.assertEqual(atlas_page.parse_page(address.id.removeprefix('ec1/')), address)
+        self.assertEqual(atlas_page.parse_page(f'{address.band},{address.column}'), address)
+        with self.assertRaises(ValueError):
+            atlas_page.parse_page('ec1/b9999/c0000')
+
+    def test_page_root_is_an_accepted_tile_root(self):
+        root = atlas_page.page_root(atlas.address_for(*SF))
+        self.assertEqual(root, 'tiles/atlas/v3/ec1/b0865/c0309')
+        try:
+            self.assertEqual(regional_tiles.set_prefix(root), root)
+            self.assertEqual(regional_tiles.tile_prefix('3_4'), root + '/3_4')
+            with self.assertRaises(ValueError):
+                regional_tiles.set_prefix('tiles/other')
+        finally:
+            regional_tiles.set_prefix('tiles/v2')
+        self.assertEqual(regional_tiles.tile_prefix('3_4'), 'tiles/v2/3_4')
+
+    def test_every_page_fits_the_world_border_on_a_region_grid(self):
+        for band in (0, atlas.BAND_COUNT // 2, atlas.BAND_COUNT - 1):
+            for column in (0, atlas.columns_in_band(band) - 1):
+                x, z = atlas_page.save_offset(atlas.PageAddress(band, column))
+                self.assertEqual((x % 512, z % 512), (0, 0))
+                self.assertLess(abs(x) + atlas_page.STRIDE_BLOCKS, atlas_page.WORLD_LIMIT)
+                self.assertLess(abs(z) + atlas_page.STRIDE_BLOCKS, atlas_page.WORLD_LIMIT)
+
+    def test_neighbouring_pages_never_share_a_placement(self):
+        a = atlas.address_for(*SF)
+        offsets = {tuple(atlas_page.save_offset(atlas.PageAddress(a.band + db, a.column + dc)))
+                   for db in (-1, 0, 1) for dc in (-1, 0, 1)}
+        self.assertEqual(len(offsets), 9)
+
+    def test_page_order_starts_at_the_first_seed_and_never_repeats(self):
+        seeds = [('sf', *SF), ('nyc', -74.0060, 40.7128)]
+        pages = list(atlas_page.page_order(seeds, max_ring=2))
+        self.assertEqual(pages[0], atlas.address_for(*SF))
+        self.assertEqual(pages[1], atlas.address_for(-74.0060, 40.7128))
+        self.assertEqual(len(pages), len(set(pages)))
+        self.assertEqual(len(pages), 2 * 25)
+
+    def test_next_pages_skip_finished_ones(self):
+        seeds = [('sf', *SF)]
+        first = atlas.address_for(*SF)
+        ledger = {'pages': {first.id: {'state': 'complete'}}}
+        self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        ledger['pages'][first.id]['state'] = 'active'
+        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+
+    def test_plan_page_builds_land_tiles_on_the_sea_level_datum(self):
+        def fake_samples(address, frame, candidates, cache):
+            # west half land (0..120 m), east half sea
+            return {t['id']: ((0.0, 120.0) if t['tx'] < 17 else (-40.0, -5.0)) for t in candidates}
+        address = atlas.address_for(*SF)
+        with mock.patch.object(atlas_page, 'sample_tiles', fake_samples):
+            plan, skip = atlas_page.plan_page(address, self.cache, seed=SF)
+        self.assertIsNone(skip)
+        self.assertEqual(plan['tile_prefix'], atlas_page.page_root(address))
+        self.assertEqual(plan['indexes'], {'ways': ['overture-ways'], 'footprints': None})
+        self.assertTrue(all(tile['tx'] < 17 for tile in plan['tiles']))   # sea tiles: Minecraft generates them
+        self.assertEqual(plan['water'], 'sea-level-v1')
+        frame = plan['frame']
+        self.assertEqual(frame['vertical_offset_m'], 0)                    # y = metres above sea level
+        self.assertEqual((frame['dimension_min_y'], frame['dimension_height']), (-2032, 4064))
+        self.assertEqual(frame['unbuilt_fill'], 'ocean-v1')
+        self.assertEqual(plan['sea_level_y'], 0)
+        self.assertGreater(plan['atlas']['terrain_sample']['sea_tiles_generated_by_minecraft'], 0)
+        self.assertEqual(frame['west'], plan['atlas']['envelope']['west'])
+        self.assertEqual(frame['north'], plan['atlas']['envelope']['north'])
+        tile = plan['tiles'][0]
+        self.assertEqual(tile['west'], frame['west'] + tile['tx'] * 512)
+        self.assertEqual(tile['north'], frame['north'] - tile['tz'] * 512)
+        self.assertEqual(plan['tiles'], sorted(plan['tiles'], key=lambda t: (t['priority'], t['id'])))
+
+    def test_every_page_shares_one_datum(self):
+        address = atlas.address_for(*SF)
+        for low, high in ((0.0, 80.0), (1500.0, 1700.0), (-3000.0, 300.0)):
+            fake = lambda a, f, c, cache: {t['id']: (low, high) for t in c}
+            with mock.patch.object(atlas_page, 'sample_tiles', fake):
+                plan, skip = atlas_page.plan_page(address, self.cache)
+            self.assertIsNone(skip)
+            self.assertEqual(plan['frame']['vertical_offset_m'], 0)
+
+    def test_plan_page_skips_open_water_and_defers_high_relief(self):
+        address = atlas.address_for(*SF)
+        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (-900.0, -50.0) for t in c}):
+            plan, skip = atlas_page.plan_page(address, self.cache)
+        self.assertIsNone(plan)
+        self.assertEqual(skip['state'], 'sea')
+        self.assertIn('sea', atlas_page.DONE_STATES)
+        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (100.0, 2500.0) for t in c}):
+            plan, skip = atlas_page.plan_page(address, self.cache)
+        self.assertIsNone(plan)
+        self.assertEqual(skip['state'], 'deferred')
+
+    def test_polar_pages_are_deferred(self):
+        plan, skip = atlas_page.plan_page(atlas.address_for(10.0, 88.0), self.cache)
+        self.assertIsNone(plan)
+        self.assertEqual(skip['state'], 'deferred')
+
+
+class CompletionEvidenceTests(unittest.TestCase):
+    def test_only_tiles_published_under_the_page_count_as_done(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = sqlite3.connect(Path(tmp) / 'jobs.sqlite')
+            db.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER, state TEXT, evidence TEXT)')
+            root = 'tiles/atlas/ec1/b0865/c0309'
+            db.executemany('INSERT INTO jobs VALUES (?,?,?,?)', [
+                ('1_1', 0, 'complete', root + '/1_1/receipts/sources.json'),
+                ('1_1', 1, 'complete', root + '/1_1/receipts/geometry.json'),
+                ('2_2', 1, 'complete', 'lake/v1/index.json'),
+                ('3_3', 1, 'failed', '/tmp/x'),
+                ('4_4', 2, 'complete', 'anything')])
+            db.commit()
+            db.close()
+            self.assertEqual(atlas_page.foreign_evidence(tmp, root), 1)
+            self.assertEqual(atlas_page.foreign_evidence(Path(tmp) / 'missing', root), 0)
+
+
+class LakeRetirementTests(unittest.TestCase):
+    def test_atlas_pages_never_match_the_chicago_lake_index(self):
+        import regional_generate
+
+        class Reader:
+            def head_revision(self):
+                raise AssertionError('an atlas page must not read the Chicago lake index')
+
+        class Journal:
+            def retire_tiles(self, *args, **kwargs):
+                raise AssertionError('an atlas page must not retire tiles as lake')
+
+        worker = mock.Mock(tile_root='tiles/atlas/ec1/b0865/c0309', reader=Reader(), tiles={'17_17': {}})
+        regional_generate.Worker.retire_lake(worker, Journal())
+        worker.log.assert_not_called()
+
+
+class OvertureTagTests(unittest.TestCase):
+    def test_overture_tags_keep_osm_source_tags_and_map_classes(self):
+        water = overture_ways.tags_for('base/type=water', {'source_tags': {'natural': 'water', 'water': 'lake'},
+                                                           'class': 'lake'})
+        self.assertEqual(water, {'natural': 'water', 'water': 'lake'})
+        self.assertEqual(overture_ways.tags_for('base/type=water', {'class': 'river'}), {'waterway': 'river'})
+        self.assertEqual(overture_ways.tags_for('base/type=land_use', {'class': 'park'}), {'leisure': 'park'})
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'land', 'subtype': 'land'}),
+                         {'earthcraft:land': 'land'})
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'islet', 'subtype': 'land',
+                                                                   'source_tags': {'place': 'islet'}}),
+                         {'earthcraft:land': 'islet'})
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'forest', 'subtype': 'forest'}),
+                         {'natural': 'wood'})
+        road = overture_ways.tags_for('transportation/type=segment', {
+            'subtype': 'road', 'class': 'primary', 'road_flags': [{'values': ['is_bridge'], 'between': None}]})
+        self.assertEqual(road, {'highway': 'primary', 'bridge': 'yes'})
+        self.assertIsNone(overture_ways.tags_for('transportation/type=segment', {'subtype': 'water', 'class': 'x'}))
+        building = overture_ways.tags_for('buildings/type=building', {
+            'class': None, 'height': 31.5, 'min_height': None, 'num_floors': 8, 'facade_material': 'brick',
+            'is_underground': False})
+        self.assertEqual(building, {'building': 'yes', 'height': '31.5', 'building:levels': '8',
+                                    'building:material': 'brick'})
+        self.assertIsNone(overture_ways.tags_for('buildings/type=building', {'is_underground': True}))
+
+    def test_overture_parts_split_multi_geometries(self):
+        from shapely.geometry import MultiPolygon, Polygon
+        shape = MultiPolygon([Polygon([(0, 0), (1, 0), (1, 1)]), Polygon([(2, 2), (3, 2), (3, 3)])])
+        parts = list(overture_ways.parts(shape))
+        self.assertEqual([p[0] for p in parts], ['#0', '#1'])
+        self.assertTrue(all(p[2] for p in parts))
+
+    def test_overture_holes_keep_lake_islands(self):
+        from shapely.geometry import Polygon
+        lake = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(4, 4), (6, 4), (6, 6), (4, 6)]])
+        rings = list(overture_ways.holes(lake))
+        self.assertEqual([r[0] for r in rings], ['~hole0'])
+        self.assertEqual(len(rings[0][1]), 5)
+
+
+if __name__ == '__main__':
+    unittest.main()

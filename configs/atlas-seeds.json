@@ -1,0 +1,26 @@
+{
+  "schema": "earthcraft-atlas-seeds-v1",
+  "note": "Atlas pages are built outward from these points in rings; each ring visits every seed in this order before the next ring starts. Chicago is built by the tiles/v2 regional plan and is not a seed.",
+  "seeds": [
+    {"id": "san-francisco", "name": "San Francisco, CA", "lonlat": [-122.4194, 37.7749]},
+    {"id": "new-york", "name": "New York, NY", "lonlat": [-74.0060, 40.7128]},
+    {"id": "mexico-city", "name": "Mexico City", "lonlat": [-99.1332, 19.4326]},
+    {"id": "sao-paulo", "name": "São Paulo", "lonlat": [-46.6333, -23.5505]},
+    {"id": "london", "name": "London", "lonlat": [-0.1276, 51.5072]},
+    {"id": "lagos", "name": "Lagos", "lonlat": [3.3792, 6.5244]},
+    {"id": "cairo", "name": "Cairo", "lonlat": [31.2357, 30.0444]},
+    {"id": "istanbul", "name": "Istanbul", "lonlat": [28.9784, 41.0082]},
+    {"id": "mumbai", "name": "Mumbai", "lonlat": [72.8777, 19.0760]},
+    {"id": "beijing", "name": "Beijing", "lonlat": [116.4074, 39.9042]},
+    {"id": "tokyo", "name": "Tokyo", "lonlat": [139.6917, 35.6895]},
+    {"id": "jakarta", "name": "Jakarta", "lonlat": [106.8456, -6.2088]},
+    {"id": "sydney", "name": "Sydney", "lonlat": [151.2093, -33.8688]},
+    {"id": "johannesburg", "name": "Johannesburg", "lonlat": [28.0473, -26.2041]},
+    {"id": "buenos-aires", "name": "Buenos Aires", "lonlat": [-58.3816, -34.6037]},
+    {"id": "los-angeles", "name": "Los Angeles, CA", "lonlat": [-118.2437, 34.0522]},
+    {"id": "toronto", "name": "Toronto", "lonlat": [-79.3832, 43.6532]},
+    {"id": "moscow", "name": "Moscow", "lonlat": [37.6173, 55.7558]},
+    {"id": "nairobi", "name": "Nairobi", "lonlat": [36.8219, -1.2921]},
+    {"id": "singapore", "name": "Singapore", "lonlat": [103.8198, 1.3521]}
+  ]
+}
