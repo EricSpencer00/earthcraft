@@ -1,0 +1,168 @@
+"""Atlas water: sea mask from coastline land polygons, bathymetry beds, lake levels and islands (offline)."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from affine import Affine
+import numpy as np
+from pyproj import Transformer
+import rasterio
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import atlas_water  # noqa: E402
+import aws_terrain  # noqa: E402
+
+CRS = 'EPSG:32610'
+WEST, NORTH, SIZE = 550_000, 4_180_000, 64
+FRAME = {'crs': CRS, 'west': WEST, 'north': NORTH, 'vertical_offset_m': 62,
+         'dimension_min_y': -64, 'dimension_height': 1024}
+TO_LONLAT = Transformer.from_crs(CRS, 4326, always_xy=True)
+
+
+def way(way_id, tags, local):
+    """A closed way from tile-local (x east, z south) metres."""
+    xs, zs = zip(*local)
+    lon, lat = TO_LONLAT.transform(np.asarray(xs) + WEST, NORTH - np.asarray(zs))
+    return {'id': way_id, 'tags': tags, 'closed': True, 'coordinates': list(zip(map(float, lon), map(float, lat)))}
+
+
+def square(x0, z0, x1, z1):
+    return [(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)]
+
+
+class AtlasWaterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.source = Path(self.tmp.name) / 'sources'
+        self.source.mkdir()
+        elevation = np.full((SIZE, SIZE), 6.0, np.float32)
+        elevation[:, 32:] = -20.0                  # east half: sea floor 20 m down
+        elevation[60:, 60:] = -400.0               # a trench below the dimension floor
+        aws_terrain.write_rasters(self.source / 'rasters.npz', elevation, np.zeros((SIZE, SIZE), np.uint8))
+        with rasterio.open(self.source / 'elevation.tif', 'w', driver='GTiff', width=SIZE, height=SIZE, count=1,
+                           dtype='float32', crs=CRS, transform=Affine(1, 0, WEST, 0, -1, NORTH)) as tif:
+            tif.write(elevation, 1)
+        (self.source / 'sources.json').write_text(json.dumps(
+            {'size': SIZE, 'west': WEST, 'north': NORTH, 'crs': CRS, 'elevation_raster': 'elevation.tif',
+             'missing_layers': ['water-surface semantics']}))
+        self.ways = [
+            way('coast', {'earthcraft:land': 'land'}, square(-10, -10, 32, 74)),
+            way('lake', {'natural': 'water', 'water': 'lake'}, square(2, 2, 30, 30)),
+            way('lake~hole0', {'earthcraft:hole': 'water'}, square(24, 24, 28, 28)),
+            way('marsh', {'natural': 'wetland'}, square(4, 40, 20, 56)),
+            way('road', {'highway': 'primary'}, [(0, 30), (30, 30)]) | {'closed': False},
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_apply(self):
+        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5):
+            drawn, receipt = atlas_water.apply(self.source, self.ways, FRAME, self.tmp.name)
+        with np.load(self.source / 'rasters.npz') as data:
+            return drawn, receipt, data['elevation'], data['water_surface']
+
+    def test_markers_never_reach_the_builder(self):
+        drawn, _, _, _ = self.run_apply()
+        self.assertEqual([w['id'] for w in drawn], ['lake', 'marsh', 'road'])
+
+    def test_sea_outside_the_land_polygons_uses_bathymetry(self):
+        _, receipt, bed, surface = self.run_apply()
+        self.assertTrue(np.all(surface[:, 34:58] == 0.0))
+        self.assertTrue(np.all(bed[:, 34:58] == -20.0))
+        self.assertTrue(np.isnan(surface[40, 10]))          # dry land stays dry, even the marsh
+        self.assertEqual(bed[40, 10], 6.0)
+        self.assertEqual(receipt['version'], 'sea-level-v1')
+        self.assertGreater(receipt['sea_cells'], 0)
+
+    def test_lakes_are_level_deepen_from_the_shore_and_keep_islands_dry(self):
+        _, receipt, bed, surface = self.run_apply()
+        lake = surface[3:29, 3:29]
+        inside = np.isfinite(lake)
+        self.assertTrue(np.all(lake[inside] == 5.5))
+        self.assertTrue(np.isnan(surface[25, 25]))           # island
+        self.assertLess(bed[14, 14], bed[3, 3])              # deeper away from the shore
+        self.assertEqual(5.5 - bed[3, 3], atlas_water.MIN_DEPTH_M)
+        self.assertTrue(np.all(5.5 - bed[3:29, 3:29][inside] <= atlas_water.LAKE_MAX_DEPTH_M))
+        self.assertEqual(receipt['lakes'][0]['id'], 'lake')
+
+    def test_beds_below_the_dimension_floor_are_held_and_counted(self):
+        _, receipt, bed, _ = self.run_apply()
+        floor = FRAME['dimension_min_y'] + atlas_water.FLOOR_MARGIN - FRAME['vertical_offset_m']
+        self.assertEqual(bed[62, 62], floor)
+        self.assertEqual(receipt['bed_clamped_cells'], 16)
+        self.assertEqual(receipt['bed_clamped_below_m'], -400.0)
+
+    def test_receipt_and_raster_digest_are_recorded(self):
+        self.run_apply()
+        meta = json.loads((self.source / 'sources.json').read_text())
+        self.assertEqual(meta['rasters_sha256'], aws_terrain.digest(self.source / 'rasters.npz'))
+        self.assertNotIn('water-surface semantics', meta['missing_layers'])
+        self.assertIn('measured lake bathymetry', meta['missing_layers'])
+        with rasterio.open(self.source / 'elevation.tif') as bed, \
+                rasterio.open(self.source / 'elevation-observed.tif') as observed:
+            self.assertEqual(observed.read(1)[62, 62], -400.0)
+            self.assertGreater(bed.read(1)[62, 62], -400.0)
+        self.assertEqual(meta['elevation_sha256'], aws_terrain.digest(self.source / 'elevation.tif'))
+
+
+@unittest.skipUnless(os.environ.get('EARTHCRAFT_WORLD_TEMPLATES') and os.environ.get('EARTHCRAFT_CLIENT_JAR'),
+                     'Minecraft world templates and client JAR required')
+class WaterBuildTests(AtlasWaterTests):
+    def test_built_tile_holds_water_from_bed_to_surface_and_verifies(self):
+        from inspect_world import chunks
+        from metric_world import build
+        from verify_metric_world import unpack, verify
+        self.run_apply()
+        (self.source / 'osm-ways.json').write_text('[]')
+        (self.source / 'cook-buildings-2022.json').write_text('{"features": []}')
+        world = Path(self.tmp.name) / 'world'
+        build(self.source, world, world_frame=FRAME | {'dimension_height': 1024})
+        verify(world)
+        columns = {}
+        for region in (world / 'region').glob('*.mca'):
+            for _, tag, _ in chunks(region):
+                cx, cz = int(tag['xPos']), int(tag['zPos'])
+                for section in tag['sections']:
+                    palette = [str(p['Name']).removeprefix('minecraft:') for p in section['block_states']['palette']]
+                    if len(palette) == 1:
+                        values = np.zeros(4096, int)
+                    else:
+                        values = unpack(section['block_states']['data'], max(4, (len(palette) - 1).bit_length()), 4096)
+                    blocks = np.array(palette)[values].reshape(16, 16, 16)
+                    for x, z in ((40, 8), (14, 14), (25, 25)):
+                        if (x // 16, z // 16) == (cx, cz):
+                            for k in range(16):
+                                columns.setdefault((x, z), {})[int(section['Y']) * 16 + k] = blocks[k, z % 16, x % 16]
+        sea = columns[(40, 8)]
+        self.assertEqual(sea[62], 'water')                    # sea level at y 62 (offset 62)
+        self.assertEqual(sea[63], 'air')
+        self.assertEqual(sea[62 - 20], 'sand')                # bed at -20 m
+        self.assertTrue(all(sea[y] == 'water' for y in range(43, 63)))
+        lake = columns[(14, 14)]
+        self.assertEqual(lake[67], 'water')                   # lake surface 5.5 m -> y 67
+        self.assertEqual(lake[68], 'air')
+        island = columns[(25, 25)]
+        self.assertNotIn('water', set(island.values()))
+
+    def test_an_all_sea_tile_spawns_on_the_surface_and_verifies(self):
+        from metric_world import build
+        from verify_metric_world import verify
+        self.ways = []                                        # no land polygon: open sea everywhere
+        self.run_apply()
+        (self.source / 'osm-ways.json').write_text('[]')
+        (self.source / 'cook-buildings-2022.json').write_text('{"features": []}')
+        world = Path(self.tmp.name) / 'world'
+        build(self.source, world, world_frame=FRAME)
+        verify(world)
+        report = json.loads((world / 'earthcraft.json').read_text())
+        self.assertFalse(report['preview_spawn_safe'])
+        self.assertEqual(report['spawn'][1], 63)              # standing on the y 62 water surface
+
+
+if __name__ == '__main__':
+    unittest.main()

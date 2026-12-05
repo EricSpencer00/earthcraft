@@ -221,6 +221,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     meta = json.loads((source/'sources.json').read_text())
     data = np.load(source/'rasters.npz')
     elevation, cover = data['elevation'], data['cover']
+    # Atlas tiles carry a water surface (atlas_water): sea and lake columns from bed to surface.
+    water_surface = data['water_surface'] if 'water_surface' in data.files else None
     size = meta['size']
     if elevation.shape != (size,size) or cover.shape != (size,size):
         raise ValueError('Raster extent mismatch')
@@ -463,9 +465,26 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     settings = d['WorldGenSettings']['dimensions']['minecraft:overworld']['generator']['settings']
     settings['layers'] = n.List[n.Compound]([n.Compound({'height':n.Int(1),'block':n.String('minecraft:air')})])
     settings['structure_overrides'] = n.List[n.String]([])
+    water_top = None
+    spawn_surface = surface
+    if water_surface is not None:
+        if water_surface.shape != (size,size):
+            raise ValueError('Water surface extent mismatch')
+        wet = np.isfinite(water_surface)
+        water_top = np.where(wet, np.floor(np.where(wet, water_surface, 0) + offset), -2**31).astype(np.int64)
+        flooded = wet & (water_top > ground)
+        if (water_top[flooded] >= min_y + world_height - 2).any():
+            raise ValueError('Water surface exceeds common city height')
+        # The bed under standing water is sand; nobody spawns on it.
+        surface[flooded & ~footprint_union] = BLOCK['sand']
+        spawn_surface = surface.copy()
+        spawn_surface[flooded] = BLOCK['water']
+        water_top = np.where(flooded, water_top, -2**31)
     spawn_z,spawn_x,spawn_top,target_cells = select_spawn_cell(
-        ground,footprint_union,surface,BLOCK['water'],buildings,point_cells)
-    preview_spawn_safe = bool(surface[spawn_z,spawn_x] != BLOCK['water'])
+        ground,footprint_union,spawn_surface,BLOCK['water'],buildings,point_cells)
+    preview_spawn_safe = bool(spawn_surface[spawn_z,spawn_x] != BLOCK['water'])
+    if water_top is not None and water_top[spawn_z,spawn_x] > spawn_top:
+        spawn_top = int(water_top[spawn_z,spawn_x])  # an all-water tile: float on the surface, not the bed
     spawn = [spawn_x+.5,spawn_top+1,spawn_z+.5]
     if 'Player' not in d:
         # The published clean template has no player (sources/templates/v1). This synthetic single-player
@@ -550,6 +569,9 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                     column_top[fallback] = np.maximum(column_top[fallback], building['high'])
             if local_points is not None and len(local_points):
                 np.maximum.at(column_top,(local_points[:,2]%16,local_points[:,0]%16),local_points[:,1])
+            local_water = water_top[zs,xs] if water_top is not None else None
+            if local_water is not None:
+                column_top = np.maximum(column_top, local_water)
             # Empty space above the highest observed surface does not need a
             # serialized section. Terrain is a compact, measured topology slab;
             # structures remain sparse cells above the local ground.
@@ -566,6 +588,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             zz,xx=np.mgrid[:16,:16]
             volume[g-chunk_bottom,zz,xx] = surface[zs,xs]
             volume[g-chunk_bottom-1,zz,xx] = BLOCK['dirt']
+            if local_water is not None:
+                volume[(yy > g) & (yy <= local_water)] = BLOCK['water']
             if lidar_report is not None:
                 for b in local_buildings:
                     fallback = ~observed[zs,xs]
@@ -590,7 +614,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             if local_points is not None:
                 volume[local_points[:,1]-chunk_bottom, local_points[:,2]%16, local_points[:,0]%16] = BLOCK['stone_bricks']
             # Route appearance only onto occupied building cells; never fill gaps.
-            structure = ((volume != BLOCK['air']) & (yy > g)) if osm_geometry else volume == BLOCK['stone_bricks']
+            structure = ((volume != BLOCK['air']) & (volume != BLOCK['water']) & (yy > g)) if osm_geometry else volume == BLOCK['stone_bricks']
             for layer in appearance:
                 selected = structure & layer['mask'][zs,xs] & (yy >= layer['low'])
                 if layer['high'] is not None:

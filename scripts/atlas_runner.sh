@@ -49,4 +49,4 @@ PY
 export EARTHCRAFT_CLIENT_JAR=$JAR EARTHCRAFT_WORLD_TEMPLATES=$WORK/templates EARTHCRAFT_HF_PYTHON=$PY
 export PYTHONPATH=$ROOT/scripts
 exec "$PY" -u scripts/atlas_page.py run --work "$WORK" --hf-python "$PY" \
-  --budget-minutes "${EARTHCRAFT_ATLAS_BUDGET:-50}" --workers "${EARTHCRAFT_WORKERS:-2}"
+  --budget-minutes "${EARTHCRAFT_ATLAS_BUDGET:-50}" ${EARTHCRAFT_WORKERS:+--workers "$EARTHCRAFT_WORKERS"}

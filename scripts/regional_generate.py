@@ -154,7 +154,7 @@ def select_ways(readers, tile, frame):
     return [unique[key] for key in sorted(unique)]
 
 
-def make_source(tile, frame, root, readers, cache, footprint_index=None):
+def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
         return validate_sources(root, tile)
@@ -167,7 +167,13 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None):
         'axes': 'east +X, south +Z, elevation +Y', 'metres_per_block': 1,
         'cell_ground_distances_m': []}
     terrain(lon, lat, tile['size'], source, cache=cache, chart_meta=grid)
-    ways, estimates = presentation_ways(select_ways(readers, tile, frame))
+    ways = select_ways(readers, tile, frame)
+    if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
+        import atlas_water
+        if water != atlas_water.VERSION:
+            raise ValueError(f'Unknown water model {water!r}')
+        ways, _ = atlas_water.apply(source, ways, frame, cache)
+    ways, estimates = presentation_ways(ways)
     atomic(source/'osm-ways.json', json.dumps(ways).encode())
     atomic(source/'presentation-estimates.json', json.dumps(estimates).encode())
     meta = json.loads((source/'sources.json').read_text())
@@ -770,7 +776,8 @@ def generate_tile(tile, job, root, ctx, phase=None):
     readers = ctx['indexes'].readers_for(tile)
     phase.lap('indexes')
     make_source(tile, frame, root, readers, ctx['cache_root'] / 'terrain',
-                footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None)
+                footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None,
+                water=ctx.get('water'))
     validate_sources(root, tile)
     receipts['sources'] = json.loads((root / 'sources-receipt.json').read_text())
     phase.lap('sources')
@@ -1353,6 +1360,7 @@ class Worker:
                        'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'ground': a.ground,
                        'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
+                       'water': self.plan.get('water'),
                        **self.catalogs()}
                 if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
                     self.prefetcher = Prefetcher(self, ctx)

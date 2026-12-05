@@ -28,7 +28,7 @@ import sqlite3
 import time
 
 from pyproj import CRS, Transformer
-from shapely import from_wkb
+from shapely import clip_by_rect, from_wkb
 
 RELEASE = '2026-11-18.0'
 BUCKET = 's3://overturemaps-us-west-2/release/'
@@ -43,6 +43,9 @@ LAND_KEEP = {'forest': ('natural', 'wood'), 'wood': ('natural', 'wood'), 'grass'
              'marsh': ('natural', 'wetland'), 'swamp': ('natural', 'wetland'), 'bog': ('natural', 'wetland'),
              'sand': ('natural', 'sand'), 'beach': ('natural', 'beach'), 'scrub': ('natural', 'scrub'),
              'heath': ('natural', 'heath'), 'bare_rock': ('natural', 'bare_rock'), 'glacier': ('natural', 'glacier')}
+COASTLINE_LAND = {'land', 'island', 'islet'}   # OSM coastline polygons: everything else is sea
+LAND_TAG = 'earthcraft:land'
+HOLE_TAG = 'earthcraft:hole'
 LEISURE = {'park', 'garden', 'golf_course', 'pitch', 'playground', 'nature_reserve', 'dog_park'}
 
 
@@ -102,10 +105,12 @@ def tags_for(theme, row):
                 tags['leisure'] = cls
             elif cls:
                 tags['landuse'] = cls
+        elif kind == 'land' and (cls in COASTLINE_LAND or (sub == 'land' and cls is None)):
+            return {LAND_TAG: cls or sub}  # the sea mask (atlas_water); never drawn
         elif kind == 'land' and not any(k in tags for k in ('natural', 'landuse')):
             key = LAND_KEEP.get(cls) or LAND_KEEP.get(sub)
             if key is None:
-                return None  # bare 'land' polygons (continents, islands) carry nothing the builder draws
+                return None
             tags[key[0]] = key[1]
         return tags or None
     if kind == 'segment':
@@ -143,6 +148,18 @@ COLUMNS = {
     'building': 'id, geometry, class, height, min_height, num_floors, facade_material, is_underground',
     'building_part': 'id, geometry, height, min_height, num_floors, facade_material, is_underground',
 }
+
+
+def holes(geometry):
+    """(suffix, ring) for every interior ring (an island in a lake or river) of a polygon geometry."""
+    kind = geometry.geom_type
+    if kind == 'Polygon':
+        for index, ring in enumerate(geometry.interiors):
+            yield f'~hole{index}', list(ring.coords)
+    elif kind in ('MultiPolygon', 'GeometryCollection'):
+        for index, part in enumerate(geometry.geoms):
+            for suffix, ring in holes(part):
+                yield f'#{index}{suffix}', ring
 
 
 def parts(geometry):
@@ -202,9 +219,14 @@ def build_index(window, destination, crs, *, release=RELEASE, query=None, max_by
                     if tags is None:
                         continue
                     geometry = from_wkb(bytes(row['geometry']))
+                    if theme.startswith('base/'):  # coastline and water polygons can span continents
+                        geometry = clip_by_rect(geometry, west, south, east, north)
                     if geometry.is_empty:
                         continue
-                    for suffix, coords, closed in parts(geometry):
+                    pieces = list(parts(geometry))
+                    if kind == 'water':  # islands stay dry: keep each polygon's interior rings
+                        pieces += [(suffix, ring, True) for suffix, ring in holes(geometry)]
+                    for suffix, coords, closed in pieces:
                         if len(coords) < 2:
                             continue
                         coords = [(float(x), float(y)) for x, y, *_ in coords]
@@ -215,7 +237,9 @@ def build_index(window, destination, crs, *, release=RELEASE, query=None, max_by
                         seq += 1
                         if seq > MAX_WAYS:
                             raise ValueError('Page way crop exceeds its feature budget')
-                        payload = {'id': f'{row["id"]}{suffix}', 'tags': tags, 'coordinates': coords, 'closed': closed}
+                        way_tags = {HOLE_TAG: 'water'} if '~hole' in suffix else tags
+                        payload = {'id': f'{row["id"]}{suffix}', 'tags': way_tags, 'coordinates': coords,
+                                   'closed': closed}
                         db.execute('INSERT INTO ways VALUES (?,?,?,?,?,?)', (seq, *box, json.dumps(payload)))
                         db.execute('INSERT INTO bounds VALUES (?,?,?,?,?)', (seq, *box))
                         kept += 1
@@ -228,7 +252,9 @@ def build_index(window, destination, crs, *, release=RELEASE, query=None, max_by
                     'crs': crs, 'ways': seq, 'inference_used': False, 'source_order_preserved': True,
                     'license': LICENSE, 'attribution_url': ATTRIBUTION_URL,
                     'tag_policy': 'base: original OSM source_tags; roads, rail and buildings mapped from Overture '
-                                  'class and measured attributes; polygon holes dropped'}
+                                  'class and measured attributes; base polygons clipped to the window; '
+                                  'coastline land kept as earthcraft:land and water-polygon islands as '
+                                  'earthcraft:hole for atlas_water; other polygon holes dropped'}
         db.execute('INSERT INTO metadata VALUES (?)', (json.dumps(metadata),))
         db.commit()
         if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':

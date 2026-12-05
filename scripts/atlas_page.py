@@ -6,19 +6,21 @@ page into a regional plan the unchanged generator builds in its LQ lane:
 
   frame     the page chart; west/north at the page's generation envelope, a vertical offset
             sized from a terrain sample, the common 1024-block dimension
-  tiles     512 m tiles of the envelope grid that touch the page's own area (its halo belongs
-            to its neighbours) and hold land: tiles wholly below sea level are not planned
+  tiles     every 512 m tile of the envelope grid that touches the page's own area (its halo
+            belongs to its neighbours), sea tiles included; a page with no land at all is open
+            ocean and is not planned
+  water     sea and lake volumes from coastline polygons and bathymetry (atlas_water.py)
   indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
-  root      tiles/atlas/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
+  root      tiles/atlas/v2/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
 
-Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/ec1/ledger.json on the
+Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v2/ec1/ledger.json on the
 dataset records each finished, empty or deferred page, so any runner resumes where the last
 stopped; a page's plan and index are published beside its tiles and reused, not rebuilt.
 
   atlas_page.py page --lonlat LON LAT                    the page and its manifest
   atlas_page.py next [--count N]                         the next pages to build
   atlas_page.py plan --page ec1/b0865/c0309 --out DIR    plan one page locally (no upload)
-  atlas_page.py run --budget-minutes 50 --workers 2      build pages until the budget is spent
+  atlas_page.py run --budget-minutes 50                  build pages until the budget is spent
 
 Placement: every page also records save_offset_blocks, a fixed position for page (b, c) in one
 Minecraft save. Pages sit on an 18,432-block (36-region) grid: x from the column's offset from
@@ -44,10 +46,11 @@ from shapely.geometry import box
 from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atlas_water  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-ATLAS_ROOT = 'tiles/atlas/ec1'
+ATLAS_ROOT = 'tiles/atlas/v2/ec1'   # v2: sea and lake water (atlas_water); v1 test tiles are superseded
 LEDGER = f'{ATLAS_ROOT}/ledger.json'
 LEDGER_SCHEMA = 'earthcraft-atlas-ledger-v1'
 PLAN_SCHEMA = 'earthcraft-atlas-page-plan-v1'
@@ -59,10 +62,11 @@ WORLD_LIMIT = 29_999_984
 DIMENSION_MIN_Y = -64
 DIMENSION_HEIGHT = 1024
 GROUND_Y = -44            # lowest sampled ground goes here: 20 m below it stays inside the dimension
+SEA_Y = 62                # where sea level sits on coastal pages: 125 blocks of sea depth below it
 BUILDING_HEADROOM_M = 200  # above the highest sampled ground, for buildings
 SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
 TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
-SEA_M = -2.0               # a tile whose every sample is below this is open water, not planned
+SEA_M = -2.0               # a page whose every sample is below this is open ocean, not planned
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
 DONE_STATES = ('complete', 'empty', 'deferred')
@@ -225,12 +229,15 @@ def plan_page(address, cache, *, seed=None):
                                    'source_bounds': [west - 32, north - TILE_M - 32, west + TILE_M + 32, north + 32],
                                    'world_offset_xz': [tx * TILE_M, tz * TILE_M]})
     elevations = sample_tiles(address, frame, candidates, cache)
-    tiles = [tile for tile in candidates if elevations[tile['id']][1] > SEA_M]
-    if not tiles:
-        return None, {'state': 'empty', 'reason': 'open water: every tile samples below sea level'}
+    if not any(elevations[tile['id']][1] > SEA_M for tile in candidates):
+        return None, {'state': 'empty', 'reason': 'open ocean: every tile samples below sea level'}
+    # A page with land keeps its sea tiles too: water is built from bathymetry (atlas_water).
+    tiles = candidates
     low = min(elevations[tile['id']][0] for tile in tiles)
     high = max(elevations[tile['id']][1] for tile in tiles)
-    offset = GROUND_Y - math.floor(low)
+    # The lowest ground goes to GROUND_Y, but sea level never rises above SEA_Y: deeper sea floor is
+    # held above the dimension floor by atlas_water, not allowed to push the land up.
+    offset = GROUND_Y - math.floor(max(low, GROUND_Y - SEA_Y))
     top = DIMENSION_MIN_Y + DIMENSION_HEIGHT - 2
     if high + offset + BUILDING_HEADROOM_M >= top:
         return None, {'state': 'deferred', 'reason': f'relief {high - low:.0f} m exceeds the '
@@ -250,17 +257,20 @@ def plan_page(address, cache, *, seed=None):
         tile['sampled_elevation_m'] = list(elevations[tile['id']])
     tiles.sort(key=lambda tile: (tile['priority'], tile['id']))
     plan = {'schema': PLAN_SCHEMA, 'schema_version': 1,
-            'scope': f'Atlas page {address.id}: land tiles of the page area; the halo belongs to neighbouring pages',
+            'scope': f'Atlas page {address.id}: every tile of the page area, land and water; the halo belongs '
+                     'to neighbouring pages',
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
             'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
+            'water': atlas_water.VERSION, 'sea_level_y': offset,
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
             'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
                       'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
                       'save_stride_blocks': STRIDE_BLOCKS, 'proj_version': manifest['proj_version'],
                       'terrain_sample': {'source': 'Mapzen Terrain Tiles on AWS (Terrarium)', 'zoom': TERRAIN_ZOOM,
                                          'samples_per_tile': SAMPLES_PER_TILE ** 2, 'range_m': [low, high],
-                                         'sea_threshold_m': SEA_M, 'water_tiles_skipped': len(candidates) - len(tiles)}},
+                                         'sea_threshold_m': SEA_M,
+                                         'water_tiles': sum(elevations[t['id']][1] <= SEA_M for t in tiles)}},
             'quality_policy': 'LQ: terrain, Overture/OSM ways and buildings with presentation estimates',
             'llm_used': False, 'installed': False}
     return plan, None
@@ -479,6 +489,10 @@ def run(args, log=print):
     return 0
 
 
+def default_workers():
+    return max(1, min(6, os.cpu_count() or 1))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--repo', default='EricSpencer00/earthcraft')
@@ -498,13 +512,15 @@ def build_parser():
     go.add_argument('--min-page-minutes', type=float, default=10,
                     help='do not start another page with less time than this left')
     go.add_argument('--max-pages', type=int, default=50, help='pages visited per run, skipped pages included')
-    go.add_argument('--workers', type=int, default=2)
+    go.add_argument('--workers', type=int, default=default_workers(),
+                    help='tile workers (default: one per CPU, at most 6)')
     go.add_argument('--hf-python', type=Path, default=None)
     go.add_argument('--cache-cap', default='6GiB')
     go.add_argument('--footprint-cap', default='24GiB')
     go.add_argument('--min-free', default='8GiB')
     go.add_argument('--tile-cap', default='4GiB')
-    go.add_argument('--batch-tiles', type=int, default=4)
+    go.add_argument('--batch-tiles', type=int, default=24,
+                    help='tiles per Hugging Face commit: commits, not tile builds, were the bottleneck')
     go.add_argument('--stop-grace', type=float, default=600, help='seconds workers get to finish a tile and commit')
     return parser
 

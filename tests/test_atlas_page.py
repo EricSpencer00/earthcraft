@@ -32,7 +32,7 @@ class AtlasPageTests(unittest.TestCase):
 
     def test_page_root_is_an_accepted_tile_root(self):
         root = atlas_page.page_root(atlas.address_for(*SF))
-        self.assertEqual(root, 'tiles/atlas/ec1/b0865/c0309')
+        self.assertEqual(root, 'tiles/atlas/v2/ec1/b0865/c0309')
         try:
             self.assertEqual(regional_tiles.set_prefix(root), root)
             self.assertEqual(regional_tiles.tile_prefix('3_4'), root + '/3_4')
@@ -72,7 +72,7 @@ class AtlasPageTests(unittest.TestCase):
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
-    def test_plan_page_keeps_land_and_sizes_the_vertical_offset(self):
+    def test_plan_page_keeps_sea_tiles_and_sizes_the_vertical_offset(self):
         def fake_samples(address, frame, candidates, cache):
             # west half land (0..120 m), east half sea
             return {t['id']: ((0.0, 120.0) if t['tx'] < 17 else (-40.0, -5.0)) for t in candidates}
@@ -82,15 +82,24 @@ class AtlasPageTests(unittest.TestCase):
         self.assertIsNone(skip)
         self.assertEqual(plan['tile_prefix'], atlas_page.page_root(address))
         self.assertEqual(plan['indexes'], {'ways': ['overture-ways'], 'footprints': None})
-        self.assertTrue(all(tile['tx'] < 17 for tile in plan['tiles']))
+        self.assertTrue(any(tile['tx'] >= 17 for tile in plan['tiles']))
+        self.assertEqual(plan['water'], 'sea-level-v1')
         frame = plan['frame']
-        self.assertEqual(frame['vertical_offset_m'], atlas_page.GROUND_Y)
+        self.assertEqual(frame['vertical_offset_m'], atlas_page.GROUND_Y + 40)  # the 40 m sea floor sits at GROUND_Y
+        self.assertEqual(plan['sea_level_y'], frame['vertical_offset_m'])
         self.assertEqual(frame['west'], plan['atlas']['envelope']['west'])
         self.assertEqual(frame['north'], plan['atlas']['envelope']['north'])
         tile = plan['tiles'][0]
         self.assertEqual(tile['west'], frame['west'] + tile['tx'] * 512)
         self.assertEqual(tile['north'], frame['north'] - tile['tz'] * 512)
         self.assertEqual(plan['tiles'], sorted(plan['tiles'], key=lambda t: (t['priority'], t['id'])))
+
+    def test_deep_sea_never_lifts_sea_level_above_sea_y(self):
+        address = atlas.address_for(*SF)
+        fake = lambda a, f, c, cache: {t['id']: ((0.0, 80.0) if t['tx'] < 5 else (-3000.0, -900.0)) for t in c}
+        with mock.patch.object(atlas_page, 'sample_tiles', fake):
+            plan, _ = atlas_page.plan_page(address, self.cache)
+        self.assertEqual(plan['frame']['vertical_offset_m'], atlas_page.SEA_Y)
 
     def test_plan_page_skips_open_water_and_defers_high_relief(self):
         address = atlas.address_for(*SF)
@@ -152,7 +161,13 @@ class OvertureTagTests(unittest.TestCase):
         self.assertEqual(water, {'natural': 'water', 'water': 'lake'})
         self.assertEqual(overture_ways.tags_for('base/type=water', {'class': 'river'}), {'waterway': 'river'})
         self.assertEqual(overture_ways.tags_for('base/type=land_use', {'class': 'park'}), {'leisure': 'park'})
-        self.assertIsNone(overture_ways.tags_for('base/type=land', {'class': 'land', 'subtype': 'land'}))
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'land', 'subtype': 'land'}),
+                         {'earthcraft:land': 'land'})
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'islet', 'subtype': 'land',
+                                                                   'source_tags': {'place': 'islet'}}),
+                         {'earthcraft:land': 'islet'})
+        self.assertEqual(overture_ways.tags_for('base/type=land', {'class': 'forest', 'subtype': 'forest'}),
+                         {'natural': 'wood'})
         road = overture_ways.tags_for('transportation/type=segment', {
             'subtype': 'road', 'class': 'primary', 'road_flags': [{'values': ['is_bridge'], 'between': None}]})
         self.assertEqual(road, {'highway': 'primary', 'bridge': 'yes'})
@@ -170,6 +185,13 @@ class OvertureTagTests(unittest.TestCase):
         parts = list(overture_ways.parts(shape))
         self.assertEqual([p[0] for p in parts], ['#0', '#1'])
         self.assertTrue(all(p[2] for p in parts))
+
+    def test_overture_holes_keep_lake_islands(self):
+        from shapely.geometry import Polygon
+        lake = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(4, 4), (6, 4), (6, 6), (4, 6)]])
+        rings = list(overture_ways.holes(lake))
+        self.assertEqual([r[0] for r in rings], ['~hole0'])
+        self.assertEqual(len(rings[0][1]), 5)
 
 
 if __name__ == '__main__':
