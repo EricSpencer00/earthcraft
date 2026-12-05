@@ -12,7 +12,9 @@ def validate_frame(frame):
     if any(type(v) not in (int,float) or not math.isfinite(v) for v in values):
         raise ValueError('Finite city origin and vertical offset required')
     height=frame['dimension_height'];bottom=frame['dimension_min_y']
-    if bottom!=-64 or type(height) is not int or not 16<=height<=2032 or height%16:
+    # Minecraft's limits: min_y in [-2032, 2031], height <= 4064, both multiples of 16, top <= 2032.
+    if (type(bottom) is not int or type(height) is not int or bottom%16 or height%16 or
+            not -2032<=bottom<=-64 or not 16<=height<=4064 or bottom+height>2032):
         raise ValueError('Unsupported common vertical dimension')
     return crs
 

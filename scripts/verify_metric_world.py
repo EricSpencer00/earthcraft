@@ -111,16 +111,23 @@ def verify(world):
             assert 0<=cx<size//16 and 0<=cz<size//16, 'Chunk outside declared tile'
             assert (cx,cz) not in seen
             seen.add((cx,cz))
-            volume=np.zeros((h,16,16),np.uint8)
+            # Decode only the stored sections: everything outside them is air. A tall dimension
+            # (atlas: y -2032..2031) is ~99% air, and scanning it all dominated verification.
+            # Styled building layers compare a whole baseline column, so they keep the full range.
+            stored=[int(section['Y'])*16 for section in tag['sections']]
+            cb,ct=((min(stored),max(stored)+16) if stored and building_layer is None and point_cells is None
+                   and combined_roof is None else (bottom,bottom+h))
+            volume=np.zeros((ct-cb,16,16),np.uint8)
             for section in tag['sections']:
-                sy=int(section['Y'])*16-bottom
+                sy=int(section['Y'])*16-cb
                 palette=section['block_states']['palette']
                 mapping=np.array([ids[str(p['Name']).removeprefix('minecraft:')] for p in palette],np.uint8)
                 if len(palette)==1:values=np.full(4096,mapping[0],np.uint8)
                 else:values=mapping[unpack(section['block_states']['data'],max(4,(len(palette)-1).bit_length()),4096)]
                 volume[sy:sy+16]=values.reshape(16,16,16)
             zs,xs=slice(cz*16,cz*16+16),slice(cx*16,cx*16+16)
-            yy=expected[zs,xs]-bottom; zz,xx=np.mgrid[:16,:16]
+            yy=expected[zs,xs]-cb; zz,xx=np.mgrid[:16,:16]
+            assert yy.min()>=0 and yy.max()<ct-cb, 'Missing source ground support'
             assert np.all(volume[yy,zz,xx]!=ids['air']), 'Missing source ground support'
             if road_mask is not None:
                 roads=road_mask[zs,xs]
@@ -128,7 +135,7 @@ def verify(world):
                 assert np.all(volume[yy,zz,xx][roads]==target[roads]), 'Observed pavement material differs'
                 road_checks+=int(roads.sum())
             ground_checks+=256
-            above_ground=np.arange(bottom,bottom+h)[:,None,None]>expected[zs,xs]
+            above_ground=np.arange(cb,ct)[:,None,None]>expected[zs,xs]
             if point_cells is not None:
                 local=points_by_chunk.get(cx,cz)
                 expected_structure=np.zeros_like(volume,dtype=bool)
@@ -171,17 +178,17 @@ def verify(world):
                 expected_added=shell & ~before
                 np.testing.assert_array_equal(after & ~before,expected_added)
                 derived_checks+=int(expected_added.sum())
-            top=h-np.argmax((volume!=ids['air'])[::-1],axis=0)
+            top=(ct-bottom)-np.argmax((volume!=ids['air'])[::-1],axis=0)
             packed=unpack(tag['Heightmaps']['WORLD_SURFACE'],h.bit_length(),256).reshape(16,16)
             np.testing.assert_array_equal(top,packed)
             heightmap_checks+=256
             tops[zs,xs]=top+bottom-1
-            colors[zs,xs]=color_table[volume[top-1,zz,xx]]
-            water_mask[zs,xs]=volume[top-1,zz,xx]==ids['water']
+            colors[zs,xs]=color_table[volume[top-1-(cb-bottom),zz,xx]]
+            water_mask[zs,xs]=volume[top-1-(cb-bottom),zz,xx]==ids['water']
             sx,sy,sz=map(math.floor,report['spawn'])
             sx-=ox;sz-=oz
             if sx//16==cx and sz//16==cz:
-                preview_spawn_safe(volume,sy-bottom-1,sz%16,sx%16,ids,
+                preview_spawn_safe(volume,sy-cb-1,sz%16,sx%16,ids,
                                    declared_preview_spawn_safe)
                 spawn_checks=True
     assert len(seen)==(size//16)**2 and spawn_checks

@@ -42,18 +42,19 @@ def require_preparation_capacity():
     return preparation_free_bytes()
 
 
-def write_rasters(path, elevation, cover):
+def write_rasters(path, elevation, cover, **extra):
     """Publish the ZIP only after all arrays are written, flushed and readable."""
     path = Path(path)
     temporary = path.with_name(path.name + '.writing')
     with temporary.open('wb') as stream:
-        np.savez_compressed(stream, elevation=elevation, cover=cover)
+        np.savez_compressed(stream, elevation=elevation, cover=cover, **extra)
         stream.flush()
         os.fsync(stream.fileno())
     with np.load(temporary, allow_pickle=False) as rasters:
         if (rasters['elevation'].shape != elevation.shape or
                 not np.isfinite(rasters['elevation']).all() or
-                rasters['cover'].shape != cover.shape):
+                rasters['cover'].shape != cover.shape or
+                any(rasters[name].shape != value.shape for name, value in extra.items())):
             raise ValueError('Incomplete terrain rasters')
     temporary.replace(path)
 

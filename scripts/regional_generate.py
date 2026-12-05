@@ -62,6 +62,7 @@ from regional_scans import acquire, discover, frozen_get
 from regional_sources import validate as validate_sources
 from regional_store import region_hashes
 from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, region_name, tile_prefix
+from regional_tiles import set_prefix as set_tile_root
 from verify_metric_world import verify
 from worker_lease import LeaseKeeper
 from world_templates import chunk_template, height_template
@@ -153,7 +154,7 @@ def select_ways(readers, tile, frame):
     return [unique[key] for key in sorted(unique)]
 
 
-def make_source(tile, frame, root, readers, cache, footprint_index=None):
+def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
         return validate_sources(root, tile)
@@ -166,7 +167,13 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None):
         'axes': 'east +X, south +Z, elevation +Y', 'metres_per_block': 1,
         'cell_ground_distances_m': []}
     terrain(lon, lat, tile['size'], source, cache=cache, chart_meta=grid)
-    ways, estimates = presentation_ways(select_ways(readers, tile, frame))
+    ways = select_ways(readers, tile, frame)
+    if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
+        import atlas_water
+        if water != atlas_water.VERSION:
+            raise ValueError(f'Unknown water model {water!r}')
+        ways, _ = atlas_water.apply(source, ways, frame, cache)
+    ways, estimates = presentation_ways(ways)
     atomic(source/'osm-ways.json', json.dumps(ways).encode())
     atomic(source/'presentation-estimates.json', json.dumps(estimates).encode())
     meta = json.loads((source/'sources.json').read_text())
@@ -637,9 +644,11 @@ class IndexSet:
     index with no way in the window leaves select_ways() output unchanged.
     """
 
-    def __init__(self, control, cache, reader, frame, *, names=WAY_INDEXES, log=None, index_dir=None):
+    def __init__(self, control, cache, reader, frame, *, names=WAY_INDEXES, log=None, index_dir=None,
+                 footprint=FOOTPRINT_INDEX):
         self.control, self.cache, self.reader, self.frame = Path(control), cache, reader, frame
         self.names, self.log = tuple(names), log or (lambda **_: None)
+        self.footprint_name = footprint
         self.index_dir = Path(index_dir) if index_dir else None
         self.open, self.coverage = {}, None
         path = self.control / 'index-coverage.json'
@@ -718,12 +727,15 @@ class IndexSet:
         return readers
 
     def footprints(self):
-        local = self.ensure(FOOTPRINT_INDEX)
-        if FOOTPRINT_INDEX not in self.open:
+        name = self.footprint_name
+        if name is None:
+            raise IndexUnavailable('This plan has no footprint index')
+        local = self.ensure(name)
+        if name not in self.open:
             record = json.loads(local.with_suffix('.json').read_text())
             if sha_memo(local) != record['sha256'] or record['crs'] != self.frame['crs']:
                 raise ValueError('Regional footprint index differs from its receipt or frame')
-            self.open[FOOTPRINT_INDEX] = local
+            self.open[name] = local
         regional_cache.touch(local)
         return local
 
@@ -764,7 +776,8 @@ def generate_tile(tile, job, root, ctx, phase=None):
     readers = ctx['indexes'].readers_for(tile)
     phase.lap('indexes')
     make_source(tile, frame, root, readers, ctx['cache_root'] / 'terrain',
-                footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None)
+                footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None,
+                water=ctx.get('water'))
     validate_sources(root, tile)
     receipts['sources'] = json.loads((root / 'sources-receipt.json').read_text())
     phase.lap('sources')
@@ -1047,6 +1060,12 @@ class Worker:
                 raise ValueError('Regional frozen frame changed')
         else:
             self.plan = prepare_scope(self.control, self.frame)
+        # An atlas page plan (scripts/atlas_page.py) names its own tile root and per-page indexes;
+        # the Chicago plan names neither and keeps tiles/v2 and the regional state indexes.
+        self.tile_root = set_tile_root(self.plan.get('tile_prefix', 'tiles/v2'))
+        indexes = self.plan.get('indexes') or {}
+        self.way_indexes = tuple(indexes.get('ways', WAY_INDEXES))
+        self.footprint_index = indexes.get('footprints', FOOTPRINT_INDEX)
         self.plan_sha = digest(self.plan)
         self.tiles = {tile['id']: tile for tile in self.plan['tiles']}
         self.revision = a.source_revision or os.environ.get('EARTHCRAFT_SOURCE_REVISION') or hf_store.git_revision(ROOT)
@@ -1062,6 +1081,10 @@ class Worker:
 
     def retire_lake(self, journal):
         """Open-water plan tiles are published as lake/v1 (built from bathymetry): never lease them."""
+        if getattr(self, 'tile_root', 'tiles/v2') != 'tiles/v2':
+            # lake/v1 lists Lake Michigan tiles by id in the Chicago frame. An atlas page reuses the
+            # same 'tx_tz' ids in its own frame, so matching them would retire unrelated tiles.
+            return
         try:
             commit = self.reader.head_revision()
             expected = self.reader.info([LAKE_INDEX], commit).get(LAKE_INDEX)
@@ -1319,7 +1342,8 @@ class Worker:
             signal.signal(signal.SIGINT, stop)
             journal = Journal(self.control / 'jobs.sqlite', self.plan)
             keeper = LeaseKeeper(self.control / 'jobs.sqlite')
-            indexes = IndexSet(self.control, self.cache, self.reader, self.frame, log=self.log)
+            indexes = IndexSet(self.control, self.cache, self.reader, self.frame, log=self.log,
+                               names=self.way_indexes, footprint=self.footprint_index, index_dir=a.index_dir)
             batch = Batch(self, journal, keeper)
             try:
                 journal.requeue_owner_leases(self.worker_id)
@@ -1336,6 +1360,7 @@ class Worker:
                        'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'ground': a.ground,
                        'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
+                       'water': self.plan.get('water'),
                        **self.catalogs()}
                 if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
                     self.prefetcher = Prefetcher(self, ctx)
@@ -1629,7 +1654,8 @@ def build_parser():
     mode.add_argument('--reopen-appearance', action='store_true',
                       help='return the completed appearance stage of --tiles to the queue, to rebuild them')
     parser.add_argument('--index-dir', type=Path, default=None,
-                        help='--index-coverage: read local index copies instead of the cache')
+                        help='read local index copies instead of fetching them into the cache '
+                             '(--index-coverage, and workers of an atlas page)')
     return parser
 
 

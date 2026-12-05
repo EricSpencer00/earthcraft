@@ -1,0 +1,8 @@
+# Whole-Earth atlas pages (scripts/atlas_page.py): the regional generator plus Overture reads and uploads.
+-r requirements-chicago.txt
+-r requirements-lidar.txt
+duckdb==2.0.0
+# httpfs as a wheel: hosts behind an HTTPS-only proxy cannot fetch extensions.duckdb.org over HTTP
+duckdb-extension-httpfs==2.0.0
+huggingface_hub==1.8.0
+hf_xet==1.8.0
