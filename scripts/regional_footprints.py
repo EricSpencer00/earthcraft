@@ -23,7 +23,11 @@ RELEASE='2026-09-23.1'
 SOURCE='s3://overturemaps-us-west-2/release/'+RELEASE+'/theme=buildings/type=building/*'
 
 
-def acquire(frame,bounds,destination,memory_mb=512,threads=2):
+def acquire(frame,bounds,destination,memory_mb=512,threads=2,min_count=1):
+    """Crop Overture buildings inside metric bounds into a frozen R-tree index.
+
+    min_count=0 admits an empty crop: an atlas page of farmland, desert or ice has no footprints,
+    and its index then truthfully says so instead of failing the page."""
     import duckdb
     if not 256<=memory_mb<=8192 or not 1<=threads<=4:raise ValueError('Bounded footprint acquisition compute required')
     destination=Path(destination)
@@ -48,7 +52,7 @@ def acquire(frame,bounds,destination,memory_mb=512,threads=2):
                     (identifier,to_wkb(metric),json.dumps(sources)))
                 db.execute('INSERT INTO bounds VALUES(?,?,?,?,?)',(cursor.lastrowid,left,right,bottom,top))
             db.commit()
-        if not 1<=count<=8_000_000:raise ValueError('Regional footprint crop count exceeds bounds')
+        if not min_count<=count<=8_000_000:raise ValueError('Regional footprint crop count exceeds bounds')
         record={'schema':'earthcraft-regional-building-footprints-v1','release':RELEASE,'source':SOURCE,
             'crs':frame['crs'],'geographic_bounds':[west,south,east,north],'metric_bounds':bounds,
             'count':count,'original_geometry_digest':original.hexdigest(),'geometry_measured':False,

@@ -62,6 +62,7 @@ from regional_scans import acquire, discover, frozen_get
 from regional_sources import validate as validate_sources
 from regional_store import region_hashes
 from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, region_name, tile_prefix
+from regional_tiles import set_prefix as set_tile_root
 from verify_metric_world import verify
 from worker_lease import LeaseKeeper
 from world_templates import chunk_template, height_template
@@ -637,9 +638,11 @@ class IndexSet:
     index with no way in the window leaves select_ways() output unchanged.
     """
 
-    def __init__(self, control, cache, reader, frame, *, names=WAY_INDEXES, log=None, index_dir=None):
+    def __init__(self, control, cache, reader, frame, *, names=WAY_INDEXES, log=None, index_dir=None,
+                 footprint=FOOTPRINT_INDEX):
         self.control, self.cache, self.reader, self.frame = Path(control), cache, reader, frame
         self.names, self.log = tuple(names), log or (lambda **_: None)
+        self.footprint_name = footprint
         self.index_dir = Path(index_dir) if index_dir else None
         self.open, self.coverage = {}, None
         path = self.control / 'index-coverage.json'
@@ -718,12 +721,15 @@ class IndexSet:
         return readers
 
     def footprints(self):
-        local = self.ensure(FOOTPRINT_INDEX)
-        if FOOTPRINT_INDEX not in self.open:
+        name = self.footprint_name
+        if name is None:
+            raise IndexUnavailable('This plan has no footprint index')
+        local = self.ensure(name)
+        if name not in self.open:
             record = json.loads(local.with_suffix('.json').read_text())
             if sha_memo(local) != record['sha256'] or record['crs'] != self.frame['crs']:
                 raise ValueError('Regional footprint index differs from its receipt or frame')
-            self.open[FOOTPRINT_INDEX] = local
+            self.open[name] = local
         regional_cache.touch(local)
         return local
 
@@ -1047,6 +1053,12 @@ class Worker:
                 raise ValueError('Regional frozen frame changed')
         else:
             self.plan = prepare_scope(self.control, self.frame)
+        # An atlas page plan (scripts/atlas_page.py) names its own tile root and per-page indexes;
+        # the Chicago plan names neither and keeps tiles/v2 and the regional state indexes.
+        set_tile_root(self.plan.get('tile_prefix', 'tiles/v2'))
+        indexes = self.plan.get('indexes') or {}
+        self.way_indexes = tuple(indexes.get('ways', WAY_INDEXES))
+        self.footprint_index = indexes.get('footprints', FOOTPRINT_INDEX)
         self.plan_sha = digest(self.plan)
         self.tiles = {tile['id']: tile for tile in self.plan['tiles']}
         self.revision = a.source_revision or os.environ.get('EARTHCRAFT_SOURCE_REVISION') or hf_store.git_revision(ROOT)
@@ -1319,7 +1331,8 @@ class Worker:
             signal.signal(signal.SIGINT, stop)
             journal = Journal(self.control / 'jobs.sqlite', self.plan)
             keeper = LeaseKeeper(self.control / 'jobs.sqlite')
-            indexes = IndexSet(self.control, self.cache, self.reader, self.frame, log=self.log)
+            indexes = IndexSet(self.control, self.cache, self.reader, self.frame, log=self.log,
+                               names=self.way_indexes, footprint=self.footprint_index, index_dir=a.index_dir)
             batch = Batch(self, journal, keeper)
             try:
                 journal.requeue_owner_leases(self.worker_id)
@@ -1629,7 +1642,8 @@ def build_parser():
     mode.add_argument('--reopen-appearance', action='store_true',
                       help='return the completed appearance stage of --tiles to the queue, to rebuild them')
     parser.add_argument('--index-dir', type=Path, default=None,
-                        help='--index-coverage: read local index copies instead of the cache')
+                        help='read local index copies instead of fetching them into the cache '
+                             '(--index-coverage, and workers of an atlas page)')
     return parser
 
 

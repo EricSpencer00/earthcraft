@@ -78,6 +78,21 @@ def tile_coords(tile):
     return int(match[1]), int(match[2])
 
 
+TILE_PREFIX = re.compile(r'tiles/v2|tiles/atlas/ec1/b\d{4}/c\d{4}')
+
+
+def set_prefix(prefix):
+    """Publish under another tile root: tiles/v2 (the Chicago frame) or one atlas page's root.
+
+    Tile ids are region coordinates in their own frame, so each atlas page (its own local
+    projection) needs its own root to keep ids from colliding."""
+    global PREFIX
+    if not TILE_PREFIX.fullmatch(str(prefix)):
+        raise ValueError(f'Unknown tile root: {prefix!r}')
+    PREFIX = str(prefix)
+    return PREFIX
+
+
 def tile_prefix(tile):
     tile_coords(tile)
     return f'{PREFIX}/{tile}'
