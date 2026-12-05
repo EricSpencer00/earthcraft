@@ -166,7 +166,9 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
         'crs': frame['crs'], 'projection_origin': [lat, lon], 'shared_frame': True,
         'axes': 'east +X, south +Z, elevation +Y', 'metres_per_block': 1,
         'cell_ground_distances_m': []}
-    terrain(lon, lat, tile['size'], source, cache=cache, chart_meta=grid)
+    # Atlas pages (water model set) fill zoom-15 gaps from coarser Terrarium zooms; Chicago does not.
+    terrain(lon, lat, tile['size'], source, cache=cache, chart_meta=grid,
+            **({'fallback_zooms': (14, 13, 12)} if water is not None else {}))
     ways = select_ways(readers, tile, frame)
     if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
         import atlas_water

@@ -124,6 +124,22 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(skip['state'], 'deferred')
 
 
+class RunCapsTests(unittest.TestCase):
+    def test_default_caps_fit_the_worker_budget_for_any_worker_count(self):
+        import regional_generate
+        defaults = regional_generate.build_parser().parse_args(['--control', 'c', '--frame', 'f', '--scratch', 's'])
+        self.assertEqual(atlas_page.WORKER_BATCH_HF, defaults.batch_cap + defaults.hf_cap)
+        self.assertEqual(atlas_page.CONTROL_ALLOWANCE, regional_generate.CONTROL_ALLOWANCE)
+        for workers in range(1, 7):
+            args = atlas_page.build_parser().parse_args(['run', '--workers', str(workers)])
+            footprint = regional_generate.parse_size(atlas_page.footprint_for(args))
+            worker = mock.Mock(args=mock.Mock(
+                cache_cap=regional_generate.parse_size(args.cache_cap), workers=workers,
+                tile_cap=regional_generate.parse_size(args.tile_cap), batch_cap=defaults.batch_cap,
+                hf_cap=defaults.hf_cap, footprint_cap=footprint))
+            regional_generate.Worker.budget(worker)   # raises SystemExit if the caps do not fit
+
+
 class CompletionEvidenceTests(unittest.TestCase):
     def test_only_tiles_published_under_the_page_count_as_done(self):
         import sqlite3

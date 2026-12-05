@@ -44,6 +44,33 @@ class OceanFillTests(unittest.TestCase):
             atlas_water.ocean_layers(-16)
 
 
+class TerrainRepairTests(unittest.TestCase):
+    def test_corrupt_zoom15_pixels_take_the_coarser_observation(self):
+        tile = np.full((4, 4), 2.0)
+        tile[1, 1], tile[2, 3] = -14940.0, -4773.0           # the New York artifacts
+        tile[0, 0] = 60.0                                     # a real 58 m cliff pixel stays
+        z14, z12 = np.full((4, 4), 1.0), np.full((4, 4), 3.0)
+        repaired, count = atlas_water.repair_terrain(tile, [z14, z12])
+        self.assertEqual(count, 2)
+        self.assertEqual(repaired[1, 1], 2.0)                 # -14940 is impossible: median of 1, 3
+        self.assertEqual(repaired[0, 0], 60.0)
+        self.assertTrue(np.all(repaired[tile == 2.0] == 2.0))
+
+    def test_two_corrupt_zooms_are_outvoted_and_impossible_depths_ignored(self):
+        tile = np.array([[-14940.0, 5.0]])
+        coarse = [np.array([[-13924.0, 5.0]]), np.array([[-12000.0, 5.0]]), np.array([[2.0, 5.0]]),
+                  np.array([[3.0, 5.0]])]
+        repaired, count = atlas_water.repair_terrain(tile, coarse)
+        self.assertEqual((repaired[0, 0], count), (2.5, 1))
+
+    def test_underwater_pixels_far_deeper_than_every_zoom_are_artifacts(self):
+        tile = np.array([[-157.0, -40.0, 120.0]])           # artifact, real 40 m sea floor, real hill
+        coarse = [np.array([[-3.0, -12.0, 60.0]])] * 6
+        repaired, count = atlas_water.repair_terrain(tile, coarse)
+        self.assertEqual(count, 1)
+        self.assertEqual(repaired.tolist(), [[-3.0, -40.0, 120.0]])
+
+
 class AtlasWaterTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -67,11 +94,16 @@ class AtlasWaterTests(unittest.TestCase):
             way('road', {'highway': 'primary'}, [(0, 30), (30, 30)]) | {'closed': False},
         ]
 
+    def coarse(self, meta, zoom, cache):
+        with np.load(self.source / 'rasters.npz') as data:   # coarser zooms agree with the tile
+            return data['elevation'].astype(float)
+
     def tearDown(self):
         self.tmp.cleanup()
 
     def run_apply(self):
-        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5):
+        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5), \
+                mock.patch.object(atlas_water, 'zoom_samples', self.coarse):
             drawn, receipt = atlas_water.apply(self.source, self.ways, FRAME, self.tmp.name)
         with np.load(self.source / 'rasters.npz') as data:
             return drawn, receipt, data['elevation'], data['water_surface']
@@ -165,7 +197,8 @@ class WaterBuildTests(AtlasWaterTests):
         from verify_metric_world import verify
         frame = FRAME | {'vertical_offset_m': 0, 'dimension_min_y': -2032, 'dimension_height': 4064,
                          'unbuilt_fill': atlas_water.OCEAN_FILL}
-        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5):
+        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5), \
+                mock.patch.object(atlas_water, 'zoom_samples', self.coarse):
             atlas_water.apply(self.source, self.ways, frame, self.tmp.name)
         (self.source / 'osm-ways.json').write_text('[]')
         (self.source / 'cook-buildings-2022.json').write_text('{"features": []}')

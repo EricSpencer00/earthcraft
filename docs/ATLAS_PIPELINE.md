@@ -65,6 +65,14 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   3 blocks above it and counted in the `water` receipt in `sources.json`.
 - Tiles without `water_surface` (all of Chicago) build exactly as before.
 
+Terrain repair: some zoom-15 Terrarium PNGs carry corrupt pixels (off New York: −14,940 m,
+stepping by about 1,017 m, beside 2 m water) or no data at all. Atlas tiles fill no-data pixels
+from zooms 14, 13 and 12 at the same place. A pixel is replaced by the median of zooms 15 and 14
+down to 9 (values below −11,000 m ignored) when it is more than 300 m from that median, or below
+sea level and more than 50 m deeper than it. Seven zooms outvote three corrupt ones. Counts are in
+`sources.json` (`elevation_coarser_zoom_cells`, `water.terrain_repaired_cells`). Chicago terrain
+is unchanged and still refuses missing data.
+
 Known limit: the Caspian and other below-sea-level water mapped as coastline gets a 0 m surface.
 
 ## Pages and order
@@ -102,6 +110,10 @@ EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh
 .venv/bin/python scripts/atlas_page.py next --count 10
 .venv/bin/python scripts/atlas_page.py plan --page ec1/b0865/c0309 --out /tmp/page
 ```
+
+Caps: the scratch footprint passed to the generator is computed from the worker count
+(`cache + workers × (tile 1 GiB + batch 1 GiB + hf 1 GiB) + 0.5 GiB`), so one worker per CPU always
+fits. A fixed 24 GiB with 4 GiB per tile refused to start 4 workers.
 
 Speed: a tile takes about 3.5 s of CPU (sources 0.4 s, build 2.8 s, verify 0.3 s). The verifier
 decodes only the sections a chunk stores, not the whole 4,064-block column. One worker

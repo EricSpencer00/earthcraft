@@ -414,7 +414,8 @@ def run_generator(control, scratch, args, deadline, log=print):
                '--control', str(control), '--frame', str(Path(control) / 'frame.json'),
                '--scratch', str(scratch), '--lane', 'lq', '--workers', str(args.workers),
                '--index-dir', str(Path(control) / 'indexes'), '--hf-python', str(args.hf_python or sys.executable),
-               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap, '--min-free', args.min_free,
+               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap or footprint_for(args),
+               '--min-free', args.min_free,
                '--tile-cap', args.tile_cap, '--batch-tiles', str(args.batch_tiles), '--min-memory', '1GiB']
     logs = Path(control) / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
@@ -488,6 +489,17 @@ def run(args, log=print):
     return 0
 
 
+WORKER_BATCH_HF = 2 * 2**30     # regional_generate's per-worker batch_cap + hf_cap defaults (1 GiB each)
+CONTROL_ALLOWANCE = 512 * 2**20  # regional_generate.CONTROL_ALLOWANCE
+
+
+def footprint_for(args):
+    """The footprint cap regional_generate.Worker.budget needs for these caps and workers."""
+    from hf_store import parse_size
+    need = parse_size(args.cache_cap) + args.workers * (parse_size(args.tile_cap) + WORKER_BATCH_HF) + CONTROL_ALLOWANCE
+    return f'{math.ceil(need / 2**30)}GiB'
+
+
 def default_workers():
     return max(1, min(6, os.cpu_count() or 1))
 
@@ -515,9 +527,10 @@ def build_parser():
                     help='tile workers (default: one per CPU, at most 6)')
     go.add_argument('--hf-python', type=Path, default=None)
     go.add_argument('--cache-cap', default='6GiB')
-    go.add_argument('--footprint-cap', default='24GiB')
+    go.add_argument('--footprint-cap', default=None,
+                    help='scratch footprint (default: exactly what the caps need for --workers)')
     go.add_argument('--min-free', default='8GiB')
-    go.add_argument('--tile-cap', default='4GiB')
+    go.add_argument('--tile-cap', default='1GiB', help='scratch per tile in flight (an atlas tile is ~1 MB)')
     go.add_argument('--batch-tiles', type=int, default=24,
                     help='tiles per Hugging Face commit: commits, not tile builds, were the bottleneck')
     go.add_argument('--stop-grace', type=float, default=600, help='seconds workers get to finish a tile and commit')
