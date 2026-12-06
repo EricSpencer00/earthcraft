@@ -235,7 +235,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     presentation = meta.get('building_source_kind') == 'osm-presentation'
     surface = np.full((size,size), BLOCK['grass_block'] if presentation else BLOCK['stone'], np.uint8)
     for code, material in {10:'grass_block',20:'grass_block',30:'grass_block',40:'grass_block',
-            50:'gray_concrete',60:'sand',70:'snow_block',80:'stone',90:'clay',95:'clay',100:'grass_block'}.items():
+            50:'gray_concrete',60:'sand',70:'snow_block',80:'water',90:'clay',95:'clay',100:'grass_block'}.items():
         surface[cover==code] = BLOCK[material]
     transformer = Transformer.from_crs(4326, meta['crs'], always_xy=True)
     buildings, skipped = [], []

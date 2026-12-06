@@ -28,10 +28,10 @@ import rasterio
 from rasterio.features import rasterize
 from affine import Affine
 from shapely import contains_xy, distance, points
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.validation import make_valid
 
-VERSION = 'sea-level-v1'
+VERSION = 'sea-level-v2'
 LAND_TAG = 'earthcraft:land'      # coastline land polygons; consumed here, never drawn
 HOLE_TAG = 'earthcraft:hole'      # island rings of a water polygon; consumed here, never drawn
 SEA_LEVEL_M = 0.0
@@ -43,6 +43,12 @@ LAKE_SAMPLE_ZOOM = 13
 LAKE_SAMPLES = 24                 # per polygon edge, before the inside test
 FLOOR_MARGIN = 3                  # beds stay this many blocks above the dimension floor
 DEPTH_GRID_M = 4                  # shore distance is measured on this grid, then expanded
+# Rivers mapped as centrelines: an explicit OSM width wins, else this presentation width by class.
+RIVER_WIDTH_M = {'river': 12.0, 'canal': 8.0, 'stream': 3.0, 'drain': 2.0, 'ditch': 1.5}
+RIVER_DEPTH_M = {'river': 2.0, 'canal': 2.0, 'stream': 1.0, 'drain': 1.0, 'ditch': 1.0}
+COVER_WATER = 80                  # ESA WorldCover permanent water bodies
+COVER_WATER_MIN_CELLS = 100       # smaller WorldCover water patches are classification specks
+COVER_WATER_DEPTH_M = 1.0
 
 
 OCEAN_FILL = 'ocean-v1'          # frame key unbuilt_fill: Minecraft generates the sea we do not build
@@ -63,6 +69,33 @@ def ocean_layers(min_y, floor_y=OCEAN_FILL_FLOOR_Y):
 def is_lake(tags):
     from metric_world import water_polygon
     return water_polygon(tags) and tags.get('natural') != 'wetland'
+
+
+def river_channel(tags):
+    """(width m, depth m) for a surface waterway centreline, or None (not a river, or underground)."""
+    kind = tags.get('waterway')
+    if kind not in RIVER_WIDTH_M:
+        return None
+    if tags.get('tunnel') in ('yes', 'culvert', 'flooded') or tags.get('location') == 'underground':
+        return None
+    try:
+        if float(tags.get('layer', 0)) < 0:
+            return None
+    except ValueError:
+        pass
+    from osm_json_to_kml import metres
+    width = metres(tags.get('width', '')) or RIVER_WIDTH_M[kind]
+    return max(width, 1.0), RIVER_DEPTH_M[kind]
+
+
+def channel_level(observed, cells, width):
+    """Water level per channel cell: the lowest observed ground within the channel's width.
+
+    Banks are then never lower than the water beside them, so the surface sits in its valley."""
+    from scipy.ndimage import minimum_filter
+    reach = 2 * int(math.ceil(width)) + 1
+    ground = np.where(cells, observed, np.inf)
+    return minimum_filter(ground, size=reach, mode='nearest')
 
 
 def split_ways(ways):
@@ -214,6 +247,33 @@ def apply(source, ways, frame, cache):
         surface[cells] = level
         elevation[cells] = np.minimum(observed[cells], bed[cells])
         lakes.append({'id': way['id'], 'surface_m': level, 'cells': int(cells.sum())})
+    rivers = []
+    for way in drawn:
+        channel = None if way['closed'] else river_channel(way['tags'])
+        if channel is None or len(way['coordinates']) < 2:
+            continue
+        width, depth = channel
+        line = LineString(_local(way, project, meta)).buffer(width / 2, cap_style='flat')
+        cells = _mask([line], size) & land & np.isnan(surface)
+        if not cells.any():
+            continue
+        level = channel_level(observed, cells, width)
+        surface[cells] = level[cells]
+        elevation[cells] = np.minimum(observed[cells], level[cells] - depth)
+        rivers.append({'id': way['id'], 'waterway': way['tags']['waterway'], 'width_m': width,
+                       'cells': int(cells.sum())})
+    # WorldCover water the map layers missed (unmapped ponds, river reaches, shore gaps).
+    from scipy.ndimage import label
+    patches, count = label((cover == COVER_WATER) & land & np.isnan(surface))
+    cover_cells = 0
+    if count:
+        sizes = np.bincount(patches.ravel())
+        keep = np.isin(patches, np.flatnonzero(sizes >= COVER_WATER_MIN_CELLS)) & (patches > 0)
+        if keep.any():
+            level = channel_level(observed, keep, 3)
+            surface[keep] = level[keep]
+            elevation[keep] = np.minimum(observed[keep], level[keep] - COVER_WATER_DEPTH_M)
+            cover_cells = int(keep.sum())
     floor = frame['dimension_min_y'] + FLOOR_MARGIN - frame['vertical_offset_m']
     clamped = np.isfinite(surface) & (elevation < floor)
     elevation[clamped] = floor
@@ -228,8 +288,9 @@ def apply(source, ways, frame, cache):
     with rasterio.open(raster, 'w', **profile) as target:
         target.write(elevation.astype(np.float32), 1)
     receipt = {
-        'version': VERSION, 'sea_cells': int(sea.sum()), 'lake_cells': int((wet & ~sea).sum()),
-        'land_polygons': len(land_ways), 'lakes': lakes,
+        'version': VERSION, 'sea_cells': int(sea.sum()), 'lake_cells': int(sum(l['cells'] for l in lakes)),
+        'river_cells': int(sum(r['cells'] for r in rivers)), 'cover_water_cells': cover_cells,
+        'land_polygons': len(land_ways), 'lakes': lakes, 'rivers': rivers,
         'sea_level_m': SEA_LEVEL_M, 'sea_guard_m': SEA_GUARD_M,
         'deepest_bed_m': float(elevation[wet].min()) if wet.any() else None,
         'bed_clamped_cells': int(clamped.sum()),
@@ -240,7 +301,12 @@ def apply(source, ways, frame, cache):
                    'dimension floor. Lakes: mapped water polygons inside the land, one level per polygon '
                    f'(10th percentile of zoom-{LAKE_SAMPLE_ZOOM} Terrarium samples); depth is a '
                    f'presentation estimate ({LAKE_SLOPE:g} m per m from shore, '
-                   f'{MIN_DEPTH_M:g}-{LAKE_MAX_DEPTH_M:g} m), not measured bathymetry.'),
+                   f'{MIN_DEPTH_M:g}-{LAKE_MAX_DEPTH_M:g} m), not measured bathymetry. Rivers: surface '
+                   'waterway centrelines, mapped width or a presentation width by class '
+                   f'({", ".join(f"{k} {v:g} m" for k, v in RIVER_WIDTH_M.items())}); level is the lowest '
+                   'observed ground within the channel width; depth by class. WorldCover permanent water '
+                   f'patches of at least {COVER_WATER_MIN_CELLS} cells left dry by the map layers take the '
+                   f'same local-minimum level, {COVER_WATER_DEPTH_M:g} m deep.'),
         'bathymetry_source': 'Mapzen Terrain Tiles on AWS (Terrarium; ETOPO1/GEBCO/NOAA where water)',
         'coastline_source': 'OpenStreetMap coastline land polygons via Overture Maps base/land (ODbL 1.0)',
         'terrain_repaired_cells': repaired,

@@ -152,7 +152,10 @@ def next_pages(ledger, seeds, count=1):
     pages = ledger.get('pages', {})
     found = []
     for address in page_order(seeds):
-        if pages.get(address.id, {}).get('state') in DONE_STATES:
+        entry = pages.get(address.id, {})
+        # A page built with an older water model is rebuilt so it gains the current water.
+        if entry.get('state') in DONE_STATES and not (entry.get('state') == 'complete' and
+                                                      entry.get('water') != atlas_water.VERSION):
             continue
         found.append(address)
         if len(found) >= count:
@@ -480,7 +483,7 @@ def run(args, log=print):
         if states and unfinished == 0:
             failed = states.get('failed', 0)
             record_page(ledger, address, {'state': 'complete', 'tiles': len(plan['tiles']),
-                                          'failed_stages': failed})
+                                          'failed_stages': failed, 'water': plan.get('water')})
             log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed}), flush=True)
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             shutil.rmtree(control, ignore_errors=True)

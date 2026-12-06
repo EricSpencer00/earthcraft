@@ -49,7 +49,7 @@ keep the release recorded in their index receipt.
 ## Water in built tiles
 
 GIS layers map onto blocks almost directly: rasterise a polygon layer onto the tile's 1 m grid,
-then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-v1`, plan key
+then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-v2`, plan key
 `water`) does this in the sources stage:
 
 - **Sea** is every cell outside the coastline land polygons whose observed terrain is below 10 m.
@@ -63,7 +63,15 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   `elevation-observed.tif`. `rasters.npz` gains `water_surface` (NaN where dry), and
   `metric_world.build` fills water from the bed up to it. Beds below the dimension floor are held
   3 blocks above it and counted in the `water` receipt in `sources.json`.
-- Tiles without `water_surface` (all of Chicago) build exactly as before.
+- **Rivers** mapped as centrelines (`waterway=river|canal|stream|drain|ditch`, not culverts or
+  tunnels) take their mapped width, else a presentation width by class (river 12 m, canal 8 m,
+  stream 3 m, drain 2 m, ditch 1.5 m). The level is the lowest observed ground within the channel
+  width, so banks never sit below the water; depth is 2 m for rivers and canals, 1 m otherwise.
+- **WorldCover water** (class 80) the map layers leave dry, in patches of at least 100 cells, takes
+  the same local-minimum level, 1 m deep: unmapped ponds, river reaches and shore gaps.
+- A page completed under an older water model is reopened and rebuilt (`water` in its ledger entry).
+- Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
+  a water surface block instead of stone.
 
 Terrain repair: some zoom-15 Terrarium PNGs carry corrupt pixels (off New York: −14,940 m,
 stepping by about 1,017 m, beside 2 m water) or no data at all. Atlas tiles fill no-data pixels
