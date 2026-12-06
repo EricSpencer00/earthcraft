@@ -378,13 +378,19 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
 
 
 def open_stages(control):
-    """{state: count} of the page's lq-lane jobs; empty before the first worker starts."""
+    """{state: count} of the page's lq-lane jobs; empty before the first worker starts.
+
+    A job behind a failed earlier stage of its tile is 'blocked': claim_tile never leases it, so it
+    is as finished as the failure that stopped it."""
     path = Path(control) / 'jobs.sqlite'
     if not path.exists():
         return {}
+    lane = ",".join(map(str, LANE_STAGES))
     with sqlite3.connect(path, timeout=20) as db:
-        rows = db.execute(f'SELECT state, count(*) FROM jobs WHERE stage IN ({",".join(map(str, LANE_STAGES))}) '
-                          'GROUP BY state').fetchall()
+        rows = db.execute(
+            "SELECT CASE WHEN j.state NOT IN ('complete','failed') AND EXISTS (SELECT 1 FROM jobs p "
+            "WHERE p.tile=j.tile AND p.stage<j.stage AND p.state='failed') THEN 'blocked' ELSE j.state END AS s, "
+            f"count(*) FROM jobs j WHERE j.stage IN ({lane}) GROUP BY s").fetchall()
     return dict(rows)
 
 
@@ -462,7 +468,7 @@ def run(args, log=print):
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
         code = run_generator(control, scratch, args, deadline, log=log)
         states = open_stages(control)
-        unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed'))
+        unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed', 'blocked'))
         foreign = foreign_evidence(control, page_root(address))
         if states and unfinished == 0 and foreign:
             record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles']), 'stages': states,

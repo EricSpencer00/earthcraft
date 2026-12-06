@@ -158,6 +158,22 @@ class CompletionEvidenceTests(unittest.TestCase):
             self.assertEqual(atlas_page.foreign_evidence(tmp, root), 1)
             self.assertEqual(atlas_page.foreign_evidence(Path(tmp) / 'missing', root), 0)
 
+    def test_stages_behind_a_failed_stage_are_blocked_not_open(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db = sqlite3.connect(Path(tmp) / 'jobs.sqlite')
+            db.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER, state TEXT, evidence TEXT)')
+            db.executemany('INSERT INTO jobs VALUES (?,?,?,NULL)', [
+                ('1_1', 0, 'complete'), ('1_1', 1, 'complete'),
+                ('4_12', 0, 'failed'), ('4_12', 1, 'pending'),
+                ('5_5', 0, 'complete'), ('5_5', 1, 'pending'),
+                ('6_6', 2, 'pending')])
+            db.commit()
+            db.close()
+            self.assertEqual(atlas_page.open_stages(tmp),
+                             {'complete': 3, 'failed': 1, 'blocked': 1, 'pending': 1})
+            self.assertEqual(atlas_page.open_stages(Path(tmp) / 'missing'), {})
+
 
 class LakeRetirementTests(unittest.TestCase):
     def test_atlas_pages_never_match_the_chicago_lake_index(self):
