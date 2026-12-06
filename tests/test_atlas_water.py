@@ -44,6 +44,14 @@ class OceanFillTests(unittest.TestCase):
             atlas_water.ocean_layers(-16)
 
 
+class WaterModelTests(unittest.TestCase):
+    def test_published_v1_plans_build_and_unknown_models_are_refused(self):
+        atlas_water.check_model('sea-level-v1')
+        atlas_water.check_model(atlas_water.VERSION)
+        with self.assertRaises(ValueError):
+            atlas_water.check_model('sea-level-v0')
+
+
 class TerrainRepairTests(unittest.TestCase):
     def test_corrupt_zoom15_pixels_take_the_coarser_observation(self):
         tile = np.full((4, 4), 2.0)

@@ -172,8 +172,7 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
     ways = select_ways(readers, tile, frame)
     if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
         import atlas_water
-        if water != atlas_water.VERSION:
-            raise ValueError(f'Unknown water model {water!r}')
+        atlas_water.check_model(water)
         ways, _ = atlas_water.apply(source, ways, frame, cache)
     ways, estimates = presentation_ways(ways)
     atomic(source/'osm-ways.json', json.dumps(ways).encode())
