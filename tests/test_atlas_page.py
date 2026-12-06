@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import atlas_page  # noqa: E402
+import atlas_water  # noqa: E402
 import global_projection as atlas  # noqa: E402
 import overture_ways  # noqa: E402
 import regional_tiles  # noqa: E402
@@ -67,10 +68,20 @@ class AtlasPageTests(unittest.TestCase):
     def test_next_pages_skip_finished_ones(self):
         seeds = [('sf', *SF)]
         first = atlas.address_for(*SF)
-        ledger = {'pages': {first.id: {'state': 'complete'}}}
+        ledger = {'pages': {first.id: {'state': 'complete', 'water': atlas_water.VERSION}}}
         self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+
+    def test_pages_built_with_an_older_water_model_are_rebuilt(self):
+        seeds = [('sf', *SF)]
+        first = atlas.address_for(*SF)
+        ledger = {'pages': {first.id: {'state': 'complete'}}}             # before the water key
+        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        ledger['pages'][first.id] = {'state': 'complete', 'water': 'sea-level-v1'}
+        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        ledger['pages'][first.id] = {'state': 'deferred'}                 # deferred pages stay deferred
+        self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
     def test_plan_page_builds_land_tiles_on_the_sea_level_datum(self):
         def fake_samples(address, frame, candidates, cache):
@@ -83,7 +94,7 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(plan['tile_prefix'], atlas_page.page_root(address))
         self.assertEqual(plan['indexes'], {'ways': ['overture-ways'], 'footprints': None})
         self.assertTrue(all(tile['tx'] < 17 for tile in plan['tiles']))   # sea tiles: Minecraft generates them
-        self.assertEqual(plan['water'], 'sea-level-v1')
+        self.assertEqual(plan['water'], atlas_water.VERSION)
         frame = plan['frame']
         self.assertEqual(frame['vertical_offset_m'], 0)                    # y = metres above sea level
         self.assertEqual((frame['dimension_min_y'], frame['dimension_height']), (-2032, 4064))

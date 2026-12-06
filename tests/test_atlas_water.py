@@ -79,7 +79,12 @@ class AtlasWaterTests(unittest.TestCase):
         elevation = np.full((SIZE, SIZE), 6.0, np.float32)
         elevation[:, 32:] = -20.0                  # east half: sea floor 20 m down
         elevation[60:, 60:] = -400.0               # a trench below the dimension floor
-        aws_terrain.write_rasters(self.source / 'rasters.npz', elevation, np.zeros((SIZE, SIZE), np.uint8))
+        cover = np.zeros((SIZE, SIZE), np.uint8)
+        cover[44:55, 22:32] = atlas_water.COVER_WATER       # an unmapped 110-cell pond
+        cover[2, 40:42] = atlas_water.COVER_WATER           # a 2-cell speck (in the sea anyway)
+        cover[58, 2:4] = atlas_water.COVER_WATER            # a 2-cell speck on land
+        elevation[34:39, :32] = np.array([7.0, 6.5, 6.0, 6.5, 7.0], np.float32)[:, None]  # a small valley
+        aws_terrain.write_rasters(self.source / 'rasters.npz', elevation, cover)
         with rasterio.open(self.source / 'elevation.tif', 'w', driver='GTiff', width=SIZE, height=SIZE, count=1,
                            dtype='float32', crs=CRS, transform=Affine(1, 0, WEST, 0, -1, NORTH)) as tif:
             tif.write(elevation, 1)
@@ -92,6 +97,8 @@ class AtlasWaterTests(unittest.TestCase):
             way('lake~hole0', {'earthcraft:hole': 'water'}, square(24, 24, 28, 28)),
             way('marsh', {'natural': 'wetland'}, square(4, 40, 20, 56)),
             way('road', {'highway': 'primary'}, [(0, 30), (30, 30)]) | {'closed': False},
+            way('stream', {'waterway': 'stream'}, [(0, 36.5), (31, 36.5)]) | {'closed': False},
+            way('culvert', {'waterway': 'ditch', 'tunnel': 'culvert'}, [(0, 62), (31, 62)]) | {'closed': False},
         ]
 
     def coarse(self, meta, zoom, cache):
@@ -110,7 +117,7 @@ class AtlasWaterTests(unittest.TestCase):
 
     def test_markers_never_reach_the_builder(self):
         drawn, _, _, _ = self.run_apply()
-        self.assertEqual([w['id'] for w in drawn], ['lake', 'marsh', 'road'])
+        self.assertEqual([w['id'] for w in drawn], ['lake', 'marsh', 'road', 'stream', 'culvert'])
 
     def test_sea_outside_the_land_polygons_uses_bathymetry(self):
         _, receipt, bed, surface = self.run_apply()
@@ -118,7 +125,7 @@ class AtlasWaterTests(unittest.TestCase):
         self.assertTrue(np.all(bed[:, 34:58] == -20.0))
         self.assertTrue(np.isnan(surface[40, 10]))          # dry land stays dry, even the marsh
         self.assertEqual(bed[40, 10], 6.0)
-        self.assertEqual(receipt['version'], 'sea-level-v1')
+        self.assertEqual(receipt['version'], 'sea-level-v2')
         self.assertGreater(receipt['sea_cells'], 0)
 
     def test_lakes_are_level_deepen_from_the_shore_and_keep_islands_dry(self):
@@ -131,6 +138,23 @@ class AtlasWaterTests(unittest.TestCase):
         self.assertEqual(5.5 - bed[3, 3], atlas_water.MIN_DEPTH_M)
         self.assertTrue(np.all(5.5 - bed[3:29, 3:29][inside] <= atlas_water.LAKE_MAX_DEPTH_M))
         self.assertEqual(receipt['lakes'][0]['id'], 'lake')
+
+    def test_centreline_rivers_get_a_channel_at_the_valley_floor(self):
+        _, receipt, bed, surface = self.run_apply()
+        channel = surface[35:38, 2:30]
+        self.assertTrue(np.all(channel == 6.0))              # the valley floor, never above the banks
+        self.assertTrue(np.all(bed[35:38, 2:30] <= 5.0))     # stream depth 1 m
+        self.assertTrue(np.isnan(surface[33, 10]) and np.isnan(surface[39, 10]))  # 3 m wide
+        self.assertTrue(np.all(np.isnan(surface[61:63, 2:30])))  # culverts stay dry
+        self.assertEqual([r['id'] for r in receipt['rivers']], ['stream'])
+        self.assertEqual(receipt['river_cells'], receipt['rivers'][0]['cells'])
+
+    def test_worldcover_water_fills_unmapped_ponds_but_not_specks(self):
+        _, receipt, bed, surface = self.run_apply()
+        self.assertTrue(np.all(surface[44:55, 22:32] == 6.0))
+        self.assertTrue(np.all(bed[44:55, 22:32] == 5.0))
+        self.assertTrue(np.all(np.isnan(surface[58, 2:4])))
+        self.assertEqual(receipt['cover_water_cells'], 110)
 
     def test_beds_below_the_dimension_floor_are_held_and_counted(self):
         _, receipt, bed, _ = self.run_apply()
@@ -176,7 +200,7 @@ class WaterBuildTests(AtlasWaterTests):
                     else:
                         values = unpack(section['block_states']['data'], max(4, (len(palette) - 1).bit_length()), 4096)
                     blocks = np.array(palette)[values].reshape(16, 16, 16)
-                    for x, z in ((40, 8), (14, 14), (25, 25)):
+                    for x, z in ((40, 8), (14, 14), (25, 25), (10, 36), (26, 50)):
                         if (x // 16, z // 16) == (cx, cz):
                             for k in range(16):
                                 columns.setdefault((x, z), {})[int(section['Y']) * 16 + k] = blocks[k, z % 16, x % 16]
@@ -188,6 +212,12 @@ class WaterBuildTests(AtlasWaterTests):
         lake = columns[(14, 14)]
         self.assertEqual(lake[67], 'water')                   # lake surface 5.5 m -> y 67
         self.assertEqual(lake[68], 'air')
+        stream = columns[(10, 36)]
+        self.assertEqual(stream[68], 'water')                 # valley floor 6 m -> y 68
+        self.assertEqual(stream[69], 'air')
+        self.assertEqual(stream[67], 'sand')                  # 1 m deep
+        pond = columns[(26, 50)]
+        self.assertEqual((pond[68], pond[69]), ('water', 'air'))
         island = columns[(25, 25)]
         self.assertNotIn('water', set(island.values()))
 
