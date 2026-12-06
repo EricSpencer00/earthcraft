@@ -69,7 +69,8 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   width, so banks never sit below the water; depth is 2 m for rivers and canals, 1 m otherwise.
 - **WorldCover water** (class 80) the map layers leave dry, in patches of at least 100 cells, takes
   the same local-minimum level, 1 m deep: unmapped ponds, river reaches and shore gaps.
-- A page completed under an older water model is reopened and rebuilt (`water` in its ledger entry).
+- Pages completed before `sea-level-v2` keep their published tiles. Their plans carry the old water
+  model, so they are not reselected; new pages get the current water.
 - Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
   a water surface block instead of stone.
 

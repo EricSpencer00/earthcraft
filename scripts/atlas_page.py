@@ -152,10 +152,7 @@ def next_pages(ledger, seeds, count=1):
     pages = ledger.get('pages', {})
     found = []
     for address in page_order(seeds):
-        entry = pages.get(address.id, {})
-        # A page built with an older water model is rebuilt so it gains the current water.
-        if entry.get('state') in DONE_STATES and not (entry.get('state') == 'complete' and
-                                                      entry.get('water') != atlas_water.VERSION):
+        if pages.get(address.id, {}).get('state') in DONE_STATES:
             continue
         found.append(address)
         if len(found) >= count:

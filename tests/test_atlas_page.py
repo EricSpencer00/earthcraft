@@ -73,15 +73,13 @@ class AtlasPageTests(unittest.TestCase):
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
-    def test_pages_built_with_an_older_water_model_are_rebuilt(self):
+    def test_finished_pages_are_not_reselected_for_a_newer_water_model(self):
         seeds = [('sf', *SF)]
         first = atlas.address_for(*SF)
-        ledger = {'pages': {first.id: {'state': 'complete'}}}             # before the water key
-        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
-        ledger['pages'][first.id] = {'state': 'complete', 'water': 'sea-level-v1'}
-        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
-        ledger['pages'][first.id] = {'state': 'deferred'}                 # deferred pages stay deferred
+        ledger = {'pages': {first.id: {'state': 'complete', 'water': 'sea-level-v1'}}}
         self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        ledger['pages'][first.id]['state'] = 'active'                     # an unfinished page is still taken
+        self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
     def test_plan_page_builds_land_tiles_on_the_sea_level_datum(self):
         def fake_samples(address, frame, candidates, cache):
