@@ -32,6 +32,14 @@ from shapely.geometry import LineString, Polygon
 from shapely.validation import make_valid
 
 VERSION = 'sea-level-v2'
+# Plans published before v2 keep their label. v2 only adds rivers and WorldCover water to the same
+# sea and lake code, so those plans build with the current code.
+KNOWN_VERSIONS = ('sea-level-v1', VERSION)
+
+
+def check_model(water):
+    if water not in KNOWN_VERSIONS:
+        raise ValueError(f'Unknown water model {water!r}')
 LAND_TAG = 'earthcraft:land'      # coastline land polygons; consumed here, never drawn
 HOLE_TAG = 'earthcraft:hole'      # island rings of a water polygon; consumed here, never drawn
 SEA_LEVEL_M = 0.0
