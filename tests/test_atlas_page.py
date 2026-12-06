@@ -184,6 +184,24 @@ class CompletionEvidenceTests(unittest.TestCase):
             self.assertEqual(atlas_page.open_stages(Path(tmp) / 'missing'), {})
 
 
+class RunLoopTests(unittest.TestCase):
+    def test_a_paused_page_is_resumed_while_it_moves_and_stops_when_it_does_not(self):
+        from types import SimpleNamespace
+        rounds = [{'pending': 5}, {'pending': 3}, {'pending': 3}, {'pending': 1}]
+        args = SimpleNamespace(budget_minutes=600, min_page_minutes=10, max_pages=50, seeds=atlas_page.SEEDS,
+                               repo='test/repo', work=tempfile.mkdtemp(), hf_python=None)
+        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}}
+        with mock.patch.object(atlas_page, 'reader', return_value=None), \
+                mock.patch.object(atlas_page, 'read_json', return_value=None), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
+                mock.patch.object(atlas_page, 'run_generator', return_value=0) as generator, \
+                mock.patch.object(atlas_page, 'open_stages', side_effect=rounds), \
+                mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
+                mock.patch.object(atlas_page, 'save_ledger'):
+            atlas_page.run(args, log=lambda *_, **__: None)
+        self.assertEqual(generator.call_count, 3)   # moved, moved, then unchanged: stop
+
+
 class LakeRetirementTests(unittest.TestCase):
     def test_atlas_pages_never_match_the_chicago_lake_index(self):
         import regional_generate

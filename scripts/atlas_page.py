@@ -453,6 +453,7 @@ def run(args, log=print):
     ledger = read_json(dataset, LEDGER) or {'schema': LEDGER_SCHEMA, 'pages': {}}
     python = args.hf_python or sys.executable
     pages_seen = 0
+    progress = {}  # page id -> open-stage counts after the last round that paused on it
     while time.time() < deadline - args.min_page_minutes * 60 and pages_seen < args.max_pages:
         address = next_pages(ledger, seeds, 1)[0]
         pages_seen += 1
@@ -489,6 +490,11 @@ def run(args, log=print):
         save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
         log(json.dumps({'event': 'atlas_page_paused', 'page': address.id, 'supervisor_exit': code,
                         'stages': states}), flush=True)
+        # The supervisor stops whenever its lane runs dry, not only at the budget: keep going on this
+        # page while it moves, and stop only when a round changes nothing or the budget is nearly spent.
+        if states and states != progress.get(address.id) and time.time() < deadline - args.min_page_minutes * 60:
+            progress[address.id] = states
+            continue
         break
     log(json.dumps({'event': 'atlas_run_done', 'pages': pages_seen,
                     'minutes': round((time.time() - started) / 60, 1)}), flush=True)
