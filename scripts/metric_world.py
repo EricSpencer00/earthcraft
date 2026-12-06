@@ -480,11 +480,11 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             raise ValueError('Water surface extent mismatch')
         wet = np.isfinite(water_surface)
         water_top = np.where(wet, np.floor(np.where(wet, water_surface, 0) + offset), -2**31).astype(np.int64)
-        flooded = wet & (water_top > ground)
+        flooded = wet & (water_top > ground) & ~footprint_union  # mapped buildings keep their own tops
         if (water_top[flooded] >= min_y + world_height - 2).any():
             raise ValueError('Water surface exceeds common city height')
         # The bed under standing water is sand; nobody spawns on it.
-        surface[flooded & ~footprint_union] = BLOCK['sand']
+        surface[flooded] = BLOCK['sand']
         spawn_surface = surface.copy()
         spawn_surface[flooded] = BLOCK['water']
         water_top = np.where(flooded, water_top, -2**31)

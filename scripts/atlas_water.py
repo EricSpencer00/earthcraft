@@ -132,6 +132,50 @@ def shore_depth(shape, cells, size):
     return np.where(cells, np.clip(near * LAKE_SLOPE, MIN_DEPTH_M, LAKE_MAX_DEPTH_M), 0.0)
 
 
+REPAIR_M = 300                    # a zoom-15 pixel this far from its coarser zooms is a decoding artifact
+REPAIR_DEEP_M = 50                # underwater, artifacts err deep: this much below the median is one
+REPAIR_ZOOMS = (14, 13, 12, 11, 10, 9)  # a median of seven zooms tolerates three corrupt ones
+DEEPEST_M = -11_000                # below the Challenger Deep: never an observation
+
+
+def zoom_samples(meta, zoom, cache):
+    """Terrarium at `zoom`, sampled at every cell centre of the tile grid (nearest pixel)."""
+    from PIL import Image
+    import aws_terrain
+    size = meta['size']
+    inverse = Transformer.from_crs(meta['crs'], 4326, always_xy=True)
+    zz, xx = np.mgrid[:size, :size]
+    lon, lat = inverse.transform(meta['west'] + xx.ravel() + 0.5, meta['north'] - zz.ravel() - 0.5)
+    px, py = aws_terrain.tile_pixels(np.asarray(lon), np.asarray(lat), zoom)
+    values = np.full(px.shape, np.nan)
+    for x, y in np.unique(np.column_stack((px // 256, py // 256)), axis=0):
+        path, _ = aws_terrain.fetch_tile(Path(cache), zoom, int(x), int(y))
+        with Image.open(path) as image:
+            grid = aws_terrain.decode(np.asarray(image.convert('RGB')))
+        chosen = (px // 256 == x) & (py // 256 == y)
+        values[chosen] = grid[py[chosen] % 256, px[chosen] % 256]
+    return values.reshape(size, size)
+
+
+def repair_terrain(elevation, coarser):
+    """Replace zoom-15 artifacts with observed coarser data: (repaired, cells replaced).
+
+    Some zoom-15 Terrarium PNGs carry corrupt pixels (seen off New York: -14,940 m, stepping by about
+    1,017 m, beside -1..4 m water). Where a pixel lies more than REPAIR_M from the median of itself and
+    the coarser zooms, the median (an observed value) replaces it. Real 30 m relief never differs
+    from its own coarser zooms by that much in one pixel."""
+    stack = np.stack([elevation, *coarser])
+    stack = np.where(stack < DEEPEST_M, np.nan, stack)
+    median = np.nanmedian(stack, axis=0)
+    if not np.isfinite(median).all():
+        raise ValueError('No plausible terrain observation at some cells; refusing invented fill')
+    # Underwater detail in Terrarium is mostly coarse (ETOPO1, NOAA), so a zoom-15 pixel far deeper
+    # than all its coarser zooms is an artifact, not a canyon the coarser data missed.
+    deep = (elevation < 0) & (median - elevation > REPAIR_DEEP_M)
+    bad = ~(np.abs(elevation - median) <= REPAIR_M) | deep
+    return np.where(bad, median, elevation), int(bad.sum())
+
+
 def apply(source, ways, frame, cache):
     """Carve sea and lake beds into source/rasters.npz; returns (drawable ways, receipt)."""
     import aws_terrain
@@ -141,6 +185,7 @@ def apply(source, ways, frame, cache):
     drawn, land_ways, hole_ways = split_ways(ways)
     with np.load(source / 'rasters.npz') as data:
         elevation, cover = data['elevation'].astype(np.float64), data['cover']
+    elevation, repaired = repair_terrain(elevation, [zoom_samples(meta, z, cache) for z in REPAIR_ZOOMS])
     observed = elevation.copy()
     project = Transformer.from_crs(4326, meta['crs'], always_xy=True)
     land = _mask([_polygon(_local(w, project, meta)) for w in land_ways if w['closed']], size)
@@ -198,6 +243,11 @@ def apply(source, ways, frame, cache):
                    f'{MIN_DEPTH_M:g}-{LAKE_MAX_DEPTH_M:g} m), not measured bathymetry.'),
         'bathymetry_source': 'Mapzen Terrain Tiles on AWS (Terrarium; ETOPO1/GEBCO/NOAA where water)',
         'coastline_source': 'OpenStreetMap coastline land polygons via Overture Maps base/land (ODbL 1.0)',
+        'terrain_repaired_cells': repaired,
+        'terrain_repair': (f'zoom-15 pixels more than {REPAIR_M} m from (or below sea level and more than '
+                           f'{REPAIR_DEEP_M} m below) the median of zooms 15 and '
+                           f'{", ".join(map(str, REPAIR_ZOOMS))} (values below {DEEPEST_M} m ignored) take '
+                           'that median (decoding artifacts)'),
         'inference_used': False,
     }
     meta.update(rasters_sha256=aws_terrain.digest(source / 'rasters.npz'), water=receipt,

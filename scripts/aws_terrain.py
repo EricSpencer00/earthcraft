@@ -115,7 +115,7 @@ def fetch_tile(cache,zoom,x,y):
     return path,record
 
 
-def prepare(lon,lat,size,destination,cache=None,chart_meta=None):
+def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=()):
     destination=Path(destination);cache=Path(cache or ROOT/'runs/aws-terrain-cache')
     if destination.exists():raise FileExistsError(destination)
     require_preparation_capacity()
@@ -130,6 +130,22 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None):
         mask=(px//256==x)&(py//256==y)
         elevation[mask]=tile[py[mask]%256,px[mask]%256]
         assets.append({**record,'cache_path':str(path.resolve())})
+    # Optional (atlas): a zoom-15 pixel with no data takes the same place's pixel at a coarser zoom,
+    # which is also an observation. Without fallback zooms (Chicago) missing data still fails.
+    filled=0
+    for zoom in fallback_zooms:
+        missing=~np.isfinite(elevation)|(elevation<=-32768)
+        if not missing.any():break
+        zx,zy=tile_pixels(lons[missing],lats[missing],zoom)
+        values=np.full(zx.shape,np.nan)
+        for x,y in np.unique(np.column_stack((zx//256,zy//256)),axis=0):
+            path,record=fetch_tile(cache,zoom,int(x),int(y))
+            with Image.open(path) as image:grid=decode(np.asarray(image))
+            chosen=(zx//256==x)&(zy//256==y)
+            values[chosen]=grid[zy[chosen]%256,zx[chosen]%256]
+            assets.append({**record,'cache_path':str(path.resolve())})
+        good=np.isfinite(values)&(values>-32768)
+        patch=elevation[missing];patch[good]=values[good];elevation[missing]=patch;filled+=int(good.sum())
     if not np.isfinite(elevation).all() or (elevation<=-32768).any():
         raise ValueError('Missing terrain observations; refusing invented fill')
     destination.mkdir(parents=True)
@@ -145,6 +161,7 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None):
         rasters_sha256=digest(destination/'rasters.npz'),
         elevation_range_m=[float(elevation.min()),float(elevation.max())],
         elevation_source='Mapzen Terrain Tiles on AWS',elevation_assets=assets,
+        **({'elevation_coarser_zoom_cells':filled,'elevation_fallback_zooms':list(fallback_zooms)} if fallback_zooms else {}),
         elevation_resolution='Zoom-15 tile sampling; upstream varies; output sampling does not establish accuracy',
         elevation_vertical_datum='Mixed upstream sources; per-tile vertical datum unverified',
         elevation_source_pixel_spacing_m_approx=float(np.cos(np.deg2rad(lat))*2*np.pi*6378137/(256*2**15)),
