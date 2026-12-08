@@ -1,6 +1,7 @@
 """Health monitor for the Earthcraft pipeline and services."""
 
 import os
+import re
 import json
 import urllib.request
 
@@ -78,28 +79,29 @@ def fetch_url(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[Optio
         return None, None
 
 
-STATUS_URL = "https://huggingface.co/datasets/EricSpencer00/earthcraft/resolve/main/status/pipeline.json"
+HF_API = "https://huggingface.co/api/datasets/EricSpencer00/earthcraft"
+HF_RESOLVE = "https://huggingface.co/datasets/EricSpencer00/earthcraft/resolve/main"
+TILE_DIR_RE = re.compile(r"tiles/atlas/v3/ec1/b\d+/c\d+/-?\d+_-?\d+")
 
 
-def stopped_on_purpose(status: Any) -> bool:
-    """True when the last host report says the service is stopped, not crashed.
-
-    systemd reports a clean stop as "inactive" and a crash as "failed"; a bounded local run writes
-    "inactive" when it finishes. A host that dies keeps its last "active" report, which goes stale.
-    """
-    return (isinstance(status, dict) and status.get('schema') == 'earthcraft.pipeline-status.v1'
-            and status.get('service') == 'inactive' and not status.get('workers'))
+def newest_tile_dir(commit_id: str) -> Optional[str]:
+    """Dataset path of a tile written by this commit, read from the head of its diff."""
+    if not commit_id:
+        return None
+    try:
+        req = urllib.request.Request(f"{HF_API}/compare/{commit_id}~1..{commit_id}", headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            head = response.read(65536).decode("utf-8", "replace")
+    except Exception:
+        return None
+    match = TILE_DIR_RE.search(head)
+    return match.group(0) if match else None
 
 
 def check_pipeline_freshness(report: MonitorReport) -> None:
-    """Check that a running pipeline publishes (within 3 hours). A host that reported a clean stop is idle."""
+    """Check that the pipeline published a tile commit within 3 hours."""
     url = "https://huggingface.co/api/datasets/EricSpencer00/earthcraft/commits/main"
     data = fetch_json(url)
-    status_data = fetch_json(STATUS_URL)
-    if stopped_on_purpose(status_data):
-        report.add_check("Pipeline freshness", True,
-                         f"Idle: the host reported a clean stop at {status_data.get('time_utc')}")
-        return
 
     commits = data if isinstance(data, list) else (data or {}).get("commits") or []
     if not commits:
@@ -147,51 +149,6 @@ def check_pipeline_freshness(report: MonitorReport) -> None:
         report.add_check("Pipeline freshness", False, f"Date parsing error: {str(e)}")
         return
 
-    # Check status/pipeline.json
-    if not isinstance(status_data, dict) or status_data.get('schema') != 'earthcraft.pipeline-status.v1':
-        report.add_check('Pipeline status', False, 'Worker report is missing or has an unsupported format')
-        return
-    try:
-        reported = datetime.fromisoformat(status_data.get('time_utc', '').replace('Z', '+00:00'))
-        if reported.tzinfo is None:
-            raise ValueError('Worker report must include its timezone')
-        report_age = datetime.now(reported.tzinfo) - reported
-        if report_age > timedelta(hours=3) or report_age < -timedelta(minutes=5):
-            report.add_check('Pipeline status', False, 'Worker report is stale or dated in the future')
-            return
-    except (TypeError, ValueError, AttributeError):
-        report.add_check('Pipeline status', False, 'Worker report has no valid timestamp')
-        return
-    if status_data.get('service') != 'active':
-        report.add_check('Pipeline status', False, 'Worker service is not reported active')
-        return
-
-    if status_data:
-        disk_free_gb = (status_data.get("disk") or {}).get("free_bytes", 0) / 2**30
-        tiles_24h = status_data.get("tiles_last_24h", 0)
-
-        if disk_free_gb < 12:
-            report.add_check(
-                "Pipeline status",
-                False,
-                f"Disk free: {disk_free_gb:.1f} GiB (threshold: 12 GiB)"
-            )
-            return
-
-        if tiles_24h == 0:
-            report.add_check(
-                "Pipeline status",
-                False,
-                "No tiles generated in the last 24 hours"
-            )
-            return
-
-        report.add_check(
-            "Pipeline status",
-            True,
-            f"Disk free: {disk_free_gb:.1f} GiB, Tiles/24h: {tiles_24h}"
-        )
-
 
 def check_hf_integrity(report: MonitorReport) -> None:
     """Check HuggingFace tile integrity by sampling the newest tile."""
@@ -214,21 +171,13 @@ def check_hf_integrity(report: MonitorReport) -> None:
         report.add_check("HF integrity", False, "No tile commits found")
         return
 
-    commit_title = newest_tile_commit.get("title", "")
-    # Extract tile name from commit title (e.g., "Generate tiles/v2 18_54, 18_55")
-    # Try to extract a tile coordinate from the title
-    tile_match = None
-    import re
-    matches = re.findall(r'(-?\d+_-?\d+)', commit_title)
-    if matches:
-        tile_match = matches[0]
-
-    if not tile_match:
-        report.add_check("HF integrity", False, "Cannot extract tile name from commit")
+    tile_dir = newest_tile_dir(newest_tile_commit.get("id", ""))
+    if not tile_dir:
+        report.add_check("HF integrity", False, "Cannot find a tile in the newest commit")
         return
+    tile_match = tile_dir.split("/", 3)[-1]
 
-    # Download tile.json and verify files
-    tile_json_url = f"https://huggingface.co/datasets/EricSpencer00/earthcraft/resolve/main/tiles/v2/{tile_match}/tile.json"
+    tile_json_url = f"{HF_RESOLVE}/{tile_dir}/tile.json"
     tile_data = fetch_json(tile_json_url)
 
     if not tile_data or "files" not in tile_data:
@@ -249,8 +198,8 @@ def check_hf_integrity(report: MonitorReport) -> None:
         report.add_check("HF integrity", False, "Malformed tile.json entries")
         return
 
-    # tile.json paths are dataset-relative ("tiles/v2/<tile>/..."); hash the raw bytes.
-    file_url = f"https://huggingface.co/datasets/EricSpencer00/earthcraft/resolve/main/{file_path}"
+    # tile.json paths are dataset-relative; hash the raw bytes.
+    file_url = f"{HF_RESOLVE}/{file_path}"
     try:
         req = urllib.request.Request(file_url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=60) as response:

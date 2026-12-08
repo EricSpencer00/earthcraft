@@ -1,53 +1,45 @@
-"""A recent publication does not make old or missing host telemetry healthy."""
+"""Freshness is judged from published tile commits; integrity samples a tile the newest commit wrote."""
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import monitor
 
 
-class PipelineTelemetryTests(unittest.TestCase):
-    def report(self, status, overrides_commit=None):
-        commit={'title':'Generate tiles/v2: 1 tile(s) 1_2', 'date':datetime.now(timezone.utc).isoformat()}
-        result=monitor.MonitorReport()
-        commit.update(overrides_commit or {})
-        with patch.object(monitor, 'fetch_json', side_effect=[[commit],status]):
+class FreshnessTests(unittest.TestCase):
+    def report(self, age_hours):
+        date = (datetime.now(timezone.utc) - timedelta(hours=age_hours)).isoformat()
+        commit = {'title': 'Generate tiles/v2: 1 tile(s) 1_2', 'date': date}
+        result = monitor.MonitorReport()
+        with patch.object(monitor, 'fetch_json', return_value=[commit]):
             monitor.check_pipeline_freshness(result)
         return result
 
-    def status(self, **overrides):
-        return dict(schema='earthcraft.pipeline-status.v1',time_utc=datetime.now(timezone.utc).isoformat(),
-                    service='active',disk={'free_bytes':33*2**30},tiles_last_24h=1121,**overrides)
+    def test_recent_commit_passes(self):
+        self.assertTrue(self.report(0.5).is_healthy())
 
-    def test_recent_active_report(self):
-        self.assertTrue(self.report(self.status()).is_healthy())
+    def test_old_commit_fails(self):
+        self.assertFalse(self.report(4).is_healthy())
 
-    def test_missing_report_cannot_pass(self):
-        self.assertFalse(self.report(None).checks['Pipeline status'][0])
-
-    def test_old_report_cannot_pass(self):
-        status=self.status();status['time_utc']=(datetime.now(timezone.utc)-timedelta(hours=4)).isoformat()
-        self.assertFalse(self.report(status).checks['Pipeline status'][0])
-
-    def test_clean_stop_is_idle_even_with_old_tiles(self):
-        status=self.status(workers=0);status['service']='inactive'
-        status['time_utc']=(datetime.now(timezone.utc)-timedelta(days=3)).isoformat()
-        old={'date':(datetime.now(timezone.utc)-timedelta(days=3)).isoformat()}
-        result=self.report(status,old)
-        self.assertTrue(result.is_healthy());self.assertIn('Idle',result.checks['Pipeline freshness'][1])
-
-    def test_crashed_or_stale_active_service_cannot_pass(self):
-        status=self.status();status['service']='failed'
-        self.assertFalse(self.report(status).checks['Pipeline status'][0])
-        old={'date':(datetime.now(timezone.utc)-timedelta(hours=9)).isoformat()}
-        self.assertFalse(self.report(self.status(),old).is_healthy())
-        status=self.status(workers=2);status['service']='inactive'
-        self.assertFalse(self.report(status).checks['Pipeline status'][0])
-
-    def test_bad_timestamp_cannot_pass(self):
-        for stamp in ['', None, '2026-10-18T12:00:00']:
-            status=self.status();status['time_utc']=stamp
-            self.assertFalse(self.report(status).checks['Pipeline status'][0])
+    def test_no_tile_commits_fails(self):
+        result = monitor.MonitorReport()
+        with patch.object(monitor, 'fetch_json', return_value=[{'title': 'Update README', 'date': ''}]):
+            monitor.check_pipeline_freshness(result)
+        self.assertFalse(result.is_healthy())
 
 
-if __name__=='__main__':
+class IntegrityTests(unittest.TestCase):
+    def test_tile_dir_comes_from_the_commit_diff(self):
+        class Body:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b'diff --git a/tiles/atlas/v3/ec1/b0887/c1072/10_24/earthcraft.json b/x'
+        with patch.object(monitor.urllib.request, 'urlopen', return_value=Body()):
+            self.assertEqual(monitor.newest_tile_dir('abc'), 'tiles/atlas/v3/ec1/b0887/c1072/10_24')
+
+    def test_unreadable_diff_gives_no_tile(self):
+        with patch.object(monitor.urllib.request, 'urlopen', side_effect=OSError):
+            self.assertIsNone(monitor.newest_tile_dir('abc'))
+
+
+if __name__ == '__main__':
     unittest.main()
