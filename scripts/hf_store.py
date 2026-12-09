@@ -17,6 +17,12 @@ is respected), recorded in a small resumable JSON ledger, and verified on the
 Hub (size plus LFS/Xet SHA-256, or git blob id) before any scratch copy is
 deleted. Nothing on the Hub is ever deleted by this tool.
 
+Hugging Face caps a repository at 1,000,000 files. push-files and push-batch
+therefore write to the newest shard of --repo (<repo>-shard-2, -shard-3, ...)
+and open the next shard by themselves when the Hub refuses a commit as over
+that limit (--no-shards turns this off). DatasetReader finds a path in
+whichever shard holds it, newest first.
+
   hf_store.py --scratch DIR [--cap 3G] [--min-free 50G] push-files --src DIR --dest PREFIX
   hf_store.py --scratch DIR push-world --save SAVE [--only-changed] [--dry-run]
   hf_store.py --scratch DIR migrate [--only tiles,validations,snapshot,oakbrook,card] [--limit N]
@@ -416,6 +422,7 @@ class RemoteFile:
     size: int
     sha256: str | None  # LFS/Xet content hash when the file is a pointer
     blob_id: str | None
+    repo: str | None = field(default=None, compare=False)  # the shard that holds it (DatasetReader)
 
 
 def remote_matches(remote, digest):
@@ -513,6 +520,79 @@ class Retry:
                 self.sleep(delay)
                 if before_retry:
                     before_retry()
+
+
+# --------------------------------------------------------------------------
+# Shards
+#
+# Hugging Face caps one repository at 1,000,000 files. EricSpencer00/earthcraft reached it on
+# 2026-12-09 and every upload failed with HTTP 422. A full dataset now rolls over by itself: writers
+# commit to the newest shard (<base>-shard-2, -shard-3, ...) and open the next one when the Hub
+# refuses a commit as over the limit; readers look for a path in the newest shard first, then older
+# ones, so every published file stays where it is and stays readable.
+
+SHARD_SUFFIX = '-shard-'
+SHARD_MAX = 99
+SHARD_CARD_SCHEMA = 'earthcraft.dataset-shard.v1'
+REPO_FULL = re.compile(r'over the limit of [\d,]+ files', re.I)
+
+
+def shard_repo(base, number):
+    """Shard 1 is the dataset itself; shard N > 1 is <base>-shard-N."""
+    return base if number <= 1 else f'{base}{SHARD_SUFFIX}{number}'
+
+
+def shard_number(base, repo):
+    if repo == base:
+        return 1
+    prefix = base + SHARD_SUFFIX
+    tail = repo[len(prefix):] if repo.startswith(prefix) else ''
+    if not tail.isdigit() or int(tail) < 2:
+        raise ValueError(f'{repo} is not a shard of {base}')
+    return int(tail)
+
+
+def discover_shards(base, exists):
+    """[base, base-shard-2, ...] up to the first shard that does not exist, oldest first."""
+    repos = [base]
+    for number in range(2, SHARD_MAX + 1):
+        name = shard_repo(base, number)
+        if not exists(name):
+            break
+        repos.append(name)
+    return repos
+
+
+def repo_full(error):
+    """True when the Hub refused a commit because the repository is at its file-count limit."""
+    response = getattr(error, 'response', None)
+    text = f'{error} {getattr(response, "text", "") or ""}'
+    return bool(REPO_FULL.search(text))
+
+
+def shard_card(base, repo, number):
+    return f'''---
+pretty_name: Earthcraft (shard {number})
+license: other
+tags:
+  - minecraft
+  - geospatial
+---
+
+# Earthcraft, shard {number}
+
+This dataset continues [{base}](https://huggingface.co/datasets/{base}) after the
+datasets before it reached Hugging Face's limit of 1,000,000 files per repository.
+It uses the same paths and file formats. Look for a path in the newest shard
+first, then in the older ones (`{base}{SHARD_SUFFIX}N`, down to `{base}`
+itself): the newest copy of a file is in the newest shard that has it.
+
+Sources, licences and attribution are the same as for the main dataset: see
+its [dataset card](https://huggingface.co/datasets/{base}). The world includes
+OpenStreetMap data and is under the ODbL 1.0. No player data is published.
+
+<!-- {SHARD_CARD_SCHEMA} base={base} shard={number} repo={repo} -->
+'''
 
 
 # --------------------------------------------------------------------------
@@ -631,6 +711,12 @@ class Hub:
         info = self.api.repo_info(repo, repo_type=self.repo_type, revision=revision)
         return {'sha': info.sha, 'private': bool(info.private), 'id': info.id}
 
+    def exists(self, repo):
+        return self.api.repo_exists(repo, repo_type=self.repo_type)
+
+    def create(self, repo, private=False):
+        self.api.create_repo(repo, repo_type=self.repo_type, private=private, exist_ok=True)
+
     @staticmethod
     def _remote(item):
         lfs = getattr(item, 'lfs', None)
@@ -736,12 +822,13 @@ class VerificationError(RuntimeError):
 
 class BatchCommitter:
     def __init__(self, hub, repo_id, ledger, guard, *, retry, log, max_bytes=GiB, max_files=400,
-                 revision='main', label='upload', expand=True, on_flushed=None):
+                 revision='main', label='upload', expand=True, on_flushed=None, on_full=None):
         if max_files < 1 or max_bytes < 1:
             raise ValueError('Positive batch bounds are required')
         self.hub, self.repo_id, self.ledger, self.guard = hub, repo_id, ledger, guard
         self.retry, self.log, self.max_bytes, self.max_files = retry, log, max_bytes, max_files
         self.revision, self.label, self.expand, self.on_flushed = revision, label, expand, on_flushed
+        self.on_full = on_full  # repo -> the next shard, when a commit to main is refused as over the file limit
         self.create_pr, self.pr = False, None  # True: the first commit opens a pull request, later ones extend it
         self.pending, self.stats = [], {'committed_files': 0, 'committed_bytes': 0, 'skipped_files': 0,
                                         'skipped_bytes': 0, 'commits': []}
@@ -823,7 +910,19 @@ class BatchCommitter:
                                        create_pr=True)
             return self.hub.commit(self.repo_id, list(self.pending), message, revision=self.revision)
 
-        commit = self.retry.call(attempt, what='create_commit', before_retry=self._drop_present)
+        rolls = 0
+        while True:
+            try:
+                commit = self.retry.call(attempt, what='create_commit', before_retry=self._drop_present)
+                break
+            except Exception as error:  # noqa: BLE001 - only a full repository is handled here
+                if (self.on_full is None or self.create_pr or self.revision != 'main' or rolls >= 3
+                        or not repo_full(error)):
+                    raise
+                rolls += 1
+                full, self.repo_id = self.repo_id, self.on_full(self.repo_id)
+                self.log(event='shard_rolled', label=self.label, full=full, repo=self.repo_id,
+                         files=len(self.pending), reason=str(error)[:300])
         if not self.pending or commit is None:
             return None
         if self.create_pr and commit.get('pr_num') is not None:
@@ -832,7 +931,7 @@ class BatchCommitter:
         self.verify(self.pending, commit['oid'])
         for item in self.pending:
             self.ledger.record(item.path_in_repo, item.digest, commit['oid'], item.source)
-        entry = {'oid': commit['oid'], 'url': commit.get('url'), 'files': len(self.pending),
+        entry = {'oid': commit['oid'], 'url': commit.get('url'), 'repo': self.repo_id, 'files': len(self.pending),
                  'bytes': batch_bytes, 'label': self.label, 'utc': utc_now(),
                  'seconds': round(time.monotonic() - started, 1)}
         self.ledger.data['commits'].append(entry)
@@ -843,7 +942,7 @@ class BatchCommitter:
         self.stats['committed_files'] += len(self.pending)
         self.stats['committed_bytes'] += batch_bytes
         self.stats['commits'].append(entry)
-        self.log(event='commit_verified', label=self.label, oid=commit['oid'], files=len(self.pending),
+        self.log(event='commit_verified', label=self.label, repo=self.repo_id, oid=commit['oid'], files=len(self.pending),
                  bytes=batch_bytes, seconds=entry['seconds'], scratch_bytes=self.guard.used())
         self.pending = []
         if self.on_flushed:
@@ -1439,6 +1538,8 @@ class Context:
     log_name: str | None = None
     echo: bool = True
     events: list = field(default_factory=list)
+    shards: bool = False  # write to the newest shard of `repo` and roll to a new one when it is full
+    _shards: list | None = field(default=None, repr=False)
 
     def log(self, **event):
         event = {'utc': utc_now(), **event}
@@ -1453,9 +1554,43 @@ class Context:
                 pass
 
     def committer(self, ledger, label, on_flushed=None):
-        return BatchCommitter(self.hub, self.repo, ledger, self.guard, retry=self.retry, log=self.log,
+        return BatchCommitter(self.hub, self.write_repo(), ledger, self.guard, retry=self.retry, log=self.log,
                               max_bytes=self.batch_bytes, max_files=self.batch_files, label=label,
-                              expand=self.expand, on_flushed=on_flushed)
+                              expand=self.expand, on_flushed=on_flushed,
+                              on_full=self.next_shard if self.shards else None)
+
+    def _exists(self, repo):
+        return self.retry.call(lambda: self.hub.exists(repo), what='repo_exists')
+
+    def write_repo(self):
+        """Where new files go: the newest shard of `repo` when shards are on, else `repo` itself."""
+        if not self.shards:
+            return self.repo
+        if self._shards is None:
+            self._shards = discover_shards(self.repo, self._exists)
+        return self._shards[-1]
+
+    def next_shard(self, full):
+        """Open (or join) the shard after `full`; returns its name. Nothing is moved or deleted."""
+        number = shard_number(self.repo, full) + 1
+        if number > SHARD_MAX:
+            raise RuntimeError(f'{full} is full and no shard is left after it')
+        name = shard_repo(self.repo, number)
+        if not self._exists(name):
+            private = self.retry.call(lambda: self.hub.info(self.repo), what='repo_info')['private']
+            self.retry.call(lambda: self.hub.create(name, private=private), what='create_repo')
+            card = self.guard.path('tmp', f'shard-{number}-README.md')
+            self.guard.ensure_dir('tmp')
+            self.guard.write_bytes(card, shard_card(self.repo, name, number).encode())
+            try:
+                item = Item('README.md', card, hash_file(card))
+                self.retry.call(lambda: self.hub.commit(name, [item], f'Open shard {number} of {self.repo} [hf_store]'),
+                                what='create_commit')
+            finally:
+                self.guard.remove(card)
+            self.log(event='shard_created', repo=name, after=full, private=private)
+        self._shards = [shard_repo(self.repo, n) for n in range(1, number + 1)]
+        return name
 
     def check_destination(self):
         owner = self.retry.call(self.hub.whoami, what='whoami')
@@ -1509,7 +1644,7 @@ def push_files(ctx, src, dest, include=(), exclude=()):
             count += 1
     committer.close()
     return {'files': count, **{k: v for k, v in committer.stats.items() if k != 'commits'},
-            'commits': [c['oid'] for c in committer.stats['commits']]}
+            'commits': [c['oid'] for c in committer.stats['commits']], 'repo': committer.repo_id}
 
 
 # --------------------------------------------------------------------------
@@ -1563,6 +1698,7 @@ def push_batch(ctx, items, label, create_pr=False, revision=None):
         files[entry['path']] = {'sha256': record['sha256'], 'bytes': record['bytes'], 'commit': record['commit']}
     ctx.guard.remove(ledger.path)
     return {'files': files, 'commits': [c['oid'] for c in committer.stats['commits']], 'pr': committer.pr,
+            'repo': committer.repo_id,
             **{k: v for k, v in committer.stats.items() if k != 'commits'}}
 
 
@@ -1627,15 +1763,23 @@ class DatasetReader:
     caller's `admit(size)` accepted the size; nothing touches
     ~/.cache/huggingface. A token is sent only to the Hub endpoint, and only
     when HF_TOKEN or the login token file exists (higher rate limits).
+
+    A dataset that filled up continues in shards (see Shards above). On main, `info`
+    finds each path in the newest shard that has it, and `read`/`download` fetch it
+    from there; a pinned commit (an explicit revision) is a commit of `repo` itself.
     """
 
+    SHARD_TTL = 600  # seconds before the shard list is looked up again
+
     def __init__(self, repo=DEFAULT_REPO, *, revision='main', endpoint='https://huggingface.co', token=None,
-                 timeout=60, opener=None, retry=None):
+                 timeout=60, opener=None, retry=None, shards=True):
         import urllib.request
         self.repo, self.revision, self.endpoint, self.timeout = repo, revision, endpoint.rstrip('/'), timeout
         self.opener = opener or urllib.request.urlopen
         self.retry = retry or Retry(attempts=6)
         self.token = token if token is not None else self._token()
+        self.shards = bool(shards) and revision == 'main'
+        self._repos, self._repos_at = None, 0.0
 
     @staticmethod
     def _token():
@@ -1661,6 +1805,28 @@ class DatasetReader:
         import urllib.parse
         return urllib.parse.quote(safe_repo_path(path), safe='/')
 
+    def _exists(self, repo):
+        import urllib.error
+
+        def probe():
+            with self._open(f'{self.endpoint}/api/datasets/{repo}/revision/main?expand%5B%5D=sha') as response:
+                response.read(MiB)
+            return True
+        try:
+            return self.retry.call(probe, what='shard-probe')
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403, 404):  # the Hub answers 401 for a dataset that does not exist
+                return False
+            raise
+
+    def repos(self):
+        """The dataset and its shards, oldest first (just the dataset when shards are off)."""
+        if not self.shards:
+            return [self.repo]
+        if self._repos is None or time.monotonic() - self._repos_at > self.SHARD_TTL:
+            self._repos, self._repos_at = discover_shards(self.repo, self._exists), time.monotonic()
+        return list(self._repos)
+
     def head_revision(self):
         # Only the commit: the full answer lists every file (5+ MB) and outgrew the read bound.
         def fetch():
@@ -1669,26 +1835,42 @@ class DatasetReader:
         return self.retry.call(fetch, what='revision')
 
     def info(self, paths, revision=None):
-        """{path: RemoteFile} for the paths that exist (missing paths are omitted)."""
+        """{path: RemoteFile} for the paths that exist (missing paths are omitted).
+
+        On main each path comes from the newest shard that has it; RemoteFile.repo names that shard."""
+        paths = [safe_repo_path(p) for p in paths]
+        if revision not in (None, self.revision) or not self.shards:
+            return self._info(self.repo, paths, revision or self.revision)
+        result = {}
+        for repo in reversed(self.repos()):
+            missing = [path for path in paths if path not in result]
+            if not missing:
+                break
+            result.update(self._info(repo, missing, self.revision))
+        return result
+
+    def _info(self, repo, paths, revision):
         import urllib.parse
-        revision = revision or self.revision
-        result, paths = {}, [safe_repo_path(p) for p in paths]
+        result = {}
         for start in range(0, len(paths), 50):
             chunk = paths[start:start + 50]
             body = urllib.parse.urlencode([('paths', p) for p in chunk] + [('expand', 'false')]).encode()
 
             def fetch(body=body):
-                with self._open(f'{self.endpoint}/api/datasets/{self.repo}/paths-info/{revision}', body) as response:
+                with self._open(f'{self.endpoint}/api/datasets/{repo}/paths-info/{revision}', body) as response:
                     return json.loads(response.read(16 * MiB))
             for item in self.retry.call(fetch, what='paths-info'):
                 if item.get('type') != 'file':
                     continue
                 lfs = item.get('lfs') or {}
-                result[item['path']] = RemoteFile(item['path'], int(item['size']), lfs.get('oid'), item.get('oid'))
+                result[item['path']] = RemoteFile(item['path'], int(item['size']), lfs.get('oid'), item.get('oid'),
+                                                  repo=repo)
         return result
 
-    def _stream(self, path, revision, sink):
-        url = f'{self.endpoint}/datasets/{self.repo}/resolve/{revision or self.revision}/{self._quoted(path)}'
+    def _stream(self, path, revision, sink, repo=None):
+        if revision not in (None, self.revision):
+            repo = self.repo  # a pinned commit belongs to the dataset itself
+        url = f'{self.endpoint}/datasets/{repo or self.repo}/resolve/{revision or self.revision}/{self._quoted(path)}'
         with self._open(url) as response:
             while True:
                 data = response.read(MiB)
@@ -1700,13 +1882,13 @@ class DatasetReader:
         """Small file into memory, verified when `expected` (a RemoteFile) is given."""
         expected = expected or self.info([path], revision).get(path)
         if expected is None:
-            raise FileNotFoundError(f'{path} is not in {self.repo}@{revision or self.revision}')
+            raise FileNotFoundError(f'{path} is not in {self.repo} (or its shards)@{revision or self.revision}')
         if expected.size > limit:
             raise ValueError(f'{path} exceeds the {human(limit)} read bound')
 
         def fetch():
             parts = []
-            self._stream(path, revision, parts.append)
+            self._stream(path, revision, parts.append, expected.repo)
             return b''.join(parts)
         raw = self.retry.call(fetch, what='download')
         ok, reason = remote_matches(expected, hash_bytes(raw))
@@ -1718,7 +1900,7 @@ class DatasetReader:
         """Stream one file to `target` (written once, via .partial), verified; returns its Digest."""
         expected = expected or self.info([path], revision).get(path)
         if expected is None:
-            raise FileNotFoundError(f'{path} is not in {self.repo}@{revision or self.revision}')
+            raise FileNotFoundError(f'{path} is not in {self.repo} (or its shards)@{revision or self.revision}')
         target = Path(target)
         if admit:
             admit(expected.size)
@@ -1736,7 +1918,7 @@ class DatasetReader:
                     sha.update(data)
                     blob.update(data)
                     stream.write(data)
-                self._stream(path, revision, sink)
+                self._stream(path, revision, sink, expected.repo)
                 stream.flush()
                 os.fsync(stream.fileno())
             return Digest(count, sha.hexdigest(), blob.hexdigest())
@@ -2557,6 +2739,8 @@ def build_parser():
     parser.add_argument('--attempts', type=int, default=8, help='attempts per Hub request (8)')
     parser.add_argument('--no-expand', action='store_true', help='verify without expand=True')
     parser.add_argument('--log', default=None, help='JSON-lines log file name inside --scratch')
+    parser.add_argument('--no-shards', action='store_true',
+                        help='push-files/push-batch: write to --repo itself, never to or into a new shard')
     sub = parser.add_subparsers(dest='command', required=True)
     files = sub.add_parser('push-files', help='archive existing files as-is')
     files.add_argument('--src', type=Path, required=True)
@@ -2598,6 +2782,9 @@ def main(argv=None, hub_factory=Hub):
     hub = None if dry else hub_factory()
     ctx = Context(args.repo, guard, hub, None, args.batch_bytes, args.batch_files, not args.no_expand, args.log)
     ctx.retry = Retry(attempts=args.attempts, log=ctx.log)
+    # Uploads to main roll over to the newest shard; pull requests and the save/migration tools stay on --repo.
+    ctx.shards = (args.command in ('push-files', 'push-batch') and not args.no_shards
+                  and not getattr(args, 'create_pr', False))
     started = time.monotonic()
     with (guard.watch() if not dry else _null()):
         if args.command == 'push-files':

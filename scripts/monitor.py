@@ -79,17 +79,45 @@ def fetch_url(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[Optio
         return None, None
 
 
-HF_API = "https://huggingface.co/api/datasets/EricSpencer00/earthcraft"
-HF_RESOLVE = "https://huggingface.co/datasets/EricSpencer00/earthcraft/resolve/main"
+HF_DATASET = "EricSpencer00/earthcraft"
+HF_API = f"https://huggingface.co/api/datasets/{HF_DATASET}"
+HF_RESOLVE = f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main"
+SHARD_SUFFIX = "-shard-"  # hf_store.py opens <dataset>-shard-2, -3, ... when one reaches 1,000,000 files
 TILE_DIR_RE = re.compile(r"tiles/atlas/v3/ec1/b\d+/c\d+/-?\d+_-?\d+")
 
 
-def newest_tile_dir(commit_id: str) -> Optional[str]:
+def dataset_repos() -> List[str]:
+    """The dataset and its shards, newest first."""
+    repos = [HF_DATASET]
+    for number in range(2, 100):
+        name = f"{HF_DATASET}{SHARD_SUFFIX}{number}"
+        status, _ = fetch_url(f"https://huggingface.co/api/datasets/{name}")
+        if status != 200:
+            break
+        repos.append(name)
+    return repos[::-1]
+
+
+def newest_tile_commit() -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
+    """(repo, commit, error) for the newest tile commit, looking in the newest shard first."""
+    for repo in dataset_repos():
+        data = fetch_json(f"https://huggingface.co/api/datasets/{repo}/commits/main")
+        commits = data if isinstance(data, list) else (data or {}).get("commits") or []
+        if not commits:
+            return None, None, f"Cannot fetch HF commits for {repo}"
+        for commit in commits:
+            if commit.get("title", "").startswith("Generate tiles/v2"):
+                return repo, commit, None
+    return None, None, "No tile-generation commits found"
+
+
+def newest_tile_dir(commit_id: str, repo: str = HF_DATASET) -> Optional[str]:
     """Dataset path of a tile written by this commit, read from the head of its diff."""
     if not commit_id:
         return None
     try:
-        req = urllib.request.Request(f"{HF_API}/compare/{commit_id}~1..{commit_id}", headers={"User-Agent": USER_AGENT})
+        req = urllib.request.Request(f"https://huggingface.co/api/datasets/{repo}/compare/{commit_id}~1..{commit_id}",
+                                     headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=30) as response:
             head = response.read(65536).decode("utf-8", "replace")
     except Exception:
@@ -100,27 +128,12 @@ def newest_tile_dir(commit_id: str) -> Optional[str]:
 
 def check_pipeline_freshness(report: MonitorReport) -> None:
     """Check that the pipeline published a tile commit within 3 hours."""
-    url = "https://huggingface.co/api/datasets/EricSpencer00/earthcraft/commits/main"
-    data = fetch_json(url)
-
-    commits = data if isinstance(data, list) else (data or {}).get("commits") or []
-    if not commits:
-        report.add_check("Pipeline freshness", False, "Cannot fetch HF commits")
+    _, newest, error = newest_tile_commit()
+    if error:
+        report.add_check("Pipeline freshness", False, error)
         return
 
-    # Find newest commit with title starting with "Generate tiles/v2"
-    newest_tile_commit = None
-    for commit in commits:
-        title = commit.get("title", "")
-        if title.startswith("Generate tiles/v2"):
-            newest_tile_commit = commit
-            break
-
-    if not newest_tile_commit:
-        report.add_check("Pipeline freshness", False, "No tile-generation commits found")
-        return
-
-    commit_date_str = (newest_tile_commit.get("date") or newest_tile_commit.get("created_at", ""))
+    commit_date_str = (newest.get("date") or newest.get("created_at", ""))
     if not commit_date_str:
         report.add_check("Pipeline freshness", False, "Cannot parse commit date")
         return
@@ -152,32 +165,19 @@ def check_pipeline_freshness(report: MonitorReport) -> None:
 
 def check_hf_integrity(report: MonitorReport) -> None:
     """Check HuggingFace tile integrity by sampling the newest tile."""
-    url = "https://huggingface.co/api/datasets/EricSpencer00/earthcraft/commits/main"
-    data = fetch_json(url)
-
-    commits = data if isinstance(data, list) else (data or {}).get("commits") or []
-    if not commits:
-        report.add_check("HF integrity", False, "Cannot fetch HF commits")
+    repo, newest, error = newest_tile_commit()
+    if error:
+        report.add_check("HF integrity", False, error.replace("tile-generation", "tile"))
         return
 
-    newest_tile_commit = None
-    for commit in commits:
-        title = commit.get("title", "")
-        if title.startswith("Generate tiles/v2"):
-            newest_tile_commit = commit
-            break
-
-    if not newest_tile_commit:
-        report.add_check("HF integrity", False, "No tile commits found")
-        return
-
-    tile_dir = newest_tile_dir(newest_tile_commit.get("id", ""))
+    tile_dir = newest_tile_dir(newest.get("id", ""), repo)
     if not tile_dir:
         report.add_check("HF integrity", False, "Cannot find a tile in the newest commit")
         return
+    resolve = f"https://huggingface.co/datasets/{repo}/resolve/main"
     tile_match = tile_dir.split("/", 3)[-1]
 
-    tile_json_url = f"{HF_RESOLVE}/{tile_dir}/tile.json"
+    tile_json_url = f"{resolve}/{tile_dir}/tile.json"
     tile_data = fetch_json(tile_json_url)
 
     if not tile_data or "files" not in tile_data:
@@ -199,7 +199,7 @@ def check_hf_integrity(report: MonitorReport) -> None:
         return
 
     # tile.json paths are dataset-relative; hash the raw bytes.
-    file_url = f"{HF_RESOLVE}/{file_path}"
+    file_url = f"{resolve}/{file_path}"
     try:
         req = urllib.request.Request(file_url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=60) as response:
