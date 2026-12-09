@@ -1482,7 +1482,7 @@ class Batch:
                     self.journal.finish_remote(job, stage, record['receipt'], receipt_bytes(package, stage), commit)
                 self.published.append(job['tile'])
                 self.worker.log(event='tile_published', tile=job['tile'], commits=result['commits'],
-                                path=tile_prefix(job['tile']))
+                                path=tile_prefix(job['tile']), repo=result.get('repo'))
             except Exception as error:  # noqa: BLE001 - the tile is on the Hub; a later claim adopts it
                 self.worker.log(event='journal_finish_failed', tile=job['tile'], reason=str(error)[:300])
             finally:

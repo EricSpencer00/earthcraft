@@ -19,6 +19,21 @@ Pin a commit when you read it, and read every other file at that same commit.
 | `archive/` | Install backups and old worker state. |
 | `snapshots/`, `releases/` | Older full-save snapshot and earlier releases. |
 
+## Shards
+
+Hugging Face allows at most 1,000,000 files in one repository. The main dataset
+reached that on 2026-12-09, so it continues in numbered shards with the same
+layout: `EricSpencer00/earthcraft-shard-2`, then `-shard-3`, and so on.
+`scripts/hf_store.py` writes to the newest shard and opens the next one by
+itself when the Hub refuses a commit as over the limit. Nothing already
+published moves.
+
+A file lives in one shard only, except small files that are rewritten (such as
+`tiles/atlas/v3/ec1/ledger.json`), whose newest copy is in the newest shard. To
+read a path, look in the newest shard first, then the older ones, down to the
+main dataset. `DatasetReader` in `hf_store.py` does this; a pinned commit is a
+commit of one repository, so read it from that repository only.
+
 ## world/
 
 - `world/region/<bx>/r.X.Z.mca` — raw Minecraft region files. `bx` is

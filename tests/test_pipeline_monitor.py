@@ -6,6 +6,11 @@ import monitor
 
 
 class FreshnessTests(unittest.TestCase):
+    def setUp(self):
+        shards = patch.object(monitor, 'dataset_repos', return_value=[monitor.HF_DATASET])
+        shards.start()
+        self.addCleanup(shards.stop)
+
     def report(self, age_hours):
         date = (datetime.now(timezone.utc) - timedelta(hours=age_hours)).isoformat()
         commit = {'title': 'Generate tiles/v2: 1 tile(s) 1_2', 'date': date}
