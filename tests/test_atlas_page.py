@@ -197,9 +197,119 @@ class RunLoopTests(unittest.TestCase):
                 mock.patch.object(atlas_page, 'run_generator', return_value=0) as generator, \
                 mock.patch.object(atlas_page, 'open_stages', side_effect=rounds), \
                 mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
-                mock.patch.object(atlas_page, 'save_ledger'):
+                mock.patch.object(atlas_page, 'save_ledger'), \
+                mock.patch.object(atlas_page, 'restore_journal') as restore, \
+                mock.patch.object(atlas_page, 'save_journal') as save:
             atlas_page.run(args, log=lambda *_, **__: None)
         self.assertEqual(generator.call_count, 3)   # moved, moved, then unchanged: stop
+        self.assertEqual(restore.call_count, 3)     # every round looks for a journal; only a new machine finds one
+        self.assertEqual(save.call_count, 1)        # handed over once, when the run leaves the page paused
+
+
+class JournalHandoverTests(unittest.TestCase):
+    """A paused page's journal goes to the dataset and the next run's machine resumes from it."""
+
+    PLAN = {'tiles': [{'id': f'{i}_{i}', 'priority': float(i)} for i in range(4)], 'frame': {'crs': 'x'}}
+
+    def setUp(self):
+        import chicago_tiles
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        from types import SimpleNamespace
+        self.address = SimpleNamespace(id='ec1/b0881/c1938', band=881, column=1938)
+        self.remote = {}  # dataset path -> local file
+        old = self.root / 'old-machine'
+        old.mkdir()
+        journal = chicago_tiles.Journal(old / 'jobs.sqlite', self.PLAN)
+        root = atlas_page.page_root(self.address)
+        journal.db.execute("UPDATE jobs SET state='complete',evidence=? WHERE tile='0_0' AND stage IN (0,1)",
+                           (root + '/0_0/receipts/geometry.json',))
+        journal.db.execute("UPDATE jobs SET state='running',token='t',owner='base-1',expires=9e9 "
+                           "WHERE tile='1_1' AND stage=0")
+        journal.db.execute("UPDATE jobs SET state='failed',evidence='/tmp/gone.json' WHERE tile='2_2' AND stage=0")
+        journal.close()
+        self.old = old
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def dataset(self):
+        remote = self.remote
+
+        class Dataset:
+            def info(self, paths):
+                return {path: object() for path in paths if path in remote}
+
+            def download(self, path, target, *, expected=None):
+                Path(target).write_bytes(Path(remote[path]).read_bytes())
+                return expected
+        return Dataset()
+
+    def hand_over(self, plan=None):
+        published = {}
+
+        def publish(src, dest, **_):
+            for path in Path(src).iterdir():
+                kept = self.root / 'hub' / path.name
+                kept.parent.mkdir(exist_ok=True)
+                kept.write_bytes(path.read_bytes())
+                published[f'{dest}/{path.name}'] = kept
+        events = []
+        with mock.patch.object(atlas_page, 'publish', side_effect=publish):
+            saved = atlas_page.save_journal(self.address, self.old, repo='test/repo', scratch=self.root / 'scratch',
+                                            python=sys.executable, log=lambda line, **_: events.append(line))
+        self.remote.update(published)
+        new = self.root / 'new-machine'
+        new.mkdir(exist_ok=True)
+        states = atlas_page.restore_journal(self.address, new, plan or self.PLAN, dataset=self.dataset(),
+                                            log=lambda line, **_: events.append(line))
+        return saved, new, states, events
+
+    def test_the_next_machine_resumes_with_finished_tiles_kept_and_leases_returned(self):
+        import chicago_tiles
+        import sqlite3
+        saved, new, states, events = self.hand_over()
+        self.assertTrue(saved)
+        self.assertEqual(list(self.remote), [f'{atlas_page.page_root(self.address)}/{atlas_page.JOURNAL}'])
+        self.assertEqual(states, {'complete': 2, 'pending': 6})
+        with sqlite3.connect(new / 'jobs.sqlite') as db:
+            rows = {(t, s): (state, owner, evidence) for t, s, state, owner, evidence in
+                    db.execute('SELECT tile, stage, state, owner, evidence FROM jobs')}
+        self.assertEqual(rows[('1_1', 0)], ('pending', None, None))   # the old machine's lease is gone
+        self.assertEqual(rows[('2_2', 0)], ('pending', None, None))   # its local failure receipt is gone: retry
+        self.assertEqual(rows[('0_0', 1)][0], 'complete')
+        chicago_tiles.Journal(new / 'jobs.sqlite', self.PLAN).close()  # workers open it as their own
+        self.assertFalse((new / 'jobs.sqlite.restore').exists())
+        self.assertIn('atlas_journal_restored', events[-1])
+        with sqlite3.connect(self.old / 'jobs.sqlite') as db:   # the paused machine's own copy is untouched
+            self.assertEqual(db.execute("SELECT state FROM jobs WHERE tile='1_1' AND stage=0").fetchone()[0],
+                             'running')
+
+    def test_a_journal_from_another_plan_is_discarded(self):
+        other = {**self.PLAN, 'tiles': self.PLAN['tiles'][:3]}
+        _, new, states, events = self.hand_over(plan=other)
+        self.assertIsNone(states)
+        self.assertFalse((new / 'jobs.sqlite').exists())
+        self.assertFalse((new / 'jobs.sqlite.restore').exists())
+        self.assertIn('atlas_journal_restore_failed', events[-1])
+
+    def test_nothing_to_restore_and_a_local_journal_wins(self):
+        empty = self.root / 'fresh'
+        empty.mkdir()
+        self.assertIsNone(atlas_page.restore_journal(self.address, empty, self.PLAN, dataset=self.dataset(),
+                                                     log=lambda *_, **__: None))
+        self.assertFalse((empty / 'jobs.sqlite').exists())
+        self.assertIsNone(atlas_page.restore_journal(self.address, self.old, self.PLAN, dataset=None,
+                                                     log=lambda *_, **__: None))
+
+    def test_a_failed_upload_does_not_stop_the_run(self):
+        events = []
+        with mock.patch.object(atlas_page, 'publish', side_effect=RuntimeError('hub said no')):
+            saved = atlas_page.save_journal(self.address, self.old, repo='test/repo', scratch=self.root / 'scratch',
+                                            python=sys.executable, log=lambda line, **_: events.append(line))
+        self.assertFalse(saved)
+        self.assertIn('atlas_journal_save_failed', events[-1])
+        self.assertFalse((self.root / 'scratch' / 'journal-publish').exists())
 
 
 class LakeRetirementTests(unittest.TestCase):
