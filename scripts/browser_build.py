@@ -108,7 +108,8 @@ class HubReader:
         return repos[::-1]
 
     def fetch(self, repo, path):
-        return self.get(f'{HUB}/datasets/{repo}/resolve/main/{path}')
+        from urllib.parse import quote
+        return self.get(f'{HUB}/datasets/{repo}/resolve/main/{quote(path)}')
 
     def find(self, path):
         """(repo, bytes) from the newest repo that has path, or (None, None)."""
