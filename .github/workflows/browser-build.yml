@@ -7,11 +7,15 @@ on:
     paths:
       - scripts/browser_build.py
       - tests/pyodide_parity.mjs
+      - tests/gateway_tile_check.mjs
+      - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   pull_request:
     paths:
       - scripts/browser_build.py
       - tests/pyodide_parity.mjs
+      - tests/gateway_tile_check.mjs
+      - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   workflow_dispatch:
     inputs:
@@ -176,7 +180,7 @@ jobs:
           set -o pipefail
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.pick.outputs.page }}" \
             --tile "${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
-            2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
+            --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Fetch the published tile
         run: |
           PYTHONPATH=scripts python scripts/browser_build.py published --page "${{ steps.pick.outputs.page }}" \
@@ -187,7 +191,13 @@ jobs:
           set -o pipefail
           /usr/bin/time -v node --max-old-space-size=8192 tests/pyodide_parity.mjs build --page "${{ steps.pick.outputs.page }}" \
             --tile "${{ steps.pick.outputs.tile }}" --cache cache --palette out/palette.json \
-            2> >(tee out/pyodide-time.txt >&2) | tee out/pyodide-build.txt
+            --export out/pyodide-tile 2> >(tee out/pyodide-time.txt >&2) | tee out/pyodide-build.txt
+      - name: Run the gateway's upload checks on both builds
+        run: |
+          for build in native pyodide; do
+            node tests/gateway_tile_check.mjs "out/$build-tile" "${{ steps.pick.outputs.page }}" \
+              "${{ steps.pick.outputs.tile }}" native/control/plan.json
+          done
       - name: Compare
         if: always()
         run: |
@@ -216,6 +226,4 @@ jobs:
         if: always()
         with:
           name: browser-build-tile
-          path: |
-            out/
-            native/tile/package/
+          path: out/

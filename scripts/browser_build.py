@@ -250,6 +250,20 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
     return package
 
 
+def package_files(package):
+    """{name under the tile folder: bytes} for the files a contribution uploads (tile.json, region, receipts)."""
+    base = next(item['path'] for item in package.items if item['path'].endswith('/tile.json'))[:-len('tile.json')]
+    return {item['path'][len(base):]: Path(item['local']).read_bytes() for item in package.items}
+
+
+def export(package, out):
+    """Write package_files under out, laid out as the tile folder is in the dataset."""
+    for name, data in package_files(package).items():
+        target = Path(out) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
 def chunk_digests(packed):
     """{chunk index: sha256 of its decompressed NBT} for a packed region (.mcp).
 
@@ -315,6 +329,7 @@ def main(argv=None):
     b.add_argument('--cache', type=Path, required=True)
     b.add_argument('--palette', type=Path, help='mean texture colours JSON instead of the client jar')
     b.add_argument('--revision', default='browser')
+    b.add_argument('--export', type=Path, help='also write the tile folder here, as it would be uploaded')
     g = sub.add_parser('published')
     g.add_argument('--page', required=True)
     g.add_argument('--tile', required=True)
@@ -328,6 +343,8 @@ def main(argv=None):
         package = build_tile(args.page, args.tile, args.work, args.cache, revision=args.revision,
                              palette_path=args.palette)
         region = next(item for item in package.items if item['path'].endswith('.mcp'))
+        if args.export:
+            export(package, args.export)
         print(json.dumps({'tile': args.tile, 'quality': package.manifest['quality'], 'bytes': package.bytes,
                           'files': [{k: item[k] for k in ('path', 'bytes', 'sha256')} for item in package.items],
                           **chunk_summary(Path(region['local']).read_bytes()),
