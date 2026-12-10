@@ -44,7 +44,7 @@ const server=createServer(async(req,res)=>{
       body=await readFile(filename);
     }
     res.writeHead(200,{'Content-Type':mime[extname(filename)]||'application/octet-stream',
-      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://huggingface.co; img-src 'self' data: blob: https://tiles.openfreemap.org; worker-src 'self' blob:; frame-ancestors 'none'"});
+      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://huggingface.co https://nominatim.openstreetmap.org; img-src 'self' data: blob: https://tiles.openfreemap.org; worker-src 'self' blob:; frame-ancestors 'none'"});
     res.end(body);
   }catch{res.writeHead(404);res.end('Not found');}
 });
@@ -280,6 +280,43 @@ try{
   await capture('about');
   await page.locator('#tab-world').click();
   console.log('Geographic shortcuts, appearance coverage, About copy and single dataset link passed');
+
+  // Address search beyond the Chicago map: Nominatim finds it, the atlas lookup says whether its tile is built.
+  const search=await context.newPage();
+  search.on('pageerror',error=>problems.push(error.message));
+  const geocoded=[],cors={'Access-Control-Allow-Origin':'*','Content-Type':'application/json'};
+  await search.route('https://nominatim.openstreetmap.org/**',route=>{
+    const q=new URL(route.request().url()).searchParams.get('q');geocoded.push(q);
+    const rows={'Eiffel Tower':[{lat:'48.8584',lon:'2.2945',display_name:'Eiffel Tower, Avenue Gustave Eiffel, Paris, France'}],
+      'Lagos Island':[{lat:'6.4541',lon:'3.3947',display_name:'Lagos Island, Lagos, Nigeria'}]}[q]||[];
+    return route.fulfill({status:200,headers:cors,body:JSON.stringify(rows)});
+  });
+  await search.route('https://huggingface.co/api/datasets/**',route=>{
+    const request=route.request(),path=new URL(request.url()).pathname;
+    if(!path.includes('/paths-info/'))return route.fulfill({status:path.endsWith('/earthcraft')?200:401,headers:cors,body:'{}'});
+    const asked=new URLSearchParams(request.postData()).getAll('paths');
+    return route.fulfill({status:200,headers:cors,body:JSON.stringify(asked.filter(p=>p.startsWith('tiles/atlas/v3/ec1/b0')&&geocoded.at(-1)==='Eiffel Tower').map(path=>({type:'file',path})))});
+  });
+  await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
+  await ready('published',search);
+  await search.locator('#location-query').fill('Eiffel Tower');
+  await search.locator('#location-query').press('Enter');
+  await expect(search.locator('#search-status')).toHaveText(/^Eiffel Tower, Avenue Gustave Eiffel is built: tile -?\d+_-?\d+ of atlas page ec1\/b\d{4}\/c\d{4}\.$/);
+  const open=new URL(await search.locator('#search-open').getAttribute('href'),'http://x/');
+  assert.equal(open.pathname,'/blocks.html');
+  assert.match(open.searchParams.get('base'),/^https:\/\/huggingface\.co\/datasets\/EricSpencer00\/earthcraft\/resolve\/main\/tiles\/atlas\/v3\/ec1\/b\d{4}\/c\d{4}\/-?\d+_-?\d+\/region\/$/);
+  await expect(search.locator('#search-open')).toBeVisible();
+  await expect(search.locator('.search-credit')).toContainText('OpenStreetMap Nominatim');
+  await capture('search-built',search);
+  await search.locator('#location-query').fill('Lagos Island');
+  await search.locator('#location-query').press('Enter');
+  await expect(search.locator('#search-status')).toHaveText(/^Lagos Island, Lagos is not built yet: its atlas page ec1\/b\d{4}\/c\d{4} has not been reached\.$/);
+  await expect(search.locator('#search-open')).toBeHidden();
+  assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
+  const a11y=await new AxeBuilder({page:search}).include('.location-search').analyze();
+  assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
+  await search.close();
+  console.log('Address search, atlas lookup and Nominatim credit passed');
 
   await page.route('**/progress/earth.json',route=>route.fulfill({status:503,body:'Unavailable'}));
   await page.getByRole('button',{name:'Refresh snapshot'}).click();

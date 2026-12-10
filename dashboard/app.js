@@ -2,6 +2,8 @@ import {installCellBrowser} from './cell-browser.mjs?v=simple-3';
 import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.mjs?v=places-1';
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
+import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
+import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-1';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -432,14 +434,28 @@ function loadPlaces(){
     .then(placeIndex).catch(error=>{placeNames=null;throw error;});
   return placeNames;
 }
+const geocode=geocoder(),atlasData=atlasReader();
+// Coordinates and Chicago place names answer at once; anything else goes to Nominatim, with the
+// local names as the fallback when Nominatim has no answer or is unreachable.
 async function findLocation(query){
   const coordinates=parseCoordinates(query);
   if(coordinates)return coordinates;
+  if(!query.trim())throw new Error('Enter a place, an address or latitude, longitude.');
   const key=fold(query);
   if(Object.hasOwn(places,key))return places[key];
-  const [best]=searchPlaces(query,await loadPlaces(),1);
-  if(!best)throw new Error(query.trim()?'No place called “'+query.trim()+'” in the Chicago area.':'Enter a place or latitude, longitude.');
-  return best;
+  let found=null,failure=null;
+  try{found=await geocode(query);}catch(error){if(!(error instanceof GeocodeError))throw error;failure=error;}
+  if(found)return found;
+  const [best]=searchPlaces(query,await loadPlaces().catch(()=>[]),1);
+  if(best)return best;
+  throw failure||new Error('No place called “'+query.trim()+'” was found.');
+}
+const shortName=name=>String(name).split(',').slice(0,2).join(',').trim();
+function showResult(text,href=null){
+  $('search-status').textContent=text;
+  const link=$('search-open');
+  link.hidden=!href;
+  if(href)link.href=href;
 }
 let suggestToken=0;
 $('location-query').addEventListener('focus',()=>{loadPlaces().catch(()=>{});},{once:true});
@@ -450,19 +466,29 @@ $('location-query').addEventListener('input',async()=>{
   if(token!==suggestToken)return;
   $('place-suggestions').replaceChildren(...matches.map(place=>Object.assign(document.createElement('option'),{value:place.name})));
 });
+let searchToken=0;
 $('location-search').onsubmit=async event=>{
   event.preventDefault();
-  const status=$('search-status');
+  const token=++searchToken;
+  showResult('Searching…');
   try{
     const location=await findLocation($('location-query').value);
-    if(!geographic())throw new Error('The map is still loading. Try again in a moment.');
+    if(token!==searchToken)return;
     const [lng,lat]=location.coordinates;
-    const cell=cellAtLocation({lng,lat});
-    if(!cell){clearSelection();status.textContent=location.name+' is not built yet.';return;}
-    geoMap.easeTo({center:location.coordinates,zoom:13,duration:0});
-    selectIndex(cell.index);
-    status.textContent='';
-  }catch(error){status.textContent=error.message;}
+    // The Chicago map first: a built cell there is selected on the map, as before.
+    const cell=geographic()?cellAtLocation({lng,lat}):null;
+    if(cell){
+      geoMap.easeTo({center:location.coordinates,zoom:13,duration:0});
+      selectIndex(cell.index);
+      showResult('');
+      return;
+    }
+    showResult(shortName(location.name)+': checking the whole-Earth atlas…');
+    const result=await lookupTile(lng,lat,atlasData);
+    if(token!==searchToken)return;
+    if(geographic())clearSelection();
+    showResult(describe(result,shortName(location.name)),result.href||null);
+  }catch(error){if(token===searchToken)showResult(error.message);}
 };
 function setMapMessage(message){$('mapnote').textContent=message;}
 function countCells(counts={}){return Object.values(counts).reduce((total,value)=>total+Number(value||0),0);}

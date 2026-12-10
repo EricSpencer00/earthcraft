@@ -147,6 +147,8 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .location-search button { padding:6px; }
 #search-status { flex-basis:100%; margin:0; font-size:12px; max-width:300px; }
 #search-status:empty { display:none; }
+#search-open { flex-basis:100%; font-size:12px; }
+.search-credit { flex-basis:100%; margin:0; font-size:11px; color:var(--muted); }
 @media(max-width:700px) { .location-search { width:100%; max-width:none; padding:4px 0; } .location-search input { flex:1; } #search-status { max-width:none; } }
 
 @media(max-width:1023px) { body[data-panel='open'] .map-attribution { top:calc(var(--tools-height,108px) + 4px); } }

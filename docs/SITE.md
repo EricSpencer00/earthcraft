@@ -24,6 +24,26 @@ fonts are vendored under `dashboard/assets/`.
   footprint snapshot, not a live AWS publication index; its publication date
   does not establish the age of the underlying generation work.
 
+### Search
+
+The search box on the map takes a place, a street address or `latitude, longitude`.
+
+1. Coordinates and Chicago place names (`dashboard/places.json`) answer in the browser.
+2. Anything else goes to [OpenStreetMap Nominatim](https://nominatim.org/)
+   (`dashboard/geocode.mjs`). Its [usage policy](https://operations.osmfoundation.org/policies/nominatim/)
+   allows this with limits the module keeps: one request per search, never per
+   keystroke; at most one a second; answers cached for the visit; the site's own
+   Referer; and the credit line under the box. If Nominatim has no answer or is down,
+   the Chicago names are the fallback.
+3. If the point is on a built cell of the Chicago map, the map selects it, as before.
+4. Otherwise `dashboard/atlas-lookup.mjs` finds the point's whole-Earth atlas tile
+   (`dashboard/atlas.mjs` is a port of `scripts/global_projection.py`, checked against it
+   by `tests/atlas.mjs` and `tests/test_atlas_fixture.py`). It asks the Hub whether the
+   tile's `tile.json` is in any shard, newest first. A built tile gets an
+   **Open this tile in 3D** link. Otherwise the ledger and the page plan say whether
+   the tile is open water, deferred, on the page being built now, failed, or on a page
+   not reached yet.
+
 Viewer URL options:
 
 | Option | Meaning |

@@ -67,6 +67,9 @@ jobs:
       - name: Verify the assembled site before publication
         run: |
           node tests/location_search.mjs
+          node tests/atlas.mjs
+          node tests/geocode.mjs
+          node tests/atlas_lookup.mjs
           node tests/cell_browser.mjs
           node tests/anvil.mjs
           node tests/frame.mjs
