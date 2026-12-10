@@ -12,11 +12,14 @@ const args=process.argv.slice(2),flag=name=>{const i=args.indexOf('--'+name);ret
 export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','sqlite3','micropip'];
 
 export async function pyodideWith({cache}){
-  const started=Date.now();
+  const started=Date.now(),step=name=>console.error(JSON.stringify({event:name,seconds:(Date.now()-started)/1000}));
   const py=await loadPyodide();
-  await py.loadPackage(PACKAGES,{messageCallback:()=>{}});
+  step('pyodide_loaded');
+  await py.loadPackage(PACKAGES,{messageCallback:()=>{},errorCallback:message=>console.error(message)});
+  step('packages_loaded');
   const micropip=py.pyimport('micropip');
   await micropip.install('nbtlib==2.0.4');
+  step('nbtlib_installed');
   py.FS.mkdirTree('/repo');py.FS.mount(py.FS.filesystems.NODEFS,{root},'/repo');
   if(cache){mkdirSync(cache,{recursive:true});py.FS.mkdirTree('/cache');py.FS.mount(py.FS.filesystems.NODEFS,{root:resolve(cache)},'/cache');}
   // Node has no synchronous fetch; curl stands in for the worker's synchronous XMLHttpRequest.
@@ -28,6 +31,10 @@ export async function pyodideWith({cache}){
   console.error(JSON.stringify({event:'pyodide_ready',version:py.version,seconds:(Date.now()-started)/1000}));
   return py;
 }
+
+// A failure inside Pyodide otherwise prints a line of its 1 MB minified source and hides the cause.
+process.on('uncaughtException',error=>{console.error(String(error?.message||error).slice(0,8000));process.exit(1);});
+process.on('unhandledRejection',error=>{console.error(String(error?.message||error).slice(0,8000));process.exit(1);});
 
 if(import.meta.url===`file://${process.argv[1]}`){
   const command=args[0];

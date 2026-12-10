@@ -43,6 +43,7 @@ jobs:
           npm install --no-save --package-lock=false pyodide@314.0.8
       - name: Plan pages natively and in Pyodide
         run: |
+          set -o pipefail
           mkdir -p out
           for page in ec1/b0940/c0817 ec1/b0654/c1238 ec1/b0879/c0392; do
             name=$(echo "$page" | tr / -)
