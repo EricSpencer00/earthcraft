@@ -11,6 +11,7 @@ the browser passes a synchronous fetch, and nothing here holds a token or writes
   python scripts/browser_build.py published --page ec1/b0940/c0817 --tile 3_5 --out DIR
   python scripts/browser_build.py chunks REGION.mcp ...
   python scripts/browser_build.py palette --out palette.json   (needs EARTHCRAFT_CLIENT_JAR)
+  python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip
 
 Only pages the runner has planned are built: Pyodide's PROJ rounds a page plan's areas differently
 in the last digit, so a plan made in a browser would never match the runner's plan_sha256.
@@ -308,6 +309,35 @@ def published(page, tile_id, out, hub=None):
     return repo
 
 
+def bundle_modules(entry='browser_build', root=Path(__file__).resolve().parent):
+    """Every scripts/ module the entry can import, found by walking import statements (lazy ones too)."""
+    import ast
+    seen, todo = set(), [entry]
+    while todo:
+        name = todo.pop()
+        if name in seen or not (root / f'{name}.py').exists():
+            continue
+        seen.add(name)
+        for node in ast.walk(ast.parse((root / f'{name}.py').read_text())):
+            if isinstance(node, ast.Import):
+                todo += [alias.name.split('.')[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                todo.append(node.module.split('.')[0])
+    return sorted(seen)
+
+
+def bundle(out, root=Path(__file__).resolve().parent):
+    """Zip the modules the site's tile worker unpacks into Pyodide; fixed timestamps keep it reproducible."""
+    import zipfile
+    names = bundle_modules(root=root)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in names:
+            info = zipfile.ZipInfo(f'{name}.py', date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, (root / f'{name}.py').read_bytes())
+    return names
+
+
 def plan(page, cache):
     """(plan, skip) exactly as atlas_page.plan_page returns them."""
     import atlas_page
@@ -336,6 +366,8 @@ def main(argv=None):
     g.add_argument('--out', type=Path, required=True)
     c = sub.add_parser('chunks')
     c.add_argument('regions', type=Path, nargs='+')
+    z = sub.add_parser('bundle', help='zip the scripts the site tile worker needs')
+    z.add_argument('--out', type=Path, required=True)
     t = sub.add_parser('palette')
     t.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
@@ -354,6 +386,10 @@ def main(argv=None):
     elif args.command == 'chunks':
         for path in args.regions:
             print(json.dumps({'region': str(path), **chunk_summary(path.read_bytes())}))
+    elif args.command == 'bundle':
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        names = bundle(args.out)
+        print(json.dumps({'bundle': str(args.out), 'modules': len(names), 'bytes': args.out.stat().st_size}))
     elif args.command == 'palette':
         args.out.write_text(json.dumps(palette(), sort_keys=True))
     if args.command == 'plan':
