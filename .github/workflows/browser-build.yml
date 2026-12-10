@@ -14,6 +14,13 @@ on:
       - tests/pyodide_parity.mjs
       - .github/workflows/browser-build.yml
   workflow_dispatch:
+    inputs:
+      page:
+        description: "Atlas page to build a tile of (default: a published tile found through the ledger)"
+        required: false
+      tile:
+        description: Tile id on that page
+        required: false
 
 permissions:
   contents: read
@@ -95,3 +102,120 @@ jobs:
         with:
           name: browser-build-parity
           path: out/
+
+  tile:
+    # One whole tile, built natively and in Pyodide from the same published inputs, compared chunk by
+    # chunk with each other and with the tile the runner published.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-atlas.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          python -m pip install -r requirements-atlas.txt
+          npm install --no-save --package-lock=false pyodide@314.0.8
+      - name: Pick a published tile
+        id: pick
+        env:
+          PAGE: ${{ inputs.page }}
+          TILE: ${{ inputs.tile }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json, os, re
+          import atlas_page, browser_build
+          hub = browser_build.HubReader()
+          page, tile = os.environ.get('PAGE'), os.environ.get('TILE')
+          if not (page and tile):
+              _, raw = hub.find('tiles/atlas/v3/ec1/ledger.json')
+              ledger = json.loads(raw)
+              states = {}
+              for entry in ledger.get('pages', {}).values():
+                  states[entry.get('state')] = states.get(entry.get('state'), 0) + 1
+              print('ledger pages by state', states)
+              for candidate, entry in sorted(ledger.get('pages', {}).items()):
+                  if entry.get('state') not in ('active', 'complete'):
+                      continue
+                  root = atlas_page.page_root(atlas_page.parse_page(candidate))
+                  for repo in hub.repos:
+                      raw = hub.get(f'{browser_build.HUB}/api/datasets/{repo}/tree/main/{root}')
+                      names = [row['path'].rsplit('/', 1)[-1] for row in json.loads(raw or '[]') if row['type'] == 'directory']
+                      tiles = sorted(name for name in names if re.fullmatch(r'-?\d+_-?\d+', name))
+                      if tiles:
+                          page, tile = candidate, tiles[len(tiles) // 2]
+                          print(repo, candidate, len(tiles), 'tiles listed; picked', tile)
+                          break
+                  if tile:
+                      break
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'page={page}\ntile={tile}\n')
+          PY
+      - name: Mean texture colours from the official client jar
+        run: |
+          mkdir -p out
+          PYTHONPATH=scripts python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          import contribute, contributions
+          jar = Path('jar/client.jar')
+          contribute.download_client_jar(jar)
+          assert hashlib.sha1(jar.read_bytes()).hexdigest() == contributions.CLIENT_SHA1
+          PY
+          EARTHCRAFT_CLIENT_JAR=jar/client.jar PYTHONPATH=scripts python scripts/browser_build.py palette --out out/palette.json
+          wc -c out/palette.json
+      - name: Build natively
+        run: |
+          set -o pipefail
+          /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.pick.outputs.page }}" \
+            --tile "${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
+            2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
+      - name: Fetch the published tile
+        run: |
+          PYTHONPATH=scripts python scripts/browser_build.py published --page "${{ steps.pick.outputs.page }}" \
+            --tile "${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
+          PYTHONPATH=scripts python scripts/browser_build.py chunks out/published/region/*.mcp | tee -a out/published.txt
+      - name: Build in Pyodide
+        run: |
+          set -o pipefail
+          /usr/bin/time -v node --max-old-space-size=8192 tests/pyodide_parity.mjs build --page "${{ steps.pick.outputs.page }}" \
+            --tile "${{ steps.pick.outputs.tile }}" --cache cache --palette out/palette.json \
+            2> >(tee out/pyodide-time.txt >&2) | tee out/pyodide-build.txt
+      - name: Compare
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          def last(path):
+              try:
+                  lines = [line for line in open(path) if line.startswith('{')]
+                  return json.loads(lines[-1]) if lines else None
+              except FileNotFoundError:
+                  return None
+          native, browser, published = last('out/native-build.txt'), last('out/pyodide-build.txt'), last('out/published.txt')
+          for name, result in (('native', native), ('pyodide', browser), ('published', published)):
+              print(name, result and {k: result.get(k) for k in ('chunks', 'chunks_sha256', 'bytes', 'seconds')})
+          if native and browser:
+              files = lambda r: {f['path'].rsplit('/', 1)[-1]: f['sha256'] for f in r['files']}
+              a, b = files(native), files(browser)
+              print('same files:', sorted(k for k in a if a[k] == b.get(k)))
+              print('different files:', sorted(k for k in a if a[k] != b.get(k)))
+              print('native == pyodide chunks:', native['chunks_sha256'] == browser['chunks_sha256'])
+          if native and published:
+              print('native == published chunks:', native['chunks_sha256'] == published['chunks_sha256'])
+          PY
+          grep -h -E "Maximum resident|Elapsed" out/*-time.txt || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: browser-build-tile
+          path: |
+            out/
+            native/tile/package/

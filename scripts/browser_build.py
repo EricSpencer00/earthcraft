@@ -7,13 +7,26 @@ checked by rebuilding it natively and comparing chunks. Network reads go through
 the browser passes a synchronous fetch, and nothing here holds a token or writes to the dataset.
 
   python scripts/browser_build.py plan --page ec1/b0940/c0817 --cache DIR --out plan.json
+  python scripts/browser_build.py build --page ec1/b0940/c0817 --tile 3_5 --work DIR --cache DIR
+  python scripts/browser_build.py published --page ec1/b0940/c0817 --tile 3_5 --out DIR
+  python scripts/browser_build.py chunks REGION.mcp ...
+  python scripts/browser_build.py palette --out palette.json   (needs EARTHCRAFT_CLIENT_JAR)
+
+Only pages the runner has planned are built: Pyodide's PROJ rounds a page plan's areas differently
+in the last digit, so a plan made in a browser would never match the runner's plan_sha256.
 """
 import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import struct
 import sys
+import time
+import types
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -60,6 +73,221 @@ class _Headers(dict):
         return lowered.get(key.lower(), default)
 
 
+HUB = 'https://huggingface.co'
+BASE_REPO = 'EricSpencer00/earthcraft'
+WAY_INDEX = 'overture-ways'
+TILE_FILES = ('tile.json', 'earthcraft.json', 'receipts/sources.json', 'receipts/geometry.json')
+
+
+def _get(url):
+    """Bytes at a public URL, or None for 401/404 (a missing file or a shard that does not exist)."""
+    import urllib.error
+    import urllib.request
+    try:
+        request = urllib.request.Request(url, headers={'User-Agent': 'earthcraft-browser-build/1'})
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 404):
+            return None
+        raise
+
+
+class HubReader:
+    """Read-only, anonymous view of the dataset and its shards, newest shard first (as readers do)."""
+
+    def __init__(self, repos=None, get=None):
+        self.get = get or _get
+        self.repos = list(repos) if repos else self.discover()
+
+    def discover(self):
+        repos, number = [BASE_REPO], 2
+        while number < 1000 and self.get(f'{HUB}/api/datasets/{BASE_REPO}-shard-{number}') is not None:
+            repos.append(f'{BASE_REPO}-shard-{number}')
+            number += 1
+        return repos[::-1]
+
+    def fetch(self, repo, path):
+        return self.get(f'{HUB}/datasets/{repo}/resolve/main/{path}')
+
+    def find(self, path):
+        """(repo, bytes) from the newest repo that has path, or (None, None)."""
+        for repo in self.repos:
+            raw = self.fetch(repo, path)
+            if raw is not None:
+                return repo, raw
+        return None, None
+
+    def read(self, path, limit=None, expected=None):
+        """hf_store.DatasetReader.read, as clean_templates.fetch uses it."""
+        _, raw = self.find(path)
+        if raw is None:
+            raise FileNotFoundError(path)
+        if limit is not None and len(raw) > limit:
+            raise ValueError(f'{path} is larger than {limit} bytes')
+        return raw
+
+
+def _stub_osmium():
+    """municipal_generate and metric_way_index import osmium at module level for the OSM extract
+    path, which atlas pages never take. Pyodide has no osmium build, so give them an empty module."""
+    try:
+        import osmium  # noqa: F401
+    except ImportError:
+        stub = types.ModuleType('osmium')
+
+        class SimpleHandler:
+            def __init__(self, *args, **kwargs):
+                raise RuntimeError('osmium is not available in this build')
+        stub.SimpleHandler = SimpleHandler
+        sys.modules['osmium'] = stub
+
+
+def use_palette(path):
+    """Mean texture colours from a JSON file instead of the Minecraft client jar (a browser has no jar).
+
+    verify_metric_world only renders a check image with them; they do not change any block."""
+    import numpy as np
+    import material_router
+    import verify_metric_world
+    colours = {block: np.asarray(value, dtype=float) for block, value in json.loads(Path(path).read_text()).items()}
+
+    def texture_colors():
+        return dict(colours)
+    material_router.texture_colors = texture_colors
+    verify_metric_world.texture_colors = texture_colors
+
+
+def palette():
+    """material_router.texture_colors() as JSON-ready lists, read from EARTHCRAFT_CLIENT_JAR."""
+    from material_router import texture_colors
+    return {block: [float(v) for v in value] for block, value in sorted(texture_colors().items())}
+
+
+def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', palette_path=None, log=print):
+    """Build one tile of a planned atlas page exactly as the runner's LQ lane does; returns the Package.
+
+    Inputs come from the dataset (plan.json and the page's way index), Terrarium and the published
+    world templates. The package is written to work/tile/package."""
+    started = time.monotonic()
+    _stub_osmium()
+    import atlas_page
+    hub = hub or HubReader()
+    address = atlas_page.parse_page(page)
+    root = atlas_page.page_root(address)
+    work, cache = Path(work), Path(cache)
+    control, indexes = work / 'control', work / 'control' / 'indexes'
+    indexes.mkdir(parents=True, exist_ok=True)
+    plan_repo, raw = hub.find(f'{root}/plan.json')
+    if raw is None:
+        raise LookupError(f'{page} is not planned yet')
+    plan = json.loads(raw)
+    tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
+    if tile is None:
+        raise LookupError(f'{tile_id} is not a land tile of {page}')
+    for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+        target = indexes / name
+        if not target.exists():
+            data = hub.fetch(plan_repo, f'{root}/indexes/{name}')
+            if data is None:
+                raise LookupError(f'{page} has no published way index yet')
+            target.write_bytes(data)
+    (control / 'plan.json').write_text(json.dumps(plan))
+    log(json.dumps({'event': 'inputs_ready', 'seconds': round(time.monotonic() - started, 1)}), flush=True)
+    templates = work / 'templates'
+    if not (templates / 'manifest.json').exists():
+        import clean_templates
+        clean_templates.fetch(templates, hub)
+    os.environ['EARTHCRAFT_WORLD_TEMPLATES'] = str(templates)
+    if palette_path:
+        use_palette(palette_path)
+    import regional_generate as rg
+    from metric_way_index import MetricWayIndex
+    from regional_tiles import package_tile, set_prefix
+    set_prefix(plan['tile_prefix'])
+    frame = plan['frame']
+    reader = MetricWayIndex(indexes / f'{WAY_INDEX}.sqlite', None, frame['crs'],
+                            dataset_path=f'{rg.INDEX_PREFIX}/{WAY_INDEX}.sqlite')
+    tile_root = work / 'tile'
+    shutil.rmtree(tile_root, ignore_errors=True)
+    tile_root.mkdir(parents=True)
+    phases = {}
+    lap = time.monotonic()
+
+    def phase(name):
+        nonlocal lap
+        now = time.monotonic()
+        phases[name] = round(now - lap, 1)
+        lap = now
+        log(json.dumps({'event': 'phase', 'name': name, 'seconds': phases[name]}), flush=True)
+    rg.make_source(tile, frame, tile_root, [reader], cache / 'terrain', water=plan.get('water'))
+    rg.validate_sources(tile_root, tile)
+    receipts = {'sources': json.loads((tile_root / 'sources-receipt.json').read_text())}
+    phase('sources')
+    world, staging = tile_root / 'world', tile_root / 'world.building'
+    rg.build(tile_root / 'sources', staging, world_frame=frame)
+    phase('lq_build')
+    checks = rg.verify(staging)
+    staging.rename(world)
+    phase('verify')
+    receipts['geometry'] = {'tile': tile['id'], 'stage': 'geometry', 'result': 'pass', 'world': str(world.resolve()),
+                            'quality': 'LQ', 'installed': False, 'world_manifest_sha256': rg.sha(world / 'earthcraft.json'),
+                            'regions': rg.region_hashes(world), 'checks': checks}
+    generator = {'revision': revision, 'lane': 'lq', 'worker': 'browser', 'generated_utc': rg.utc_now(),
+                 'journal_stages': ['sources', 'geometry'], 'prior_evidence': {},
+                 'seconds': round(time.monotonic() - started, 1), 'phase_seconds': phases}
+    package = package_tile(tile, tile_root, receipts=receipts, delivered=world, lq=None,
+                           plan_sha256=digest(plan), frame_sha256=digest(frame), generator=generator,
+                           prefixes={cache: 'cache:', control: 'control:', rg.ROOT: 'repo:'}, notes=[])
+    phase('package')
+    reader.close()
+    return package
+
+
+def chunk_digests(packed):
+    """{chunk index: sha256 of its decompressed NBT} for a packed region (.mcp).
+
+    Compressed bytes and timestamps vary with the zlib build and the clock; the decoded chunk does not."""
+    from region_pack import HEADER, MAGIC
+    packed = bytes(packed)
+    if packed[:8] != MAGIC:
+        raise ValueError('Not a packed Earthcraft region')
+    result = {}
+    for i in range(1024):
+        at, length, _ = struct.unpack_from('>III', packed, 16 + i * 12)
+        if not length:
+            continue
+        size, mode = struct.unpack_from('>IB', packed, at)
+        if mode != 2:
+            raise ValueError(f'Chunk {i} uses compression {mode}')
+        result[i] = hashlib.sha256(zlib.decompress(packed[at + 5:at + 4 + size])).hexdigest()
+    return result
+
+
+def chunk_summary(packed):
+    chunks = chunk_digests(packed)
+    return {'chunks': len(chunks), 'chunks_sha256': digest({str(k): v for k, v in sorted(chunks.items())})}
+
+
+def published(page, tile_id, out, hub=None):
+    """Download a published tile's files into out (the region under region/), or None if unpublished."""
+    import atlas_page
+    from regional_tiles import packed_name
+    hub = hub or HubReader()
+    base = f'{atlas_page.page_root(atlas_page.parse_page(page))}/{tile_id}'
+    repo, raw = hub.find(f'{base}/tile.json')
+    if raw is None:
+        return None
+    out = Path(out)
+    for name in (*TILE_FILES, f'region/{packed_name(tile_id)}'):
+        data = raw if name == 'tile.json' else hub.fetch(repo, f'{base}/{name}')
+        if data is None:
+            raise LookupError(f'{repo} has {base}/tile.json but not {name}')
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        (out / name).write_bytes(data)
+    return repo
+
+
 def plan(page, cache):
     """(plan, skip) exactly as atlas_page.plan_page returns them."""
     import atlas_page
@@ -74,7 +302,37 @@ def main(argv=None):
     p.add_argument('--page', required=True)
     p.add_argument('--cache', type=Path, required=True)
     p.add_argument('--out', type=Path)
+    b = sub.add_parser('build')
+    b.add_argument('--page', required=True)
+    b.add_argument('--tile', required=True)
+    b.add_argument('--work', type=Path, required=True)
+    b.add_argument('--cache', type=Path, required=True)
+    b.add_argument('--palette', type=Path, help='mean texture colours JSON instead of the client jar')
+    b.add_argument('--revision', default='browser')
+    g = sub.add_parser('published')
+    g.add_argument('--page', required=True)
+    g.add_argument('--tile', required=True)
+    g.add_argument('--out', type=Path, required=True)
+    c = sub.add_parser('chunks')
+    c.add_argument('regions', type=Path, nargs='+')
+    t = sub.add_parser('palette')
+    t.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == 'build':
+        package = build_tile(args.page, args.tile, args.work, args.cache, revision=args.revision,
+                             palette_path=args.palette)
+        region = next(item for item in package.items if item['path'].endswith('.mcp'))
+        print(json.dumps({'tile': args.tile, 'quality': package.manifest['quality'], 'bytes': package.bytes,
+                          'files': [{k: item[k] for k in ('path', 'bytes', 'sha256')} for item in package.items],
+                          **chunk_summary(Path(region['local']).read_bytes()),
+                          'package': str(package.directory)}))
+    elif args.command == 'published':
+        print(json.dumps({'tile': args.tile, 'repo': published(args.page, args.tile, args.out)}))
+    elif args.command == 'chunks':
+        for path in args.regions:
+            print(json.dumps({'region': str(path), **chunk_summary(path.read_bytes())}))
+    elif args.command == 'palette':
+        args.out.write_text(json.dumps(palette(), sort_keys=True))
     if args.command == 'plan':
         result, skip = plan(args.page, args.cache)
         if args.out:

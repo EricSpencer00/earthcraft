@@ -1,6 +1,7 @@
 // Runs scripts/browser_build.py under Pyodide (the browser's Python) in Node and prints what it
 // produced, for the workflow to compare with the same command run natively.
 //   node tests/pyodide_parity.mjs plan --page ec1/b0940/c0817 --cache DIR --out plan.json
+//   node tests/pyodide_parity.mjs build --page P --tile X_Z --cache DIR --palette palette.json
 import {loadPyodide} from 'pyodide';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
@@ -49,6 +50,21 @@ if out_path:
     open(out_path, 'w').write(json.dumps(plan if plan is not None else skip, sort_keys=True))
 print(json.dumps({'page': page, 'skip': skip, 'tiles': len(plan['tiles']) if plan else 0,
                   'plan_sha256': browser_build.digest(plan) if plan else None}))
+`);
+  }else if(command==='build'){
+    // The work folder stays in memory (MEMFS), as it does in a browser; only the cache is on disk.
+    for(const name of ['page','tile','palette','revision'])py.globals.set(name,flag(name));
+    py.runPython(`
+import json, time
+from pathlib import Path
+started = time.monotonic()
+package = browser_build.build_tile(page, tile, '/work', '/cache', revision=revision or 'browser',
+                                   palette_path=('/repo/' + palette) if palette else None)
+region = next(item for item in package.items if item['path'].endswith('.mcp'))
+print(json.dumps({'tile': tile, 'quality': package.manifest['quality'], 'bytes': package.bytes,
+                  'files': [{k: item[k] for k in ('path', 'bytes', 'sha256')} for item in package.items],
+                  **browser_build.chunk_summary(Path(region['local']).read_bytes()),
+                  'seconds': round(time.monotonic() - started, 1)}))
 `);
   }else throw Error('unknown command '+command);
 }
