@@ -38,7 +38,7 @@ body[data-map='geographic'] #map { pointer-events: none; }
 #map:focus-visible { outline-offset: -4px; }
 #basemap { display: none; }
 body[data-map='geographic'] #basemap { display: block; }
-.map-tools { position: absolute; z-index: 4; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 20px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
+.map-tools { position: absolute; z-index: 6; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 20px; padding: 4px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
 .maphead { display: flex; }
 .place-switch, .layer-switch { display: flex; }
 .place-switch button, .layer-switch button { padding: 8px 12px; border: 0; border-radius: 0; background: transparent; font-size: 13px; }
