@@ -28,6 +28,7 @@ the band's middle column, z from the band's offset from the equator band. The wh
 inside the +/-29,999,984-block world border.
 """
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import math
@@ -70,6 +71,7 @@ WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
 DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
+JOURNAL = 'journal/jobs.sqlite'  # a paused page's job journal, under its page root, for the next run
 
 
 def utc_now():
@@ -409,6 +411,101 @@ def foreign_evidence(control, root):
 
 
 # --------------------------------------------------------------------------
+# Journal hand-over between runs
+#
+# Each scheduled run has its own short-lived machine, so a page's job journal (control/jobs.sqlite)
+# ends with the run that paused it. Without it the next run starts the page from a fresh journal and
+# re-verifies every tile it already published, one at a time, before it builds anything new. The run
+# that pauses a page publishes its journal under the page root; the next run restores it, and falls
+# back to that re-verification only when there is no usable copy.
+
+
+def _reopen_for_resume(db):
+    """Leases and local failure receipts do not survive the machine: both go back to pending."""
+    db.execute("UPDATE jobs SET state='pending',token=NULL,owner=NULL,expires=NULL,not_before=0 "
+               "WHERE state='running'")
+    db.execute("UPDATE jobs SET state='pending',evidence=NULL,evidence_sha256=NULL,token=NULL,owner=NULL,"
+               "expires=NULL,not_before=0 WHERE state='failed'")
+
+
+def _lane_counts(db):
+    lane = ",".join(map(str, LANE_STAGES))
+    return dict(db.execute(f'SELECT state, count(*) FROM jobs WHERE stage IN ({lane}) GROUP BY state'))
+
+
+def snapshot_journal(control, target):
+    """A self-contained copy of the page's journal that a new machine can resume from."""
+    source, target = Path(control) / 'jobs.sqlite', Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    with closing(sqlite3.connect(source, timeout=20)) as src, closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+        dst.execute('PRAGMA journal_mode=DELETE')
+        _reopen_for_resume(dst)
+        dst.commit()
+        dst.execute('VACUUM')
+    return target
+
+
+def save_journal(address, control, *, repo, scratch, python, log=print):
+    """Publish a paused page's journal for the next run. Never fails the run: the fallback is re-verification."""
+    if not (Path(control) / 'jobs.sqlite').exists():
+        return False
+    staging = Path(scratch) / 'journal-publish'
+    try:
+        shutil.rmtree(staging, ignore_errors=True)
+        snapshot = snapshot_journal(control, staging / Path(JOURNAL).name)
+        size = snapshot.stat().st_size
+        publish(staging, f'{page_root(address)}/{Path(JOURNAL).parent}', repo=repo, scratch=Path(scratch) / 'hf',
+                python=python)
+        log(json.dumps({'event': 'atlas_journal_saved', 'page': address.id, 'bytes': size}), flush=True)
+        return True
+    except Exception as error:  # noqa: BLE001 - the next run can still resume without it
+        log(json.dumps({'event': 'atlas_journal_save_failed', 'page': address.id, 'error': str(error)[-500:]}),
+            flush=True)
+        return False
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def restore_journal(address, control, plan, *, dataset, log=print):
+    """Resume a page from the journal an earlier run published, if this machine has none of its own.
+
+    The copy must be intact and must belong to this exact plan; anything else is discarded and the
+    workers fall back to re-verifying published tiles. Its completed stages carry Hub-verified
+    evidence, so they need no second check."""
+    from chicago_tiles import digest
+    target = Path(control) / 'jobs.sqlite'
+    if target.exists():
+        return None
+    path = f'{page_root(address)}/{JOURNAL}'
+    incoming = Path(control) / 'jobs.sqlite.restore'
+    try:
+        expected = dataset.info([path]).get(path)
+        if expected is None:
+            return None
+        incoming.unlink(missing_ok=True)
+        dataset.download(path, incoming, expected=expected)
+        with closing(sqlite3.connect(incoming)) as db:
+            if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise ValueError('journal copy is damaged')
+            fingerprint = db.execute("SELECT value FROM meta WHERE key='plan'").fetchone()
+            if not fingerprint or fingerprint[0] != digest(plan):
+                raise ValueError('journal copy belongs to another plan')
+            _reopen_for_resume(db)
+            db.commit()
+            states = _lane_counts(db)
+        os.replace(incoming, target)
+    except Exception as error:  # noqa: BLE001 - a fresh journal and re-verification still work
+        incoming.unlink(missing_ok=True)
+        log(json.dumps({'event': 'atlas_journal_restore_failed', 'page': address.id, 'error': str(error)[-500:]}),
+            flush=True)
+        return None
+    log(json.dumps({'event': 'atlas_journal_restored', 'page': address.id, 'stages': states}), flush=True)
+    return states
+
+
+# --------------------------------------------------------------------------
 # Run: pages until the time budget is spent
 
 
@@ -467,6 +564,7 @@ def run(args, log=print):
             log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
             continue
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
+        restore_journal(address, control, plan, dataset=dataset, log=log)
         code = run_generator(control, scratch, args, deadline, log=log)
         states = open_stages(control)
         unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed', 'blocked'))
@@ -495,6 +593,7 @@ def run(args, log=print):
         if states and states != progress.get(address.id) and time.time() < deadline - args.min_page_minutes * 60:
             progress[address.id] = states
             continue
+        save_journal(address, control, repo=args.repo, scratch=scratch, python=python, log=log)
         break
     log(json.dumps({'event': 'atlas_run_done', 'pages': pages_seen,
                     'minutes': round((time.time() - started) / 60, 1)}), flush=True)
