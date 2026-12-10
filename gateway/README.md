@@ -21,8 +21,9 @@ files of the tile folder) it:
    and a tile that the page plan lists as land;
 6. opens one pull request on the newest shard with those files.
 
-It never merges. `scripts/validate_contributions.py` rebuilds each proposed tile
-and compares every chunk before anything reaches `main`.
+It never merges: each pull request waits for the owner's review. The browser build
+is the same generator as the runners' (CI rebuilds a published tile in Chromium and
+compares every chunk), but the gateway checks only the files' shape, not their blocks.
 
 ## Deploy (Workers Free plan)
 
