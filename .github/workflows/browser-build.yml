@@ -1,0 +1,96 @@
+name: Browser tile build
+
+# The site builds missing atlas tiles in visitors' browsers with Pyodide. A browser-built tile is
+# only useful if it matches what the runner would build, so this compares the two.
+on:
+  push:
+    paths:
+      - scripts/browser_build.py
+      - tests/pyodide_parity.mjs
+      - .github/workflows/browser-build.yml
+  pull_request:
+    paths:
+      - scripts/browser_build.py
+      - tests/pyodide_parity.mjs
+      - .github/workflows/browser-build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-atlas.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          python -m pip install -r requirements-atlas.txt
+          npm install --no-save --package-lock=false pyodide@314.0.8
+      - name: Plan pages natively and in Pyodide
+        run: |
+          mkdir -p out
+          for page in ec1/b0940/c0817 ec1/b0654/c1238 ec1/b0879/c0392; do
+            name=$(echo "$page" | tr / -)
+            PYTHONPATH=scripts python scripts/browser_build.py plan --page "$page" --cache cache --out "out/$name-native.json" | tee "out/$name-native.txt"
+            node tests/pyodide_parity.mjs plan --page "$page" --cache cache --out "out/$name-pyodide.json" | tee "out/$name-pyodide.txt"
+            python - "$name" <<'PY'
+          import json, sys
+          name = sys.argv[1]
+          native = json.load(open(f'out/{name}-native.json'))
+          browser = json.load(open(f'out/{name}-pyodide.json'))
+          def walk(a, b, path=''):
+              if type(a) != type(b):
+                  print('type', path, type(a).__name__, type(b).__name__); return
+              if isinstance(a, dict):
+                  for k in sorted(set(a) | set(b)):
+                      if k not in a or k not in b: print('key', path + '.' + k)
+                      else: walk(a[k], b[k], path + '.' + k)
+              elif isinstance(a, list):
+                  if len(a) != len(b): print('len', path, len(a), len(b)); return
+                  for i, (x, y) in enumerate(zip(a, b)): walk(x, y, f'{path}[{i}]')
+              elif a != b:
+                  print('value', path, repr(a)[:80], repr(b)[:80])
+          walk(native, browser)
+          PY
+          done
+      - name: Show a published atlas tile's receipts
+        run: |
+          python - <<'PY'
+          import json, urllib.request
+          hub = 'https://huggingface.co'
+          repos = ['EricSpencer00/earthcraft'] + [f'EricSpencer00/earthcraft-shard-{n}' for n in range(2, 6)]
+          for repo in repos:
+              try:
+                  rows = json.load(urllib.request.urlopen(f'{hub}/api/datasets/{repo}/tree/main/tiles/atlas/v3/ec1/b0894/c0467'))
+              except Exception as error:
+                  print(repo, error); continue
+              tiles = [r['path'] for r in rows if r['type'] == 'directory' and '_' in r['path'].rsplit('/', 1)[-1]]
+              print(repo, len(tiles), 'tile folders;', [r['path'] for r in rows if r['type'] == 'file'])
+              for folder in tiles[:1]:
+                  for name in ('tile.json', 'receipts/sources.json', 'receipts/geometry.json'):
+                      try:
+                          body = urllib.request.urlopen(f'{hub}/datasets/{repo}/resolve/main/{folder}/{name}').read()
+                          print('==', folder, name); print(body[:3000].decode())
+                      except Exception as error:
+                          print(folder, name, error)
+          PY
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: browser-build-parity
+          path: out/

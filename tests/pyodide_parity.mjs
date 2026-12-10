@@ -1,0 +1,47 @@
+// Runs scripts/browser_build.py under Pyodide (the browser's Python) in Node and prints what it
+// produced, for the workflow to compare with the same command run natively.
+//   node tests/pyodide_parity.mjs plan --page ec1/b0940/c0817 --cache DIR --out plan.json
+import {loadPyodide} from 'pyodide';
+import {execFileSync} from 'node:child_process';
+import {mkdirSync} from 'node:fs';
+import {resolve,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const args=process.argv.slice(2),flag=name=>{const i=args.indexOf('--'+name);return i<0?null:args[i+1];};
+export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','sqlite3','micropip'];
+
+export async function pyodideWith({cache}){
+  const started=Date.now();
+  const py=await loadPyodide();
+  await py.loadPackage(PACKAGES,{messageCallback:()=>{}});
+  const micropip=py.pyimport('micropip');
+  await micropip.install('nbtlib==2.0.4');
+  py.FS.mkdirTree('/repo');py.FS.mount(py.FS.filesystems.NODEFS,{root},'/repo');
+  if(cache){mkdirSync(cache,{recursive:true});py.FS.mkdirTree('/cache');py.FS.mount(py.FS.filesystems.NODEFS,{root:resolve(cache)},'/cache');}
+  // Node has no synchronous fetch; curl stands in for the worker's synchronous XMLHttpRequest.
+  py.globals.set('fetch_sync',url=>{
+    try{return py.toPy([200,{},execFileSync('curl',['-sSfL','--max-time','60',url],{maxBuffer:64*2**20})]);}
+    catch(error){return py.toPy([Number(/error: (\d{3})/.exec(String(error.stderr))?.[1]||599),{},new Uint8Array()]);}
+  });
+  py.runPython("import sys; sys.path.insert(0, '/repo/scripts'); import browser_build; browser_build.install_fetch(fetch_sync)");
+  console.error(JSON.stringify({event:'pyodide_ready',version:py.version,seconds:(Date.now()-started)/1000}));
+  return py;
+}
+
+if(import.meta.url===`file://${process.argv[1]}`){
+  const command=args[0];
+  const py=await pyodideWith({cache:flag('cache')});
+  if(command==='plan'){
+    const out=flag('out');
+    py.globals.set('page',flag('page'));py.globals.set('out_path',out?'/repo/'+out:null);
+    py.runPython(`
+import json
+plan, skip = browser_build.plan(page, '/cache')
+if out_path:
+    open(out_path, 'w').write(json.dumps(plan if plan is not None else skip, sort_keys=True))
+print(json.dumps({'page': page, 'skip': skip, 'tiles': len(plan['tiles']) if plan else 0,
+                  'plan_sha256': browser_build.digest(plan) if plan else None}))
+`);
+  }else throw Error('unknown command '+command);
+}

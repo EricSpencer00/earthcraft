@@ -1,0 +1,18 @@
+# Earthcraft contribution gateway. Deploy from this folder with `npx wrangler deploy`
+# on the Workers Free plan; see README.md for the secrets it needs.
+name = "earthcraft-gateway"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://ericspencer.us"
+PER_VISITOR_PER_HOUR = "4"
+GLOBAL_PER_HOUR = "20"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "Quota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Quota"]
