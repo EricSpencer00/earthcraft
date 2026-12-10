@@ -306,6 +306,7 @@ try{
   assert.equal(open.pathname,'/blocks.html');
   assert.match(open.searchParams.get('base'),/^https:\/\/huggingface\.co\/datasets\/EricSpencer00\/earthcraft\/resolve\/main\/tiles\/atlas\/v3\/ec1\/b\d{4}\/c\d{4}\/-?\d+_-?\d+\/region\/$/);
   await expect(search.locator('#search-open')).toBeVisible();
+  await search.locator('#search-open').click({trial:true});  // not covered by the details panel
   await expect(search.locator('.search-credit')).toContainText('OpenStreetMap Nominatim');
   await capture('search-built',search);
   await search.locator('#location-query').fill('Lagos Island');
