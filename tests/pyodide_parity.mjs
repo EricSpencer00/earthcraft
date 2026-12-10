@@ -4,10 +4,12 @@
 //   node tests/pyodide_parity.mjs build --page P --tile X_Z --cache DIR --palette palette.json
 import {loadPyodide} from 'pyodide';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync} from 'node:fs';
-import {resolve,dirname} from 'node:path';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+const tmp=mkdtempSync(join(tmpdir(),'pyodide-fetch-'));
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const args=process.argv.slice(2),flag=name=>{const i=args.indexOf('--'+name);return i<0?null:args[i+1];};
 export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','micropip'];
@@ -25,8 +27,14 @@ export async function pyodideWith({cache}){
   if(cache){mkdirSync(cache,{recursive:true});py.FS.mkdirTree('/cache');py.FS.mount(py.FS.filesystems.NODEFS,{root:resolve(cache)},'/cache');}
   // Node has no synchronous fetch; curl stands in for the worker's synchronous XMLHttpRequest.
   py.globals.set('fetch_sync',url=>{
-    try{return py.toPy([200,{},execFileSync('curl',['-sSfL','--max-time','60',url],{maxBuffer:64*2**20})]);}
-    catch(error){return py.toPy([Number(/error: (\d{3})/.exec(String(error.stderr))?.[1]||599),{},new Uint8Array()]);}
+    const body=join(tmp,'body');
+    let status=599;
+    try{status=Number(execFileSync('curl',['-sSL','--max-time','120','-o',body,'-w','%{http_code}',url],
+                                    {stdio:['ignore','pipe','pipe']}).toString().trim())||599;}
+    catch(error){console.error(String(error.stderr||error.message).slice(0,300));}
+    const data=status===200?readFileSync(body):new Uint8Array();
+    rmSync(body,{force:true});
+    return py.toPy([status,{},data]);
   });
   py.runPython("import sys; sys.path.insert(0, '/repo/scripts'); import browser_build; browser_build.install_fetch(fetch_sync)");
   console.error(JSON.stringify({event:'pyodide_ready',version:py.version,seconds:(Date.now()-started)/1000}));
