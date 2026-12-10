@@ -1,0 +1,95 @@
+// Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
+// scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
+// then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
+import {locate} from './atlas.mjs?v=atlas-1';
+
+export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER='tiles/atlas/v3/ec1/ledger.json';
+const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
+
+export const shardRepo=number=>number===1?BASE_REPO:`${BASE_REPO}-shard-${number}`;
+export const resolveUrl=(repo,path)=>`${HUB}/datasets/${repo}/resolve/main/${path}`;
+
+export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeout=20000}={}){
+  const get=(url,init={})=>fetcher(url,{credentials:'omit',...init,signal:AbortSignal.timeout(timeout)});
+  let shards=null;
+  // [newest, ..., EricSpencer00/earthcraft]: shard N exists while the Hub answers for it.
+  function repos(){
+    shards??=(async()=>{
+      const found=[BASE_REPO];
+      for(let number=2;number<=MAX_SHARDS;number++){
+        const response=await get(`${HUB}/api/datasets/${shardRepo(number)}`);
+        // The Hub answers 401 or 404 for a repository that does not exist.
+        if(response.status===401||response.status===404)break;
+        if(!response.ok)throw Error(`The dataset answered ${response.status}.`);
+        found.push(shardRepo(number));
+      }
+      return found.reverse();
+    })().catch(error=>{shards=null;throw error;});
+    return shards;
+  }
+  // The newest copy of a small JSON file, or null when no shard has it.
+  async function json(path){
+    for(const repo of await repos()){
+      const response=await get(resolveUrl(repo,path),{cache:'no-cache'});
+      if(response.status===404)continue;
+      if(!response.ok)throw Error(`The dataset answered ${response.status} for ${path}.`);
+      const text=await response.text();
+      if(text.length>JSON_LIMIT)throw Error(`${path} is larger than expected.`);
+      return {repo,data:JSON.parse(text)};
+    }
+    return null;
+  }
+  // The shard holding a published tile folder (its tile.json), or null.
+  async function tileRepo(folder){
+    for(const repo of await repos()){
+      const response=await get(`${HUB}/api/datasets/${repo}/paths-info/main`,{method:'POST',
+        headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({paths:`${folder}/tile.json`})});
+      if(!response.ok)throw Error(`The dataset answered ${response.status} for ${folder}.`);
+      const rows=await response.json();
+      if(Array.isArray(rows)&&rows.some(row=>row?.path===`${folder}/tile.json`))return repo;
+    }
+    return null;
+  }
+  return {repos,json,tileRepo};
+}
+
+// A viewer link for a published atlas tile, centred on the searched point.
+export function viewerHref(repo,located,{radius=4,view='iso'}={}){
+  const q=new URLSearchParams({base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto',
+    block:`${Math.floor(located.x)},${Math.floor(located.z)}`,radius:String(radius),view});
+  return `./blocks.html?${q}`;
+}
+
+// {status, located, ...}: published (repo, href) | queued (page being built) | missing (page done, tile failed)
+// | sea | deferred (reason) | unplanned (page not reached yet).
+export async function lookupTile(lon,lat,reader=atlasReader()){
+  const located=locate(lon,lat);
+  if(located.polar)return {status:'deferred',located,reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
+  const folder=`${located.root}/${located.tile.id}`;
+  const repo=await reader.tileRepo(folder);
+  if(repo)return {status:'published',located,repo,href:viewerHref(repo,located)};
+  const ledger=await reader.json(LEDGER);
+  const entry=ledger?.data?.pages?.[located.id];
+  if(entry?.state==='sea')return {status:'sea',located};
+  if(entry?.state==='deferred')return {status:'deferred',located,reason:String(entry.reason||'')};
+  if(!entry)return {status:'unplanned',located};
+  const plan=await reader.json(`${located.root}/plan.json`);
+  const planned=plan?.data?.tiles?.some(tile=>tile.id===located.tile.id);
+  if(plan&&!planned)return {status:'sea',located,plan:plan.data};
+  if(entry.state==='active'||!plan)return {status:'queued',located,plan:plan?.data||null};
+  return {status:'missing',located,plan:plan.data};
+}
+
+// One plain sentence for each answer, for the search status line.
+export function describe(result,name){
+  const where=name?`${name}`:'This place';
+  const tile=`tile ${result.located.tile?.id||''} of atlas page ${result.located.id}`;
+  switch(result.status){
+    case 'published':return `${where} is built: ${tile}.`;
+    case 'queued':return `${where} is on the page being built now (${tile}). Check back within the hour.`;
+    case 'missing':return `${where} is not built yet: ${tile} failed and waits for a retry.`;
+    case 'sea':return `${where} is open water. Minecraft fills it with sea at y 0, so there is no tile to build.`;
+    case 'deferred':return `${where} is not built yet. ${result.reason}`.trim();
+    default:return `${where} is not built yet: its atlas page ${result.located.id} has not been reached.`;
+  }
+}
