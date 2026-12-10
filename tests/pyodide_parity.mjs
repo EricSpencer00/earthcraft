@@ -32,10 +32,10 @@ export async function pyodideWith({cache}){
     try{status=Number(execFileSync('curl',['-sSL','--max-time','120','-o',body,'-w','%{http_code}',url],
                                     {stdio:['ignore','pipe','pipe']}).toString().trim())||599;}
     catch(error){console.error(String(error.stderr||error.message).slice(0,300));}
-    // toPy cannot convert an empty typed array (it divides by its zero length), so no body is null.
-    const data=status===200?readFileSync(body):null;
+    // toPy traps ("divide by zero") on a Node Buffer, so copy it into a plain Uint8Array.
+    const data=status===200?new Uint8Array(readFileSync(body)):undefined;
     rmSync(body,{force:true});
-    return py.toPy([status,{},data&&data.length?data:null]);
+    return py.toPy([status,{},data]);
   });
   py.runPython("import sys; sys.path.insert(0, '/repo/scripts'); import browser_build; browser_build.install_fetch(fetch_sync)");
   console.error(JSON.stringify({event:'pyodide_ready',version:py.version,seconds:(Date.now()-started)/1000}));
