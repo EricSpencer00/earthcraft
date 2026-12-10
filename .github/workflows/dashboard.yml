@@ -16,6 +16,9 @@ on:
       - tests/geocode.mjs
       - tests/atlas_lookup.mjs
       - tests/fixtures/atlas/**
+      - gateway/**
+      - tests/gateway.mjs
+      - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
       - progress/earth.json
@@ -34,6 +37,9 @@ on:
       - tests/geocode.mjs
       - tests/atlas_lookup.mjs
       - tests/fixtures/atlas/**
+      - gateway/**
+      - tests/gateway.mjs
+      - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
       - progress/earth.json
@@ -66,6 +72,7 @@ jobs:
           node tests/atlas.mjs
           node tests/geocode.mjs
           node tests/atlas_lookup.mjs
+          node tests/gateway.mjs
           node tests/frame.mjs
           node tests/lake.mjs
           node tests/fresh-tiles.mjs
