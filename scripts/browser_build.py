@@ -180,21 +180,27 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
     work, cache = Path(work), Path(cache)
     control, indexes = work / 'control', work / 'control' / 'indexes'
     indexes.mkdir(parents=True, exist_ok=True)
-    plan_repo, raw = hub.find(f'{root}/plan.json')
-    if raw is None:
-        raise LookupError(f'{page} is not planned yet')
-    plan = json.loads(raw)
-    tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
-    if tile is None:
+    local = [control / 'plan.json'] + [indexes / f'{WAY_INDEX}.{ext}' for ext in ('sqlite', 'json')]
+    if all(path.exists() for path in local):
+        # A page planned here (atlas_page.py prepare --dry-run --out WORK), not yet published.
+        plan = json.loads(local[0].read_text())
+        if plan['tile_prefix'] != root:
+            raise ValueError(f'{local[0]} plans {plan["tile_prefix"]}, not {root}')
+    else:
+        plan_repo, raw = hub.find(f'{root}/plan.json')
+        if raw is None:
+            raise LookupError(f'{page} is not planned yet')
+        plan = json.loads(raw)
+        for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+            target = indexes / name
+            if not target.exists():
+                data = hub.fetch(plan_repo, f'{root}/indexes/{name}')
+                if data is None:
+                    raise LookupError(f'{page} has no published way index yet')
+                target.write_bytes(data)
+        (control / 'plan.json').write_text(json.dumps(plan))
+    if not any(entry['id'] == tile_id for entry in plan['tiles']):
         raise LookupError(f'{tile_id} is not a land tile of {page}')
-    for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
-        target = indexes / name
-        if not target.exists():
-            data = hub.fetch(plan_repo, f'{root}/indexes/{name}')
-            if data is None:
-                raise LookupError(f'{page} has no published way index yet')
-            target.write_bytes(data)
-    (control / 'plan.json').write_text(json.dumps(plan))
     log(json.dumps({'event': 'inputs_ready', 'seconds': round(time.monotonic() - started, 1)}), flush=True)
     templates = work / 'templates'
     if not (templates / 'manifest.json').exists():

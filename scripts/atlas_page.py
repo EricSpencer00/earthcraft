@@ -20,6 +20,7 @@ stopped; a page's plan and index are published beside its tiles and reused, not 
   atlas_page.py page --lonlat LON LAT                    the page and its manifest
   atlas_page.py next [--count N]                         the next pages to build
   atlas_page.py plan --page ec1/b0865/c0309 --out DIR    plan one page locally (no upload)
+  atlas_page.py prepare --page ec1/b0865/c0309           plan and index one page and publish them
   atlas_page.py run --budget-minutes 50                  build pages until the budget is spent
 
 Placement: every page also records save_offset_blocks, a fixed position for page (b, c) in one
@@ -53,6 +54,9 @@ import global_projection as atlas  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 ATLAS_ROOT = 'tiles/atlas/v3/ec1'   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
 LEDGER = f'{ATLAS_ROOT}/ledger.json'
+# A page that `prepare` found nothing to build on (sea or deferred). The ledger stays the runner's alone;
+# this file only tells the site's address search, which otherwise would ask for the page again.
+PAGE_SKIP = 'skip.json'
 LEDGER_SCHEMA = 'earthcraft-atlas-ledger-v1'
 PLAN_SCHEMA = 'earthcraft-atlas-page-plan-v1'
 SEEDS = ROOT / 'configs' / 'atlas-seeds.json'
@@ -628,6 +632,12 @@ def build_parser():
     plan.add_argument('--page', required=True)
     plan.add_argument('--out', type=Path, required=True)
     plan.add_argument('--cache', type=Path, default=ROOT / 'runs/scratch/atlas/terrain-sample-cache')
+    prep = sub.add_parser('prepare', help='plan and index one page and publish them, for visitors who build its tiles')
+    prep.add_argument('--page', required=True)
+    prep.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-prepare')
+    prep.add_argument('--lonlat', nargs=2, type=float, help='the point a visitor asked for (orders the tiles)')
+    prep.add_argument('--dry-run', type=Path, metavar='OUT',
+                      help='plan and index into OUT/control without reading the ledger or publishing')
     go = sub.add_parser('run', help='build pages until the time budget is spent')
     go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
     go.add_argument('--budget-minutes', type=float, default=50)
@@ -675,7 +685,59 @@ def main(argv=None):
                           'vertical_offset_m': plan['frame']['vertical_offset_m'],
                           'terrain': plan['atlas']['terrain_sample']}))
         return 0
+    if args.command == 'prepare':
+        return prepare(args)
     return run(args)
+
+
+def prepare(args, log=print):
+    """Publish one page's plan and way index (or skip.json) so visitors' browsers can build its tiles.
+
+    The runner reuses a published plan and index when it reaches the page, exactly as it reuses its own."""
+    address = parse_page(args.page)
+    root = page_root(address)
+    seed = tuple(args.lonlat) if args.lonlat else None
+    if args.dry_run:
+        control = Path(args.dry_run) / 'control'
+        started = time.time()
+        plan, skip = plan_page(address, Path(args.dry_run) / 'terrain-sample-cache', seed=seed)
+        if skip is not None:
+            print(json.dumps({'page': address.id, **skip}))
+            return 0
+        (control / 'indexes').mkdir(parents=True, exist_ok=True)
+        (control / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+        planned = time.time() - started
+        import overture_ways
+        receipt = overture_ways.build_index(way_window(plan), control / 'indexes' / f'{WAY_INDEX}.sqlite',
+                                            plan['frame']['crs'], log=log)
+        print(json.dumps({'page': address.id, 'tiles': len(plan['tiles']), 'first_tile': plan['tiles'][0]['id'],
+                          'ways': receipt['metadata']['ways'], 'plan_seconds': round(planned, 1),
+                          'index_seconds': round(time.time() - started - planned, 1)}))
+        return 0
+    dataset = reader(args.repo)
+    entry = (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id)
+    if entry is not None:
+        log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'state': entry.get('state')}), flush=True)
+        return 0
+    for done in ('plan.json', PAGE_SKIP):
+        if dataset.info([f'{root}/{done}']):
+            log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'file': done}), flush=True)
+            return 0
+    work = Path(args.work).resolve()
+    scratch = work / 'scratch'
+    plan, skip = prepare_page(address, work / 'control', work / 'terrain-sample-cache', dataset=dataset,
+                              repo=args.repo, scratch=scratch, python=sys.executable, seed=seed, log=log)
+    if skip is not None:
+        staging = scratch / 'page-skip'
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        (staging / PAGE_SKIP).write_text(json.dumps({'page': address.id, **skip, 'updated_utc': utc_now()},
+                                                    sort_keys=True))
+        publish(staging, root, repo=args.repo, scratch=scratch / 'hf', python=sys.executable)
+        shutil.rmtree(staging, ignore_errors=True)
+        log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
+    shutil.rmtree(work, ignore_errors=True)
+    return 0
 
 
 if __name__ == '__main__':
