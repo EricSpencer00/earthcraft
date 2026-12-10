@@ -9,6 +9,7 @@ on:
       - scripts/progress_snapshot.py
       - scripts/dataset_coverage.py
       - scripts/site_cache.py
+      - scripts/browser_build.py
       - configs/world-frame.json
       - tests/dashboard_browser.mjs
       - tests/pipeline.mjs
@@ -53,6 +54,9 @@ jobs:
           cp dashboard/*.html dashboard/*.js dashboard/*.mjs dashboard/*.css dashboard/*.sh dashboard/places.json site/
           cp -R dashboard/assets site/assets
           cp -R dashboard/cache site/cache
+          mkdir -p site/py
+          python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip
+          cp dashboard/py/texture-palette.json site/py/texture-palette.json
           cp progress/earth.json site/progress/earth.json
           python scripts/site_cache.py --snapshot progress/earth.json --out site/progress
           python -c 'from pathlib import Path; p=Path("site"); files=list(p.rglob("*")); assert not any(f.is_symlink() for f in files); size=sum(f.stat().st_size for f in files if f.is_file()); assert size <= 40*2**20, "Pages artifact exceeds the 40 MiB bound"; print("Site bytes:", size)'

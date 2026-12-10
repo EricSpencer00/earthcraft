@@ -11,6 +11,7 @@ on:
       - tests/tile_worker_browser.mjs
       - dashboard/tile-worker.mjs
       - dashboard/contribute-tile.mjs
+      - dashboard/py/**
       - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   pull_request:
@@ -21,6 +22,7 @@ on:
       - tests/tile_worker_browser.mjs
       - dashboard/tile-worker.mjs
       - dashboard/contribute-tile.mjs
+      - dashboard/py/**
       - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   workflow_dispatch:
@@ -181,6 +183,8 @@ jobs:
           PY
           EARTHCRAFT_CLIENT_JAR=jar/client.jar PYTHONPATH=scripts python scripts/browser_build.py palette --out out/palette.json
           cat out/palette.json; echo
+          # The site ships this palette (dashboard/py/texture-palette.json); it must match the jar's.
+          python -c "import json,sys; sys.exit(json.load(open('out/palette.json'))!=json.load(open('dashboard/py/texture-palette.json')))"
       - name: Build natively
         run: |
           set -o pipefail
@@ -211,7 +215,7 @@ jobs:
           mkdir -p site/py
           cp dashboard/*.html dashboard/*.js dashboard/*.mjs dashboard/*.css site/
           python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip
-          cp out/palette.json site/py/texture-palette.json
+          cp dashboard/py/texture-palette.json site/py/texture-palette.json
           expected=$(python -c "import json; print([json.loads(l) for l in open('out/published.txt') if l.startswith('{\"region')][0]['chunks_sha256'])")
           node tests/tile_worker_browser.mjs site "${{ steps.pick.outputs.page }}" "${{ steps.pick.outputs.tile }}" "$expected"
       - name: Compare

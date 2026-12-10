@@ -313,6 +313,31 @@ try{
   await expect(search.locator('#search-status')).toHaveText(/^Lagos Island, Lagos is not built yet: its atlas page ec1\/b\d{4}\/c\d{4} has not been reached\.$/);
   await expect(search.locator('#search-open')).toBeHidden();
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
+  // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
+  // tests/tile_worker_browser.mjs runs the real one. With no gateway configured nothing is uploaded.
+  const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-1');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
+  await search.unroute('https://huggingface.co/**/ledger.json');
+  await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
+  await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
+  const uploads=[];
+  await search.route('**/v1/tiles',route=>{uploads.push(route.request().url());return route.abort();});
+  await search.evaluate(()=>{
+    window.builds=[];
+    window.Worker=class{constructor(url){window.builds.push(String(url));}
+      postMessage(job){window.builds.push(job);
+        setTimeout(()=>this.onmessage({data:{type:'progress',text:'Building the terrain…'}}),10);
+        setTimeout(()=>this.onmessage({data:{type:'done',files:{'region/r.0.0.mcp':new Uint8Array(4)},summary:{chunks:1024}}}),40);}};
+  });
+  await search.locator('#location-query').fill('Lagos Island');
+  await search.locator('#location-query').press('Enter');
+  await expect(search.locator('#search-build')).toBeVisible();
+  await search.locator('#search-build').click();
+  await expect(search.locator('#search-status')).toHaveText(/^Built Lagos Island, Lagos in your browser \(1024 chunks\)\. Uploads open once the contribution service is running\.$/);
+  await expect(search.locator('#search-build')).toBeHidden();
+  const builds=await search.evaluate(()=>window.builds);
+  assert.match(builds[0],/tile-worker\.mjs\?v=/);
+  assert.deepEqual(builds[1],{page:lagos.id,tile:lagos.tile,revision:'site'});
+  assert.deepEqual(uploads,[],'no upload without a configured gateway');
   const a11y=await new AxeBuilder({page:search}).include('.location-search').analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
   await search.close();
