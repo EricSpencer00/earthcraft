@@ -203,6 +203,11 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
     if palette_path:
         use_palette(palette_path)
     import regional_generate as rg
+    if sys.platform == 'emscripten':
+        # The free-space guards protect a runner's disk. A browser builds in memory, where
+        # shutil.disk_usage reports nothing free; running out of memory fails the build on its own.
+        import regional_cache
+        regional_cache.require_free = lambda *args, **kwargs: None
     from metric_way_index import MetricWayIndex
     from regional_tiles import package_tile, set_prefix
     set_prefix(plan['tile_prefix'])
