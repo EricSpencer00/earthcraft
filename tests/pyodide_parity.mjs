@@ -1,7 +1,7 @@
 // Runs scripts/browser_build.py under Pyodide (the browser's Python) in Node and prints what it
 // produced, for the workflow to compare with the same command run natively.
 //   node tests/pyodide_parity.mjs plan --page ec1/b0940/c0817 --cache DIR --out plan.json
-//   node tests/pyodide_parity.mjs build --page P --tile X_Z --cache DIR --palette palette.json [--export DIR]
+//   node tests/pyodide_parity.mjs build --page P --tile X_Z --cache DIR --palette palette.json [--export DIR] [--control DIR]
 import {loadPyodide} from 'pyodide';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -62,11 +62,14 @@ print(json.dumps({'page': page, 'skip': skip, 'tiles': len(plan['tiles']) if pla
 `);
   }else if(command==='build'){
     // The work folder stays in memory (MEMFS), as it does in a browser; only the cache is on disk.
-    for(const name of ['page','tile','palette','revision','export'])py.globals.set(name,flag(name));
+    // --control DIR: a page planned locally (atlas_page.py prepare --dry-run), copied into the work folder.
+    for(const name of ['page','tile','palette','revision','export','control'])py.globals.set(name,flag(name));
     py.runPython(`
-import json, time
+import json, shutil, time
 from pathlib import Path
 started = time.monotonic()
+if control:
+    shutil.copytree('/repo/' + control, '/work/control')
 package = browser_build.build_tile(page, tile, '/work', '/cache', revision=revision or 'browser',
                                    palette_path=('/repo/' + palette) if palette else None)
 region = next(item for item in package.items if item['path'].endswith('.mcp'))

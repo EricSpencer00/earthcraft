@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - scripts/browser_build.py
+      - scripts/atlas_page.py
       - tests/pyodide_parity.mjs
       - tests/gateway_tile_check.mjs
       - tests/tile_worker_browser.mjs
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - scripts/browser_build.py
+      - scripts/atlas_page.py
       - tests/pyodide_parity.mjs
       - tests/gateway_tile_check.mjs
       - tests/tile_worker_browser.mjs
@@ -29,6 +31,9 @@ on:
     inputs:
       page:
         description: "Atlas page to build a tile of (default: a published tile found through the ledger)"
+        required: false
+      lonlat:
+        description: "For the anywhere job: 'lon lat' of a place (default Lagos Island)"
         required: false
       tile:
         description: Tile id on that page
@@ -246,4 +251,74 @@ jobs:
         if: always()
         with:
           name: browser-build-tile
+          path: out/
+
+  anywhere:
+    # A place the runner has not reached: plan its page and crop its Overture ways here, as the
+    # "Plan atlas page" workflow does for visitors (without publishing), then build the tile at the
+    # place natively and in Pyodide and compare chunks.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LONLAT: ${{ inputs.lonlat || '3.3947 6.4541' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-atlas.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          python -m pip install -r requirements-atlas.txt
+          npm install --no-save --package-lock=false pyodide@314.0.8
+      - name: Plan the page and index its ways
+        id: plan
+        run: |
+          set -o pipefail
+          page=$(python scripts/atlas_page.py page --lonlat $LONLAT | python -c "import json,sys; print(json.load(sys.stdin)['page'])")
+          echo "page=$page" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          /usr/bin/time -v python scripts/atlas_page.py prepare --page "$page" --lonlat $LONLAT --dry-run any \
+            2> >(tee out/prepare-time.txt >&2) | tee out/prepare.txt
+          tile=$(tail -1 out/prepare.txt | python -c "import json,sys; print(json.load(sys.stdin)['first_tile'])")
+          echo "tile=$tile" >> "$GITHUB_OUTPUT"
+          ls -l any/control any/control/indexes
+      - name: Build natively
+        run: |
+          set -o pipefail
+          cp -R any/control native-control
+          mkdir -p native && mv native-control native/control
+          /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.plan.outputs.page }}" \
+            --tile "${{ steps.plan.outputs.tile }}" --work native --cache cache --palette dashboard/py/texture-palette.json \
+            --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
+      - name: Build in Pyodide
+        run: |
+          set -o pipefail
+          /usr/bin/time -v node --max-old-space-size=8192 tests/pyodide_parity.mjs build --page "${{ steps.plan.outputs.page }}" \
+            --tile "${{ steps.plan.outputs.tile }}" --cache cache --palette dashboard/py/texture-palette.json \
+            --control any/control --export out/pyodide-tile 2> >(tee out/pyodide-time.txt >&2) | tee out/pyodide-build.txt
+      - name: Compare and run the gateway's upload checks
+        run: |
+          python - <<'PY'
+          import json
+          last = lambda path: json.loads([l for l in open(path) if l.startswith('{')][-1])
+          native, browser = last('out/native-build.txt'), last('out/pyodide-build.txt')
+          print('native', {k: native[k] for k in ('chunks', 'chunks_sha256', 'bytes')})
+          print('pyodide', {k: browser[k] for k in ('chunks', 'chunks_sha256', 'bytes', 'seconds')})
+          assert native['chunks'] == 1024 and native['chunks_sha256'] == browser['chunks_sha256'], 'chunks differ'
+          PY
+          for build in native pyodide; do
+            node tests/gateway_tile_check.mjs "out/$build-tile" "${{ steps.plan.outputs.page }}" \
+              "${{ steps.plan.outputs.tile }}" any/control/plan.json
+          done
+          grep -h -E "Maximum resident|Elapsed" out/*-time.txt || true
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: browser-build-anywhere
           path: out/
