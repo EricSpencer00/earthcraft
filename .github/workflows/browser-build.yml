@@ -8,6 +8,9 @@ on:
       - scripts/browser_build.py
       - tests/pyodide_parity.mjs
       - tests/gateway_tile_check.mjs
+      - tests/tile_worker_browser.mjs
+      - dashboard/tile-worker.mjs
+      - dashboard/contribute-tile.mjs
       - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   pull_request:
@@ -15,6 +18,9 @@ on:
       - scripts/browser_build.py
       - tests/pyodide_parity.mjs
       - tests/gateway_tile_check.mjs
+      - tests/tile_worker_browser.mjs
+      - dashboard/tile-worker.mjs
+      - dashboard/contribute-tile.mjs
       - gateway/src/checks.mjs
       - .github/workflows/browser-build.yml
   workflow_dispatch:
@@ -174,7 +180,7 @@ jobs:
           assert hashlib.sha1(jar.read_bytes()).hexdigest() == contributions.CLIENT_SHA1
           PY
           EARTHCRAFT_CLIENT_JAR=jar/client.jar PYTHONPATH=scripts python scripts/browser_build.py palette --out out/palette.json
-          wc -c out/palette.json
+          cat out/palette.json; echo
       - name: Build natively
         run: |
           set -o pipefail
@@ -198,6 +204,16 @@ jobs:
             node tests/gateway_tile_check.mjs "out/$build-tile" "${{ steps.pick.outputs.page }}" \
               "${{ steps.pick.outputs.tile }}" native/control/plan.json
           done
+      - name: Build in Chromium with the site's tile worker
+        run: |
+          npm install --no-save --package-lock=false @playwright/test@1.58.2
+          npx playwright install --with-deps chromium
+          mkdir -p site/py
+          cp dashboard/*.html dashboard/*.js dashboard/*.mjs dashboard/*.css site/
+          python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip
+          cp out/palette.json site/py/texture-palette.json
+          expected=$(python -c "import json; print([json.loads(l) for l in open('out/published.txt') if l.startswith('{\"region')][0]['chunks_sha256'])")
+          node tests/tile_worker_browser.mjs site "${{ steps.pick.outputs.page }}" "${{ steps.pick.outputs.tile }}" "$expected"
       - name: Compare
         if: always()
         run: |

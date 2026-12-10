@@ -4,6 +4,7 @@ import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
 import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-1';
+import {buildable,buildTile,contributeTile} from './contribute-tile.mjs?v=contribute-tile-1';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -451,12 +452,31 @@ async function findLocation(query){
   throw failure||new Error('No place called “'+query.trim()+'” was found.');
 }
 const shortName=name=>String(name).split(',').slice(0,2).join(',').trim();
-function showResult(text,href=null){
+function showResult(text,href=null,build=null){
   $('search-status').textContent=text;
   const link=$('search-open');
   link.hidden=!href;
   if(href)link.href=href;
+  pendingBuild=build;
+  $('search-build').hidden=!build;
 }
+// A planned tile that is not on the dataset yet can be built here and sent to the gateway.
+let pendingBuild=null,building=false;
+$('search-build').onclick=async()=>{
+  if(!pendingBuild||building)return;
+  const {located,name}=pendingBuild,token=searchToken;
+  building=true;$('search-build').hidden=true;
+  const say=text=>{if(token===searchToken)$('search-status').textContent=text;};
+  try{
+    const built=await buildTile({page:located.id,tile:located.tile.id},say);
+    say(`Built ${name}: ${built.summary.chunks} chunks. Sending it to be checked…`);
+    const sent=await contributeTile({page:located.id,tile:located.tile.id,files:built.files});
+    if(sent.status==='sent')say(`Thank you. Your tile is waiting for its check: ${sent.pull_request}`);
+    else if(sent.status==='not-configured')say(`Built ${name} in your browser (${built.summary.chunks} chunks). Uploads open once the contribution service is running.`);
+    else say(`The tile was built but not accepted: ${sent.error}`);
+  }catch(error){say(`The build stopped: ${error.message}`);}
+  finally{building=false;}
+};
 let suggestToken=0;
 $('location-query').addEventListener('focus',()=>{loadPlaces().catch(()=>{});},{once:true});
 $('location-query').addEventListener('input',async()=>{
@@ -487,7 +507,8 @@ $('location-search').onsubmit=async event=>{
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     if(geographic())clearSelection();
-    showResult(describe(result,shortName(location.name)),result.href||null);
+    const name=shortName(location.name);
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name}:null);
   }catch(error){if(token===searchToken)showResult(error.message);}
 };
 function setMapMessage(message){$('mapnote').textContent=message;}
