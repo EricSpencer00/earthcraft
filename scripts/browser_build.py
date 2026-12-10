@@ -60,7 +60,7 @@ def install_fetch(fetch_sync):
         target = url.full_url if hasattr(url, 'full_url') else str(url)
         status, headers, body = fetch_sync(target)
         status, headers = int(status), {str(k): str(v) for k, v in dict(headers).items()}
-        body = bytes(body)
+        body = bytes(body) if body is not None else b''
         if status >= 400:
             raise urllib.error.HTTPError(target, status, f'HTTP {status}', headers, io.BytesIO(body))
         return _Response(status, _Headers(headers), body)
