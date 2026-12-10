@@ -3,8 +3,8 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-1';
-import {buildable,buildTile,contributeTile} from './contribute-tile.mjs?v=contribute-tile-1';
+import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-2';
+import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -464,10 +464,25 @@ function showResult(text,href=null,build=null){
 let pendingBuild=null,building=false;
 $('search-build').onclick=async()=>{
   if(!pendingBuild||building)return;
-  const {located,name}=pendingBuild,token=searchToken;
+  let {located,name,status,lonlat}=pendingBuild;const token=searchToken;
   building=true;$('search-build').hidden=true;
   const say=text=>{if(token===searchToken)$('search-status').textContent=text;};
   try{
+    if(status==='unplanned'){
+      // Nobody has mapped this area yet: the contribution service plans it on GitHub Actions first.
+      await requestPlan({page:located.id,lonlat});
+      say(`Mapping the area around ${name} first. This takes a few minutes; keep this page open.`);
+      const until=Date.now()+PLAN_WAIT_MS;
+      let result;
+      do{
+        await new Promise(resolve=>setTimeout(resolve,PLAN_POLL_MS));
+        if(token!==searchToken)return;
+        result=await lookupTile(lonlat[0],lonlat[1],atlasData);
+      }while(result.status==='unplanned'&&Date.now()<until);
+      if(result.status==='unplanned'){say(`Mapping the area around ${name} is taking longer than usual. Search again later.`);return;}
+      if(!buildable(result)||result.status==='unplanned'){showResult(describe(result,name),result.href||null);return;}
+      located=result.located;
+    }
     const built=await buildTile({page:located.id,tile:located.tile.id},say);
     say(`Built ${name}: ${built.summary.chunks} chunks. Sending it to be checked…`);
     const sent=await contributeTile({page:located.id,tile:located.tile.id,files:built.files});
@@ -508,7 +523,7 @@ $('location-search').onsubmit=async event=>{
     if(token!==searchToken)return;
     if(geographic())clearSelection();
     const name=shortName(location.name);
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name}:null);
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
   }catch(error){if(token===searchToken)showResult(error.message);}
 };
 function setMapMessage(message){$('mapnote').textContent=message;}

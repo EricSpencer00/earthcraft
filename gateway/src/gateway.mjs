@@ -3,13 +3,16 @@
 // A visitor's browser builds a missing atlas tile and POSTs it here. The Worker holds the
 // Hugging Face token (secret HF_TOKEN), so browsers never do. It refuses malformed or misplaced
 // uploads, tiles already published or already proposed, and floods; then it opens one dataset
-// pull request on the newest shard. scripts/validate_contributions.py rebuilds the tile and
-// compares chunks before anything reaches main.
+// pull request on the newest shard, which waits for the owner's review.
+//
+// For a page the runner has not reached, POST /v1/pages asks GitHub Actions to plan it (workflow
+// plan-page.yml, with the secret GH_TOKEN); the plan and way index then appear on the dataset.
 import {checkTile,parsePage,parseTile,expectedFiles,sha256,UploadError,MAX_UPLOAD_BYTES} from './checks.mjs';
 import {hub,HubError} from './hub.mjs';
 
-export const VERSION='gateway-1';
-const HOUR=3600e3,LOCK_MS=7*24*HOUR;
+export const VERSION='gateway-2';
+const HOUR=3600e3,LOCK_MS=7*24*HOUR,PLAN_LOCK_MS=2*HOUR;
+const LEDGER='tiles/atlas/v3/ec1/ledger.json';
 
 function cors(request,env){
   const origin=request.headers.get('Origin')||'';
@@ -30,6 +33,7 @@ export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=
   const {allowed,headers}=cors(request,env),url=new URL(request.url);
   if(request.method==='OPTIONS')return new Response(null,{status:allowed?204:403,headers});
   if(url.pathname==='/v1/health')return json(200,{ok:true,version:VERSION},headers);
+  if(url.pathname==='/v1/pages')return planPage(request,env,{allowed,headers,fetcher,now});
   if(url.pathname!=='/v1/tiles')return json(404,{error:'Not found.'},headers);
   if(request.method!=='POST')return json(405,{error:'POST a tile here.'},headers);
   if(!allowed)return json(403,{error:'Uploads come from the Earthcraft site.'},headers);
@@ -66,7 +70,7 @@ export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=
       files:checked.files.map(f=>({path:f.path,bytes:f.bytes.length,sha256:f.sha256}))};
     const pr=await hf.openPullRequest(newest,checked.files,{title:`Atlas tile ${key} (browser contribution)`,
       description:'Built in a visitor\'s browser and checked for shape by the Earthcraft gateway. '+
-        'The validator rebuilds the tile and compares every chunk before it is merged.\n\n```json\n'+JSON.stringify(manifest,null,1)+'\n```'});
+        'Rebuild it with scripts/browser_build.py and compare chunks before merging.\n\n```json\n'+JSON.stringify(manifest,null,1)+'\n```'});
     await quota(env,'settle',{key,pr:pr.url,now:now(),lockMs:LOCK_MS});
     return json(201,{pull_request:pr.url,repo:newest,tile:key},headers);
   }catch(error){
@@ -77,27 +81,80 @@ export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=
   }
 }
 
+const visitorOf=async(request,env)=>(await sha256(new TextEncoder().encode(
+  `${env.IP_SALT||''}|${request.headers.get('CF-Connecting-IP')||'unknown'}`))).slice(0,24);
+
+// Ask GitHub Actions to plan a page nobody has planned: {page, lonlat?} -> 202 planning | 200 planned.
+async function planPage(request,env,{allowed,headers,fetcher,now}){
+  if(request.method!=='POST')return json(405,{error:'POST a page here.'},headers);
+  if(!allowed)return json(403,{error:'Requests come from the Earthcraft site.'},headers);
+  if(!env.GH_TOKEN)return json(503,{error:'The gateway cannot plan pages yet.'},headers);
+  let key=null,reserved=false;
+  try{
+    if(!(Number(request.headers.get('Content-Length')||NaN)<=4096))throw new UploadError('Send a small JSON body.',413);
+    const body=await request.json().catch(()=>{throw new UploadError('Send JSON.',400);});
+    const page=parsePage(body?.page);
+    let lonlat='';
+    if(body?.lonlat!=null){
+      const [lon,lat]=Array.isArray(body.lonlat)?body.lonlat.map(Number):[NaN,NaN];
+      if(!(Math.abs(lon)<=180&&Math.abs(lat)<=85))throw new UploadError('lonlat must be [longitude, latitude].',422);
+      lonlat=`${lon.toFixed(6)} ${lat.toFixed(6)}`;
+    }
+    key=page.id;
+    const hf=hub({token:'',fetch:fetcher}),repos=await hf.repos();
+    const ledger=await hf.readJson(repos,LEDGER);
+    if(ledger?.data?.pages?.[page.id])return json(200,{status:'known',page:page.id},headers);
+    for(const name of ['plan.json','skip.json']){
+      const path=`${page.root}/${name}`;
+      for(const repo of repos)if((await hf.exists(repo,[path])).has(path))return json(200,{status:'planned',page:page.id},headers);
+    }
+    const grant=await quota(env,'reserve',{scope:'page',visitor:await visitorOf(request,env),key,now:now(),
+      perVisitor:Number(env.PAGES_PER_VISITOR_PER_HOUR||2),global:Number(env.PAGES_PER_HOUR||10),lockMs:PLAN_LOCK_MS});
+    if(!grant.ok){
+      if(grant.status===409)return json(202,{status:'planning',page:page.id},headers);
+      return json(grant.status||429,{error:grant.error},{...headers,...(grant.retryAfter?{'Retry-After':String(grant.retryAfter)}:{})});
+    }
+    reserved=true;
+    const repo=env.GITHUB_REPO||'EricSpencer00/earthcraft';
+    const response=await fetcher(`https://api.github.com/repos/${repo}/actions/workflows/plan-page.yml/dispatches`,{method:'POST',
+      headers:{Authorization:`Bearer ${env.GH_TOKEN}`,Accept:'application/vnd.github+json','User-Agent':'earthcraft-gateway',
+        'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
+      body:JSON.stringify({ref:env.GITHUB_REF||'main',inputs:{page:page.id,...(lonlat?{lonlat}:{})}})});
+    if(response.status!==204)throw new HubError(`GitHub answered ${response.status} when asked to plan the page.`);
+    await quota(env,'settle',{scope:'page',key,now:now(),lockMs:PLAN_LOCK_MS});
+    return json(202,{status:'planning',page:page.id},headers);
+  }catch(error){
+    if(reserved&&key)await quota(env,'release',{scope:'page',key}).catch(()=>{});
+    if(error instanceof UploadError||error instanceof HubError)return json(error.status,{error:error.message},headers);
+    return json(500,{error:'The gateway failed. Try again later.'},headers);
+  }
+}
+
+const lockKey=a=>`${a.scope||'tile'}:${a.key}`;
 export class Quota{
   constructor(state){this.storage=state.storage;}
   async fetch(request){
     const {op,...a}=await request.json(),s=this.storage;
     if(op==='reserve'){
-      const hour=Math.floor(a.now/HOUR),lock=await s.get(`tile:${a.key}`);
+      const hour=Math.floor(a.now/HOUR),lock=await s.get(lockKey(a));
       if(lock&&lock.until>a.now)return Response.json({ok:false,status:409,error:'That tile is already being added.'});
-      const mine=await s.get(`visitor:${a.visitor}`),all=await s.get('global');
+      // Tiles count under visitor:<id> and global; other scopes (pages) under their own counters.
+      const visitorKey=a.scope?`visitor:${a.scope}:${a.visitor}`:`visitor:${a.visitor}`,globalKey=a.scope?`global:${a.scope}`:'global';
+      const mine=await s.get(visitorKey),all=await s.get(globalKey);
       const used=mine?.hour===hour?mine.count:0,total=all?.hour===hour?all.count:0;
       const retryAfter=Math.ceil(((hour+1)*HOUR-a.now)/1000);
-      if(used>=a.perVisitor)return Response.json({ok:false,status:429,retryAfter,error:'You have sent the most tiles allowed this hour. Try again later.'});
-      if(total>=a.global)return Response.json({ok:false,status:429,retryAfter,error:'The world takes a limited number of new tiles each hour. Try again later.'});
-      await s.put(`visitor:${a.visitor}`,{hour,count:used+1});
-      await s.put('global',{hour,count:total+1});
-      await s.put(`tile:${a.key}`,{until:a.now+15*60e3});   // held while this upload is checked
+      const what=a.scope==='page'?'new areas':'tiles';
+      if(used>=a.perVisitor)return Response.json({ok:false,status:429,retryAfter,error:`You have asked for the most ${what} allowed this hour. Try again later.`});
+      if(total>=a.global)return Response.json({ok:false,status:429,retryAfter,error:`The world takes a limited number of ${what} each hour. Try again later.`});
+      await s.put(visitorKey,{hour,count:used+1});
+      await s.put(globalKey,{hour,count:total+1});
+      await s.put(lockKey(a),{until:a.now+15*60e3});   // held while this request is handled
       // Visitor counters only matter for the current hour.
       for(const [name,value] of await s.list({prefix:'visitor:'}))if(value.hour!==hour)await s.delete(name);
       return Response.json({ok:true});
     }
-    if(op==='settle'){await s.put(`tile:${a.key}`,{until:a.now+a.lockMs,pr:a.pr});return Response.json({ok:true});}
-    if(op==='release'){await s.delete(`tile:${a.key}`);return Response.json({ok:true});}
+    if(op==='settle'){await s.put(lockKey(a),{until:a.now+a.lockMs,...(a.pr?{pr:a.pr}:{})});return Response.json({ok:true});}
+    if(op==='release'){await s.delete(lockKey(a));return Response.json({ok:true});}
     return Response.json({ok:false,error:'unknown op'},{status:400});
   }
 }

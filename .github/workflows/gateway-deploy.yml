@@ -1,0 +1,96 @@
+name: Deploy contribution gateway
+
+# Deploys gateway/ (a Cloudflare Worker on the Workers Free plan) and sets its secrets.
+# Repository secrets it needs:
+#   CLOUDFLARE_API_TOKEN   Cloudflare token from the "Edit Cloudflare Workers" template
+#   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account that runs the Worker
+#   GATEWAY_HF_TOKEN       Hugging Face fine-grained token that may open pull requests on
+#                          EricSpencer00/earthcraft and its shards, nothing else
+#   GATEWAY_GH_TOKEN       GitHub fine-grained token for this repository with Actions: read and write
+#                          (the Worker starts the Plan atlas page workflow with it)
+# IP_SALT is made fresh on each deploy; it only hashes visitors' addresses for the hourly limits.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - gateway/**
+      - .github/workflows/gateway-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check the secrets
+        id: ready
+        env:
+          HF: ${{ secrets.GATEWAY_HF_TOKEN }}
+          GH: ${{ secrets.GATEWAY_GH_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -n "$HF" ] || missing="$missing GATEWAY_HF_TOKEN"
+          [ -n "$GH" ] || missing="$missing GATEWAY_GH_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::warning::Not deployed. Missing repository secrets:$missing"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && exit 1 || exit 0
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.ready.outputs.ok == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          node-version: "22"
+      - name: Test
+        if: steps.ready.outputs.ok == 'true'
+        run: node tests/gateway.mjs
+      - name: Deploy
+        if: steps.ready.outputs.ok == 'true'
+        id: deploy
+        working-directory: gateway
+        run: |
+          set -o pipefail
+          npx --yes wrangler@4 deploy | tee "$RUNNER_TEMP/deploy.txt"
+          url=$(grep -oE 'https://earthcraft-gateway\.[a-z0-9-]+\.workers\.dev' "$RUNNER_TEMP/deploy.txt" | head -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Set the Worker's secrets
+        if: steps.ready.outputs.ok == 'true'
+        working-directory: gateway
+        env:
+          HF: ${{ secrets.GATEWAY_HF_TOKEN }}
+          GH: ${{ secrets.GATEWAY_GH_TOKEN }}
+        run: |
+          umask 077
+          node -e 'process.stdout.write(JSON.stringify({HF_TOKEN:process.env.HF,GH_TOKEN:process.env.GH,
+            IP_SALT:require("crypto").randomBytes(32).toString("hex")}))' > "$RUNNER_TEMP/secrets.json"
+          npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json"
+          rm -f "$RUNNER_TEMP/secrets.json"
+      - name: Check it answers
+        if: steps.ready.outputs.ok == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          [ -n "$URL" ] || { echo "::error::No workers.dev address in the deploy output."; exit 1; }
+          for i in 1 2 3 4 5 6; do
+            body=$(curl -fsS "$URL/v1/health" || true)
+            if echo "$body" | grep -q '"ok":true'; then break; fi
+            sleep 10
+          done
+          echo "$body" | grep -q '"ok":true' || { echo "::error::$URL/v1/health did not answer."; exit 1; }
+          echo "Gateway: $URL ($body)" | tee -a "$GITHUB_STEP_SUMMARY"

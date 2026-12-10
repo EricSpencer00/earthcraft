@@ -8,6 +8,10 @@ compatibility_date = "2026-11-01"
 ALLOWED_ORIGINS = "https://ericspencer.us"
 PER_VISITOR_PER_HOUR = "4"
 GLOBAL_PER_HOUR = "20"
+# Pages the runner has not reached, handed to the Plan atlas page workflow (secret GH_TOKEN).
+PAGES_PER_VISITOR_PER_HOUR = "2"
+PAGES_PER_HOUR = "10"
+GITHUB_REPO = "EricSpencer00/earthcraft"
 
 [[durable_objects.bindings]]
 name = "QUOTA"

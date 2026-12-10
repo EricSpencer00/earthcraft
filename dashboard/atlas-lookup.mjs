@@ -61,7 +61,7 @@ export function viewerHref(repo,located,{radius=4,view='iso'}={}){
 }
 
 // {status, located, ...}: published (repo, href) | queued (page being built) | missing (page done, tile failed)
-// | sea | deferred (reason) | unplanned (page not reached yet).
+// | planned (page planned on request, tile not built) | sea | deferred (reason) | unplanned (page not reached yet).
 export async function lookupTile(lon,lat,reader=atlasReader()){
   const located=locate(lon,lat);
   if(located.polar)return {status:'deferred',located,reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
@@ -72,8 +72,18 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
   const entry=ledger?.data?.pages?.[located.id];
   if(entry?.state==='sea')return {status:'sea',located};
   if(entry?.state==='deferred')return {status:'deferred',located,reason:String(entry.reason||'')};
-  if(!entry)return {status:'unplanned',located};
   const plan=await reader.json(`${located.root}/plan.json`);
+  if(!entry){
+    // Not reached by the runner. A visitor's request may have planned it (atlas_page.py prepare).
+    if(plan){
+      const inPlan=plan.data?.tiles?.some(tile=>tile.id===located.tile.id);
+      return inPlan?{status:'planned',located,plan:plan.data}:{status:'sea',located,plan:plan.data};
+    }
+    const skip=await reader.json(`${located.root}/skip.json`);
+    if(skip?.data?.state==='sea')return {status:'sea',located};
+    if(skip?.data?.state==='deferred')return {status:'deferred',located,reason:String(skip.data.reason||'')};
+    return {status:'unplanned',located};
+  }
   const planned=plan?.data?.tiles?.some(tile=>tile.id===located.tile.id);
   if(plan&&!planned)return {status:'sea',located,plan:plan.data};
   if(entry.state==='active'||!plan)return {status:'queued',located,plan:plan?.data||null};
@@ -88,6 +98,7 @@ export function describe(result,name){
     case 'published':return `${where} is built: ${tile}.`;
     case 'queued':return `${where} is on the page being built now (${tile}). Check back within the hour.`;
     case 'missing':return `${where} is not built yet: ${tile} failed and waits for a retry.`;
+    case 'planned':return `${where} is not built yet. Its area is mapped, so you can build ${tile} in your browser.`;
     case 'sea':return `${where} is open water. Minecraft fills it with sea at y 0, so there is no tile to build.`;
     case 'deferred':return `${where} is not built yet. ${result.reason}`.trim();
     default:return `${where} is not built yet: its atlas page ${result.located.id} has not been reached.`;

@@ -55,6 +55,11 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   const plan=ids=>({tiles:ids.map(id=>({id}))});
   const cases=[
     [{[BASE_REPO]:{}},'unplanned'],
+    // Planned on a visitor's request (atlas_page.py prepare), before the runner reaches it.
+    [{[BASE_REPO]:{},[shardRepo(2)]:{[`${at.root}/plan.json`]:plan([at.tile.id])}},'planned'],
+    [{[BASE_REPO]:{[`${at.root}/plan.json`]:plan(['0_0'])}},'sea'],
+    [{[BASE_REPO]:{[`${at.root}/skip.json`]:{state:'sea'}}},'sea'],
+    [{[BASE_REPO]:{[`${at.root}/skip.json`]:{state:'deferred',reason:'ground too high'}}},'deferred'],
     [{[BASE_REPO]:{[LEDGER]:ledger('sea')}},'sea'],
     [{[BASE_REPO]:{[LEDGER]:ledger('deferred')}},'deferred'],
     [{[BASE_REPO]:{[LEDGER]:ledger('active'),[`${at.root}/plan.json`]:plan([at.tile.id])}},'queued'],
