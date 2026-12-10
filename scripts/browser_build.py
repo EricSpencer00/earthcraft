@@ -199,7 +199,8 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
                     raise LookupError(f'{page} has no published way index yet')
                 target.write_bytes(data)
         (control / 'plan.json').write_text(json.dumps(plan))
-    if not any(entry['id'] == tile_id for entry in plan['tiles']):
+    tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
+    if tile is None:
         raise LookupError(f'{tile_id} is not a land tile of {page}')
     log(json.dumps({'event': 'inputs_ready', 'seconds': round(time.monotonic() - started, 1)}), flush=True)
     templates = work / 'templates'

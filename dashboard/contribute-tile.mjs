@@ -4,8 +4,21 @@
 export const GATEWAY_URL='';  // the deployed gateway, e.g. https://earthcraft-gateway.<account>.workers.dev
 export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
 // Which tiles a visitor may build: the page is planned (its plan and map index are published) and the
-// tile is in the plan but not on the dataset.
-export const buildable=result=>(result?.status==='missing'||result?.status==='queued')&&Boolean(result.plan);
+// tile is in the plan but not on the dataset; or the page is not planned yet and the gateway can have
+// it planned first (requestPlan).
+export const buildable=(result,gateway=GATEWAY_URL)=>
+  (['missing','queued','planned'].includes(result?.status)&&Boolean(result.plan))||(result?.status==='unplanned'&&Boolean(gateway));
+export const PLAN_POLL_MS=30e3,PLAN_WAIT_MS=40*60e3;
+
+// Ask the gateway to plan a page nobody has planned. {status:'planning'|'planned'|'known'} or throws.
+export async function requestPlan({page,lonlat,gateway=GATEWAY_URL,fetch:fetcher=(...a)=>globalThis.fetch(...a)}){
+  if(!gateway)throw Error('The contribution service is not running yet.');
+  const response=await fetcher(`${gateway.replace(/\/$/,'')}/v1/pages`,{method:'POST',credentials:'omit',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({page,lonlat})});
+  const body=await response.json().catch(()=>({}));
+  if(response.ok)return body;
+  throw Error(body.error||`The contribution service answered ${response.status}.`);
+}
 
 let worker=null;
 export function buildTile({page,tile,revision='site'},onProgress=()=>{},makeWorker=()=>new Worker(WORKER_URL,{type:'module'})){

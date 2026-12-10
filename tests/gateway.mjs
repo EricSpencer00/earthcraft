@@ -59,6 +59,7 @@ function fakeHub(state){
       return Response.json(asked.filter(p=>state.published?.[m[1]]?.includes(p)).map(path=>({type:'file',path})));
     }
     if((m=u.pathname.match(/^\/datasets\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/))){
+      if(m[2]==='tiles/atlas/v3/ec1/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
       return m[2]===`${ROOT}/plan.json`&&state.plan&&m[1]===BASE?Response.json(state.plan):new Response('',{status:404});
     }
     if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)\/discussions$/)))return Response.json({discussions:(state.titles||[]).map(title=>({title}))});
@@ -166,5 +167,50 @@ const environment=(extra={})=>({HF_TOKEN:'hf_secret',IP_SALT:'salt',QUOTA:memory
   const {readFileSync}=await import('node:fs');
   const real=new Uint8Array(readFileSync(new URL('./fixtures/gateway/water-tower-clean-r.0.0.mcp',import.meta.url)));
   assert.deepEqual(checkPackedRegion(real),{chunks:9,decodedBytes:45056});
+}
+{
+  // Pages: a page nobody planned is handed to the Plan atlas page workflow once; known pages are not.
+  const env=environment({GH_TOKEN:'gh_secret',PAGES_PER_VISITOR_PER_HOUR:'2',PAGES_PER_HOUR:'4'}),dispatched=[];
+  const github=state=>{
+    const hubFetch=fakeHub(state).fetch;
+    return async(url,init={})=>{
+      const u=new URL(url);
+      if(u.host!=='api.github.com')return hubFetch(url,init);
+      assert.equal(u.pathname,'/repos/EricSpencer00/earthcraft/actions/workflows/plan-page.yml/dispatches');
+      assert.equal(new Headers(init.headers).get('Authorization'),'Bearer gh_secret');
+      dispatched.push(JSON.parse(init.body));
+      return new Response(null,{status:state.githubStatus||204});
+    };
+  };
+  const ask=async(body,{state={},ip='198.51.100.7',origin=SITE,environmentOverride=env}={})=>{
+    const text=JSON.stringify(body);
+    const response=await handle(new Request('https://gateway.test/v1/pages',{method:'POST',body:text,
+      headers:{Origin:origin,'CF-Connecting-IP':ip,'Content-Type':'application/json','Content-Length':String(text.length)}}),
+      environmentOverride,{fetch:github(state)});
+    return {status:response.status,body:await response.json()};
+  };
+  const first=await ask({page:PAGE,lonlat:[3.3947,6.4541]});
+  assert.deepEqual([first.status,first.body.status],[202,'planning']);
+  assert.deepEqual(dispatched,[{ref:'main',inputs:{page:PAGE,lonlat:'3.394700 6.454100'}}]);
+  // Asked again while it is planned: no second workflow run, and no visitor quota spent.
+  assert.deepEqual([(await ask({page:PAGE})).status,dispatched.length],[202,1]);
+  // Already planned, already skipped, or in the runner's ledger: nothing to start.
+  assert.equal((await ask({page:'ec1/b0865/c0310'},{state:{published:{[SHARD2]:['tiles/atlas/v3/ec1/b0865/c0310/plan.json']}}})).body.status,'planned');
+  assert.equal((await ask({page:'ec1/b0865/c0311'},{state:{published:{[BASE]:['tiles/atlas/v3/ec1/b0865/c0311/skip.json']}}})).body.status,'planned');
+  assert.equal((await ask({page:'ec1/b0865/c0312'},{state:{ledger:{pages:{'ec1/b0865/c0312':{state:'complete'}}}}})).body.status,'known');
+  assert.equal(dispatched.length,1);
+  // Bad input, other origins, no token.
+  assert.equal((await ask({page:'ec1/b0000/c0001'})).status,422);
+  assert.equal((await ask({page:PAGE,lonlat:[500,1]})).status,422);
+  assert.equal((await ask({page:'ec1/b0865/c0313'},{origin:'https://evil.example'})).status,403);
+  assert.equal((await ask({page:'ec1/b0865/c0313'},{environmentOverride:{...env,GH_TOKEN:''}})).status,503);
+  // A refused dispatch releases the page so it can be asked for again (the attempt still counts).
+  assert.equal((await ask({page:'ec1/b0865/c0313'},{state:{githubStatus:404}})).status,502);
+  assert.equal((await ask({page:'ec1/b0865/c0313'},{ip:'198.51.100.8'})).status,202);
+  // Hourly limits for pages, separate from tiles.
+  assert.equal((await ask({page:'ec1/b0865/c0314'},{ip:'198.51.100.8'})).status,202);
+  assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.8'})).status,429);
+  assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.9'})).status,429,'global page limit');
+  assert.equal((await post(env,form(await tileFiles()),{fetch:fakeHub({plan}).fetch,ip:'198.51.100.8'})).status,201,'tiles count apart');
 }
 console.log('gateway passed');
