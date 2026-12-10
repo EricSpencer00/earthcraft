@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const args=process.argv.slice(2),flag=name=>{const i=args.indexOf('--'+name);return i<0?null:args[i+1];};
-export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','sqlite3','micropip'];
+export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','micropip'];
 
 export async function pyodideWith({cache}){
   const started=Date.now(),step=name=>console.error(JSON.stringify({event:name,seconds:(Date.now()-started)/1000}));
