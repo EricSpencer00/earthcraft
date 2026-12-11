@@ -179,6 +179,10 @@ try{
   // uncovered geography pixels while the opaque About sheet opens and reopens.
   for(const [name,width,height] of [['phone',390,844],['small-phone',320,720],['tablet',768,1024]]){
     const reviewContext=await browser.newContext({viewport:{width,height},hasTouch:true});
+    // Whole-Earth progress reads the Hub on every page. Answer it here so these pages
+    // never reach the real Hub, whose 401 for a shard that does not exist yet is a console error.
+    await reviewContext.route('https://huggingface.co/api/datasets/**',route=>route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:'{}'}));
+    await reviewContext.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'*','Content-Type':'application/json'},body:'{"pages":{}}'}));
     const review=await reviewContext.newPage();
     review.on('pageerror',error=>problems.push(error.message));
     review.on('console',message=>{if(message.type()==='error')problems.push(message.text());});
