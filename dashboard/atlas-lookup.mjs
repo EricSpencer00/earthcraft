@@ -2,9 +2,25 @@
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
 import {locate} from './atlas.mjs?v=atlas-1';
+import {frameForward} from './frame.mjs';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER='tiles/atlas/v3/ec1/ledger.json';
 const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
+// The Chicago metric world (configs/world-frame.json) publishes 512 m tiles at tiles/v2/<tx>_<tz>,
+// with block X = tx*512 and block Z = tz*512 at the tile's corner. Search checks these first.
+export const FRAME={lat_0:41.8972,lon_0:-87.62443,k:1,west:-32,north:33},FRAME_ROOT='tiles/v2',FRAME_TILE_M=512;
+const FRAME_REACH_M=150000;   // the frame holds to a few centimetres across the published tiles (about 130 km)
+const frameTo=frameForward(FRAME);
+
+// Where a WGS84 point falls in the Chicago metric frame: its tile and absolute block X/Z, or null
+// when the point is too far from the frame for its projection to hold.
+export function locateInFrame(lon,lat){
+  if(!Number.isFinite(lon)||!Number.isFinite(lat)||Math.abs(lat)>85)return null;
+  const [x,z]=frameTo(lon,lat);
+  if(!Number.isFinite(x)||!Number.isFinite(z)||Math.abs(x)>FRAME_REACH_M||Math.abs(z)>FRAME_REACH_M)return null;
+  const tx=Math.floor(x/FRAME_TILE_M),tz=Math.floor(z/FRAME_TILE_M);
+  return {frame:true,id:'chicago-frame',root:FRAME_ROOT,x,z,tile:{tx,tz,id:`${tx}_${tz}`}};
+}
 
 export const shardRepo=number=>number===1?BASE_REPO:`${BASE_REPO}-shard-${number}`;
 export const resolveUrl=(repo,path)=>`${HUB}/datasets/${repo}/resolve/main/${path}`;
@@ -63,6 +79,12 @@ export function viewerHref(repo,located,{radius=4,view='iso'}={}){
 // {status, located, ...}: published (repo, href) | queued (page being built) | missing (page done, tile failed)
 // | planned (page planned on request, tile not built) | sea | deferred (reason) | unplanned (page not reached yet).
 export async function lookupTile(lon,lat,reader=atlasReader()){
+  // The Chicago metric tiles are the same ground the Chicago buttons show, so a published frame tile wins.
+  const frame=locateInFrame(lon,lat);
+  if(frame){
+    const repo=await reader.tileRepo(`${frame.root}/${frame.tile.id}`);
+    if(repo)return {status:'published',located:frame,repo,href:viewerHref(repo,frame)};
+  }
   const located=locate(lon,lat);
   if(located.polar)return {status:'deferred',located,reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
   const folder=`${located.root}/${located.tile.id}`;
@@ -93,7 +115,9 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
 // One plain sentence for each answer, for the search status line.
 export function describe(result,name){
   const where=name?`${name}`:'This place';
-  const tile=`tile ${result.located.tile?.id||''} of atlas page ${result.located.id}`;
+  const tile=result.located.frame
+    ?`tile ${result.located.tile?.id||''} of the Chicago metric world`
+    :`tile ${result.located.tile?.id||''} of atlas page ${result.located.id}`;
   switch(result.status){
     case 'published':return `${where} is built: ${tile}.`;
     case 'queued':return `${where} is on the page being built now (${tile}). Check back within the hour.`;

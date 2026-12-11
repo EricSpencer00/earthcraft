@@ -3,7 +3,7 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-2';
+import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-3';
 import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-1';
 import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
 
