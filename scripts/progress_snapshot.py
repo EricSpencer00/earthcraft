@@ -481,9 +481,28 @@ def _active_save_coverage(root):
         }
 
 
-def _city_destinations(root, active_save_coverage):
-    """Index registered cities by atlas page without implying terrain exists."""
+FRAME_TILE_M = 512
+
+
+def _frame_tile(frame, longitude, latitude):
+    """The Chicago metric tile (tiles/v2/<tx>_<tz>) holding a WGS84 point, or None when outside the frame."""
+    east, north = Transformer.from_crs('EPSG:4326', frame['crs'], always_xy=True).transform(longitude, latitude)
+    x, z = east - frame['west'], frame['north'] - north
+    if not (math.isfinite(x) and math.isfinite(z)) or max(abs(x), abs(z)) > 150000:
+        return None
+    return f'{math.floor(x / FRAME_TILE_M)}_{math.floor(z / FRAME_TILE_M)}'
+
+
+def _city_destinations(root, active_save_coverage, published_frame_tiles=None):
+    """Index registered cities by atlas page and frame tile without implying terrain exists.
+
+    published_frame_tiles: the tiles/v2 ids in the dataset, or None when the dataset was not read.
+    """
     path = Path(root) / 'configs' / 'cities.json'
+    try:
+        frame = json.loads((Path(root) / 'configs' / 'world-frame.json').read_text())
+    except (OSError, ValueError):
+        frame = None
     try:
         catalog = json.loads(path.read_text())
         cities = catalog['cities']
@@ -501,6 +520,7 @@ def _city_destinations(root, active_save_coverage):
             projection = page_manifest(address)['projection']
         except (KeyError, TypeError, ValueError):
             continue
+        tile = _frame_tile(frame, longitude, latitude) if frame else None
         result.append({
             'id': str(city.get('id', '')),
             'name': str(city.get('name', '')),
@@ -516,6 +536,9 @@ def _city_destinations(root, active_save_coverage):
             'active_save_manifest_has_tile_center_in_page': (
                 address.id in manifest_pages if isinstance(manifest_pages, dict) else None),
             'active_save_physical_fill': 'unknown_not_scanned',
+            'frame_tile_id': tile,
+            'frame_tile_published': (
+                tile in published_frame_tiles if tile is not None and published_frame_tiles is not None else None),
         })
     return sorted(result, key=lambda entry: entry['id'])
 
@@ -534,7 +557,9 @@ def build_snapshot(root, now=None):
     root = Path(root)
     active_save_coverage = _active_save_coverage(root)
     generated_world = _world_coverage(root)
-    city_destinations = _city_destinations(root, active_save_coverage)
+    published = (set(generated_world['v2_tiles'])
+                 if isinstance(generated_world, dict) and 'v2_tiles' in generated_world else None)
+    city_destinations = _city_destinations(root, active_save_coverage, published)
     journal_path = _latest_journal(root)
     counts = _journal_counts(root)
     source_complete = counts['sources'].get('complete', 0)
