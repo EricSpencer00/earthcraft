@@ -1,0 +1,73 @@
+// Whole-Earth atlas progress, read live from the ledger the hourly runs publish
+// (tiles/atlas/v3/ec1/ledger.json, newest shard first). The Chicago snapshot on the map is a
+// separate, older world; without this the atlas pages the runs build every hour never show.
+import {pageBounds} from './atlas.mjs?v=atlas-1';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-2';
+
+const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;
+// Pages the map draws, and what each means to a visitor. Sea, empty and deferred pages have nothing to show.
+export const SHOWN={complete:'built',active:'building'};
+
+export function address(id){
+  const m=PAGE.exec(String(id));
+  return m?{band:Number(m[1]),column:Number(m[2])}:null;
+}
+
+// {built, building, tiles, latest: {id, at}} from a ledger's pages; tiles counts built pages only.
+export function summarize(ledger){
+  const out={built:0,building:0,skipped:0,tiles:0,latest:null};
+  for(const [id,entry] of Object.entries(ledger?.pages||{})){
+    if(!address(id)||!entry)continue;
+    if(entry.state==='complete'){
+      out.built++;out.tiles+=Number(entry.tiles)||0;
+      const at=Date.parse(entry.updated_utc);
+      if(Number.isFinite(at)&&(!out.latest||at>out.latest.at))out.latest={id,at};
+    }else if(entry.state==='active')out.building++;
+    else out.skipped++;
+  }
+  return out;
+}
+
+// One polygon per built or building page, in longitude/latitude.
+export function pagesGeoJSON(ledger){
+  const features=[];
+  for(const [id,entry] of Object.entries(ledger?.pages||{})){
+    const page=address(id),state=SHOWN[entry?.state];
+    if(!page||!state)continue;
+    let b;
+    try{b=pageBounds(page);}catch{continue;}
+    features.push({type:'Feature',properties:{id,state},geometry:{type:'Polygon',
+      coordinates:[[[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]]]}});
+  }
+  return {type:'FeatureCollection',features};
+}
+
+// [[west,south],[east,north]] around the given features, or null.
+export function extent(collection){
+  let w=180,s=90,e=-180,n=-90;
+  for(const feature of collection.features)for(const [x,y] of feature.geometry.coordinates[0]){
+    w=Math.min(w,x);s=Math.min(s,y);e=Math.max(e,x);n=Math.max(n,y);
+  }
+  return collection.features.length?[[w,s],[e,n]]:null;
+}
+
+// One plain line for the overview panel.
+export function sentence(summary,now=Date.now()){
+  if(!summary.built&&!summary.building)return 'Whole Earth: no atlas pages finished yet.';
+  const pages=n=>`${n.toLocaleString('en-US')} page${n===1?'':'s'}`;
+  let text=`Whole Earth: ${pages(summary.built)} built (${summary.tiles.toLocaleString('en-US')} tiles)`;
+  if(summary.building)text+=`, ${pages(summary.building)} in progress`;
+  text+='.';
+  if(summary.latest){
+    const minutes=Math.max(0,Math.round((now-summary.latest.at)/60000));
+    const ago=minutes<90?`${minutes} min ago`:minutes<48*60?`${Math.round(minutes/60)} h ago`:`${Math.round(minutes/1440)} days ago`;
+    text+=` Last page finished ${ago}.`;
+  }
+  return text;
+}
+
+export async function loadProgress(reader=atlasReader()){
+  const ledger=await reader.json(LEDGER);
+  const data=ledger?.data||{pages:{}};
+  return {summary:summarize(data),pages:pagesGeoJSON(data)};
+}

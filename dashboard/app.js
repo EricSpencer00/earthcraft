@@ -4,6 +4,7 @@ import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
 import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-2';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-1';
 import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
 
 const $=id=>document.getElementById(id);
@@ -198,6 +199,38 @@ function fitGeography(){
   updateZoomButtons();scheduleDraw();
 }
 
+// Whole-Earth atlas pages from the hourly runs' ledger: the overview line, and the pages on the map.
+let atlasProgress=null,atlasProgressTimer=0;
+const ATLAS_PROGRESS_MS=10*60*1000;
+function drawAtlasPages(){
+  if(!geoMap||!atlasProgress||!geoMap.isStyleLoaded())return;
+  const source=geoMap.getSource('atlas-pages');
+  if(source){source.setData(atlasProgress.pages);return;}
+  const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
+  const fill=['match',['get','state'],'building',color('amber'),color('green')];
+  geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':.28}},labels);
+  geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':1}},labels);
+}
+async function refreshAtlasProgress(){
+  clearTimeout(atlasProgressTimer);
+  try{
+    atlasProgress=await loadProgress();
+    $('atlas-progress').textContent=sentence(atlasProgress.summary);
+    $('atlas-show').hidden=!atlasProgress.pages.features.length;
+    $('legend-atlas').hidden=!atlasProgress.pages.features.length;
+    drawAtlasPages();
+  }catch{
+    if(!atlasProgress)$('atlas-progress').textContent='Whole-Earth progress could not be read just now.';
+  }
+  atlasProgressTimer=setTimeout(()=>{if(document.visibilityState==='visible')refreshAtlasProgress();else document.addEventListener('visibilitychange',refreshAtlasProgress,{once:true});},ATLAS_PROGRESS_MS);
+}
+function showAtlasPages(){
+  const box=atlasProgress&&extent(atlasProgress.pages);
+  if(!geoMap||!box)return;
+  geoMap.fitBounds(box,{padding:48,maxZoom:9,duration:0});
+}
+
 async function initializeBasemap(){
   try{
     // Loaded after the map data has been requested (index.html modulepreloads it), not before.
@@ -205,12 +238,12 @@ async function initializeBasemap(){
     const maplibre=await import('./assets/vendor/maplibre/maplibre-gl.mjs');
     maplibre.setWorkerUrl(new URL('./assets/vendor/maplibre/maplibre-gl-worker.mjs',import.meta.url).href);
     maplibre.setWorkerCount(1);
-    geoMap=new maplibre.Map({container:'basemap',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#ecebe3'}}]},center:places.chicago.coordinates,zoom:10.5,minZoom:7,maxZoom:18,attributionControl:false,dragRotate:false,pitchWithRotate:false,touchPitch:false,renderWorldCopies:false});
+    geoMap=new maplibre.Map({container:'basemap',style:{version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#ecebe3'}}]},center:places.chicago.coordinates,zoom:10.5,minZoom:2,maxZoom:18,attributionControl:false,dragRotate:false,pitchWithRotate:false,touchPitch:false,renderWorldCopies:false});
     geoMap.keyboard.disable();geoMap.touchZoomRotate.disableRotation();
     if(atlas)renderAtlas();  // the data usually arrives first now: place it on the map
     geoMap.getCanvas().tabIndex=-1;geoMap.getCanvas().setAttribute('aria-hidden','true');
     geoMap.on('move',()=>{scheduleDraw();updateZoomButtons();});
-    geoMap.on('style.load',()=>{cellLayerKey='';scheduleDraw();});
+    geoMap.on('style.load',()=>{cellLayerKey='';scheduleDraw();drawAtlasPages();});
     geoMap.on('movestart',()=>{document.body.dataset.camera='moving';});
     // Idle means the cells are drawn too: the cell source is added a frame after the style
     // and tiled in a worker, and MapLibre fires another idle once it has loaded.
@@ -1139,6 +1172,8 @@ setPanel(false,'world');
 initializeBasemap();
 refresh();
 loadDetail();
+refreshAtlasProgress();
+$('atlas-show').onclick=showAtlasPages;
 let ticks=0;
 setInterval(()=>{ticks+=1;if(snapshot?.source!=='public'&&$('auto').checked&&!document.hidden&&(!['world','published'].includes($('area').value)||ticks%6===0))refresh();},10000);
 
