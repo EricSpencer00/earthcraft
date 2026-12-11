@@ -6,20 +6,45 @@
     {
       "id": "chicago-il",
       "name": "Chicago, IL",
-      "wgs84": [-87.62443, 41.8972],
+      "wgs84": [
+        -87.62443,
+        41.8972
+      ],
       "world": "Earthcraft",
-      "target": [47.5, 65.0, 23.5],
+      "target": [
+        47.5,
+        65.0,
+        23.5
+      ],
       "status": "materialized",
       "note": "Existing Chicago Water Tower-centered world"
     },
     {
       "id": "elmhurst-il",
       "name": "Elmhurst, IL",
-      "wgs84": [-87.9403418, 41.8994745],
+      "wgs84": [
+        -87.9403418,
+        41.8994745
+      ],
       "world": "Earthcraft",
-      "target": [-26182.701896609742, 95.0, -267.8957291646485],
-      "status": "registered",
-      "note": "Exact WGS84 destination in the Chicago metric frame; terrain presence in the active save is unverified"
+      "target": [
+        -26182.701896609742,
+        95.0,
+        -267.8957291646485
+      ],
+      "status": "published",
+      "note": "Frame tile tiles/v2/-52_-1 is published; terrain presence in the active save is unverified"
+    },
+    {
+      "id": "loyola-chicago",
+      "name": "Loyola University Chicago",
+      "wgs84": [
+        -87.65798,
+        41.99922
+      ],
+      "world": "Earthcraft",
+      "status": "published",
+      "note": "Frame tile tiles/v2/-6_-23 is published; no target recorded yet"
     }
   ]
 }
