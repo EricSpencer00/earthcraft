@@ -15,6 +15,7 @@ on:
       - tests/atlas.mjs
       - tests/geocode.mjs
       - tests/atlas_lookup.mjs
+      - tests/atlas_progress.mjs
       - tests/fixtures/atlas/**
       - gateway/**
       - tests/gateway.mjs
@@ -37,6 +38,7 @@ on:
       - tests/atlas.mjs
       - tests/geocode.mjs
       - tests/atlas_lookup.mjs
+      - tests/atlas_progress.mjs
       - tests/fixtures/atlas/**
       - gateway/**
       - tests/gateway.mjs
@@ -74,6 +76,7 @@ jobs:
           node tests/atlas.mjs
           node tests/geocode.mjs
           node tests/atlas_lookup.mjs
+          node tests/atlas_progress.mjs
           node tests/gateway.mjs
           node tests/contribute_tile.mjs
           node tests/frame.mjs

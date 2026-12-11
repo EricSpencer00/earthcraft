@@ -74,6 +74,7 @@ jobs:
           node tests/atlas.mjs
           node tests/geocode.mjs
           node tests/atlas_lookup.mjs
+          node tests/atlas_progress.mjs
           node tests/cell_browser.mjs
           node tests/anvil.mjs
           node tests/frame.mjs
