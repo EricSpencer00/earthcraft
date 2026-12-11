@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {locate} from '../dashboard/atlas.mjs';
-import {atlasReader,lookupTile,describe,shardRepo,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
+import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
 
 // A fake Hub: repos maps repo -> {path: content}; a path whose content is true is a file only.
 function hub(repos,{log=[]}={}){
@@ -85,5 +85,34 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   // A Hub error other than "no such repository" is an error, not an empty answer.
   const reader=atlasReader({fetch:async()=>({ok:false,status:503})});
   await assert.rejects(lookupTile(lon,lat,reader),/503/);
+}
+{
+  // The Chicago metric frame: a published tiles/v2 tile answers first, with absolute block X/Z, and the
+  // atlas is not read. Elmhurst is tile -52_-1 at block (-26182.7, -267.9); Chicago is tile 0_0.
+  const elmhurst=[-87.9403418,41.8994745],chicago=[-87.62443,41.8972];
+  const at=locateInFrame(...elmhurst);
+  assert.equal(at.tile.id,'-52_-1');
+  assert.ok(Math.abs(at.x+26182.702)<0.01&&Math.abs(at.z+267.896)<0.01,JSON.stringify(at));
+  assert.equal(locateInFrame(...chicago).tile.id,'0_0');
+  const log=[];
+  const repos={[BASE_REPO]:{'tiles/v2/-52_-1/tile.json':{},'tiles/v2/0_0/tile.json':{}}};
+  const found=await lookupTile(...elmhurst,atlasReader({fetch:hub(repos,{log})}));
+  assert.equal(found.status,'published');
+  assert.equal(found.repo,BASE_REPO);
+  const href=new URL(found.href,'https://example.org/earthcraft/');
+  assert.equal(href.searchParams.get('base'),`${HUB}/datasets/${BASE_REPO}/resolve/main/tiles/v2/-52_-1/region/`);
+  assert.equal(href.searchParams.get('block'),'-26183,-268');
+  assert.equal(href.searchParams.get('layout'),'flat-auto');
+  assert.match(describe(found,'Elmhurst'),/^Elmhurst is built: tile -52_-1 of the Chicago metric world\./);
+  assert.ok(!log.some(line=>line.includes('/tiles/atlas/')),'the atlas is read only when no frame tile is published');
+  // Chicago's frame tile is published here, so it answers too.
+  assert.equal((await lookupTile(...chicago,atlasReader({fetch:hub(repos)}))).status,'published');
+  // A frame tile that is not published falls through to the atlas, as before.
+  const unpublished=await lookupTile(...chicago,atlasReader({fetch:hub({[BASE_REPO]:{}})}));
+  assert.equal(unpublished.status,'unplanned');
+  assert.equal(unpublished.located.id,locate(...chicago).id);
+  // Far from the frame, or beyond 85 degrees, the frame is not consulted.
+  assert.equal(locateInFrame(2.3522,48.8566),null);
+  assert.equal(locateInFrame(-87.6,88),null);
 }
 console.log('atlas lookup passed');
