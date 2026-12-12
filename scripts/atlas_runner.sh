@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # One unattended atlas run: set up (idempotent), check the Hugging Face token, build pages for a
-# time budget, exit. Made for an hourly scheduler on a fresh or reused machine (docs/ATLAS_PIPELINE.md).
+# time budget, exit. A failed attempt starts again after a short wait while the budget lasts
+# (scripts/atlas_supervise.sh). Made for an hourly scheduler on a fresh or reused machine
+# (docs/ATLAS_PIPELINE.md).
 #
 #   scripts/atlas_runner.sh                    budget 50 min, 2 workers
 #   EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh
@@ -13,8 +15,14 @@ JAR=$ROOT/vendor/minecraft-client-1.21.10.jar
 LOCK=$WORK/run.lock
 mkdir -p "$WORK" "$ROOT/vendor"
 
-exec 9>"$LOCK"
-if ! flock -n 9; then echo '{"event":"atlas_run_skipped","reason":"another run holds the lock"}'; exit 0; fi
+# The first call takes the lock and hands over to atlas_supervise.sh, which keeps the lock (fd 9) and
+# runs this script again for each attempt, restarting it after a failure while time is left.
+if [ -z "${EARTHCRAFT_ATLAS_ATTEMPT:-}" ]; then
+  exec 9>"$LOCK"
+  if ! flock -n 9; then echo '{"event":"atlas_run_skipped","reason":"another run holds the lock"}'; exit 0; fi
+  exec "$ROOT/scripts/atlas_supervise.sh" "$ROOT/scripts/atlas_runner.sh"
+fi
+echo "{\"event\":\"atlas_attempt_start\",\"attempt\":$EARTHCRAFT_ATLAS_ATTEMPT,\"budget_minutes\":${EARTHCRAFT_ATLAS_BUDGET:-50}}"
 
 if [ ! -x "$PY" ]; then
   if command -v uv >/dev/null; then uv venv -q -p python3.11 "$ROOT/.venv"; else python3.11 -m venv "$ROOT/.venv"; fi
