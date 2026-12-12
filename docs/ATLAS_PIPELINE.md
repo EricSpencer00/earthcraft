@@ -133,6 +133,12 @@ builds, were the bottleneck at 4 tiles per commit.
 `requirements-atlas.txt`, fetches the client JAR and player-free templates, and checks the token
 before it builds anything.
 
+When an attempt fails (a network error, Hugging Face answering 429 or 5xx, a crash mid-page),
+`scripts/atlas_supervise.sh` starts it again after 60 s, then 120 s and 240 s, with the minutes
+still left as its budget. It stops after 4 attempts, or when fewer than 8 minutes would be left.
+The log shows `atlas_attempt_start`, `atlas_run_retry` and `atlas_run_gave_up`. A paused page
+resumes from its journal on the next attempt, as it does on the next hourly run.
+
 - **Token.** Uploads need a Hugging Face write token. On a Mac or Linux host, export `HF_TOKEN`.
   In a Claude Code cloud session, save it as a network secret for host `huggingface.co` (not
   `*.huggingface.com`). The runner then sends the placeholder `proxy-injected`, and the proxy
