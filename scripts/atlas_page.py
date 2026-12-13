@@ -5,7 +5,8 @@ with its own transverse Mercator chart and page-local block coordinates. This to
 page into a regional plan the unchanged generator builds in its LQ lane:
 
   frame     the page chart; west/north at the page's generation envelope; y = metres above sea
-            level on every page (vertical offset 0), 1 block = 1 m, Minecraft's whole y -2032..2031
+            level on every page (vertical offset 0), 1 block = 1 m, Minecraft's whole y -2032..2031;
+            a page with higher ground goes up a layer (layer_for): same save, y = metres - 2048 k
   tiles     512 m tiles of the envelope grid that touch the page's own area (its halo belongs to
             its neighbours) and hold land; all-sea tiles and open-ocean pages are not built: the
             save's flat generator is sea up to y 0, so Minecraft colours them in
@@ -68,12 +69,22 @@ DIMENSION_MIN_Y = -2032   # Minecraft's whole vertical range at 1 block = 1 m: y
 DIMENSION_HEIGHT = 4064
 SEA_LEVEL_Y = 0           # one global datum: y = metres above mean sea level, on every page
 BUILDING_HEADROOM_M = 200  # above the highest sampled ground, for buildings
+# High ground is appended upward in the same save. Layer 0 is the overworld; layer k is the dimension
+# earthcraft:layer_k (atlas_layers.py writes its datapack), the same y range with every block standing
+# 2048 m higher: y = metres above sea level - 2048 k. 1 block = 1 m holds in every layer, and each layer
+# has one datum. Neighbouring layers overlap by 2016 m, so any page with up to ~1,750 m of relief fits
+# whole in one of them; the transfer function moves players into a page's layer and back out.
+LAYER_STEP_M = 2048
+MAX_LAYER = 4              # layer 4 tops out at 10,222 m: Everest with its headroom fits
+LAYER_FLOOR_MARGIN_M = 64  # below the lowest sampled ground in a raised layer (sampling misses valley floors)
 SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
 TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
 SEA_M = -2.0               # a tile whose every sample is below this is sea: Minecraft generates it
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
 DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
+# Pages once deferred because their ground stood above the overworld; layers now hold them.
+HEIGHT_DEFERRAL = 'building headroom'
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
 JOURNAL = 'journal/jobs.sqlite'  # a paused page's job journal, under its page root, for the next run
 
@@ -154,11 +165,42 @@ def page_order(seeds, *, max_ring=None):
                     yield address
 
 
+def done(entry):
+    """A page that needs no more work; a page deferred only for height is retried in a raised layer."""
+    if entry.get('state') == 'deferred' and HEIGHT_DEFERRAL in str(entry.get('reason', '')):
+        return False
+    return entry.get('state') in DONE_STATES
+
+
+def layer_for(low, high):
+    """The lowest layer whose y range holds ground low..high m plus the building headroom, or None."""
+    top = DIMENSION_MIN_Y + DIMENSION_HEIGHT - 2
+    for layer in range(MAX_LAYER + 1):
+        offset = SEA_LEVEL_Y - layer * LAYER_STEP_M
+        if high + offset + BUILDING_HEADROOM_M >= top:
+            continue
+        # Layer 0 keeps the sea and clamps sea floor deeper than its bottom (atlas_water); a raised layer
+        # has no sea, so its lowest ground must stand above the floor.
+        if layer and low + offset < DIMENSION_MIN_Y + 1 + LAYER_FLOOR_MARGIN_M:
+            return None
+        return layer
+    return None
+
+
+def layer_dimension(layer):
+    return 'minecraft:overworld' if layer == 0 else f'earthcraft:layer_{layer}'
+
+
+def layer_save_dir(layer):
+    """Where the layer's region files sit inside the one save."""
+    return '.' if layer == 0 else f'dimensions/earthcraft/layer_{layer}'
+
+
 def next_pages(ledger, seeds, count=1):
     pages = ledger.get('pages', {})
     found = []
     for address in page_order(seeds):
-        if pages.get(address.id, {}).get('state') in DONE_STATES:
+        if done(pages.get(address.id, {})):
             continue
         found.append(address)
         if len(found) >= count:
@@ -218,7 +260,7 @@ def plan_page(address, cache, *, seed=None):
         raise ValueError('Page envelope exceeds its save stride')
     frame = {'crs': crs, 'west': envelope['west'], 'north': envelope['north'], 'vertical_offset_m': SEA_LEVEL_Y,
              'dimension_min_y': DIMENSION_MIN_Y, 'dimension_height': DIMENSION_HEIGHT, 'atlas_page': address.id,
-             'unbuilt_fill': atlas_water.OCEAN_FILL}
+             'unbuilt_fill': atlas_water.OCEAN_FILL, 'layer': 0, 'dimension': layer_dimension(0)}
     project = Transformer.from_crs(4326, crs, always_xy=True)
     owned = transform(project.transform, box(bounds['west'], bounds['south'], bounds['east'], bounds['north'])
                       .segmentize(0.01))
@@ -242,13 +284,16 @@ def plan_page(address, cache, *, seed=None):
         return None, {'state': 'sea', 'reason': 'open ocean: generated by Minecraft at sea level, nothing to build'}
     low = min(elevations[tile['id']][0] for tile in tiles)
     high = max(elevations[tile['id']][1] for tile in tiles)
-    top = DIMENSION_MIN_Y + DIMENSION_HEIGHT - 2
-    # Only the top can overflow: no dry land lies below -2029 m, and sea floor deeper than that is held
-    # above the dimension floor by atlas_water and counted.
-    if high + SEA_LEVEL_Y + BUILDING_HEADROOM_M >= top:
-        return None, {'state': 'deferred', 'reason': f'ground up to {high:.0f} m does not fit under y {top} at '
-                      f'1 block = 1 m with {BUILDING_HEADROOM_M} m building headroom',
-                      'elevation_range_m': [low, high]}
+    # In the overworld only the top can overflow: no dry land lies below -2029 m, and sea floor deeper than
+    # that is held above the dimension floor by atlas_water and counted. Higher pages go up a layer.
+    layer = layer_for(low, high)
+    if layer is None:
+        return None, {'state': 'deferred', 'reason': f'ground {low:.0f} to {high:.0f} m spans more than one layer '
+                      f'at 1 block = 1 m with {BUILDING_HEADROOM_M} m headroom', 'elevation_range_m': [low, high]}
+    if layer:
+        # A raised layer stands above the sea, so nothing is generated in its unbuilt chunks.
+        frame.update(vertical_offset_m=SEA_LEVEL_Y - layer * LAYER_STEP_M, layer=layer,
+                     dimension=layer_dimension(layer), unbuilt_fill=None)
     if seed is not None and atlas.address_for(*seed) == address:
         focus = atlas.page_coordinates(seed[0], seed[1], address)
         fx, fz = focus['x'], focus['z']
@@ -267,7 +312,9 @@ def plan_page(address, cache, *, seed=None):
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
             'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
-            'water': atlas_water.VERSION, 'sea_level_y': SEA_LEVEL_Y,
+            'water': atlas_water.VERSION, 'sea_level_y': frame['vertical_offset_m'],
+            'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),
+                      'step_m': LAYER_STEP_M},
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
             'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
                       'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
@@ -716,12 +763,14 @@ def prepare(args, log=print):
         return 0
     dataset = reader(args.repo)
     entry = (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id)
-    if entry is not None:
+    if entry is not None and done(entry):
         log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'state': entry.get('state')}), flush=True)
         return 0
-    for done in ('plan.json', PAGE_SKIP):
-        if dataset.info([f'{root}/{done}']):
-            log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'file': done}), flush=True)
+    for known in ('plan.json', PAGE_SKIP):
+        if dataset.info([f'{root}/{known}']):
+            if known == PAGE_SKIP and not done(read_json(dataset, f'{root}/{known}') or {}):
+                continue
+            log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'file': known}), flush=True)
             return 0
     work = Path(args.work).resolve()
     scratch = work / 'scratch'

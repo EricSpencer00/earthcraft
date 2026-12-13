@@ -122,10 +122,44 @@ class AtlasPageTests(unittest.TestCase):
         self.assertIsNone(plan)
         self.assertEqual(skip['state'], 'sea')
         self.assertIn('sea', atlas_page.DONE_STATES)
-        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (100.0, 2500.0) for t in c}):
+        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (100.0, 4500.0) for t in c}):
             plan, skip = atlas_page.plan_page(address, self.cache)
         self.assertIsNone(plan)
         self.assertEqual(skip['state'], 'deferred')
+        self.assertIn('more than one layer', skip['reason'])
+
+    def test_high_pages_are_appended_upward_in_a_raised_layer(self):
+        address = atlas.address_for(*SF)
+        cases = {(0.0, 1700.0): 0, (2202.0, 2446.0): 1, (2243.0, 3925.0): 2, (7000.0, 8849.0): 4}
+        for (low, high), layer in cases.items():
+            fake = lambda a, f, c, cache: {t['id']: (low, high) for t in c}
+            with mock.patch.object(atlas_page, 'sample_tiles', fake):
+                plan, skip = atlas_page.plan_page(address, self.cache)
+            self.assertIsNone(skip, (low, high))
+            frame = plan['frame']
+            self.assertEqual(frame['layer'], layer)
+            self.assertEqual(frame['vertical_offset_m'], -2048 * layer)   # 1 block = 1 m, one datum per layer
+            self.assertEqual((frame['dimension_min_y'], frame['dimension_height']), (-2032, 4064))
+            top = frame['dimension_min_y'] + frame['dimension_height'] - 2
+            self.assertLess(high + frame['vertical_offset_m'] + atlas_page.BUILDING_HEADROOM_M, top)
+            if layer:
+                self.assertGreater(low + frame['vertical_offset_m'], frame['dimension_min_y'])
+                self.assertIsNone(frame['unbuilt_fill'])                  # no sea above sea level
+                self.assertEqual(frame['dimension'], f'earthcraft:layer_{layer}')
+                self.assertEqual(plan['layer']['save_dir'], f'dimensions/earthcraft/layer_{layer}')
+            else:
+                self.assertEqual(frame['unbuilt_fill'], 'ocean-v1')
+                self.assertEqual(plan['layer']['save_dir'], '.')
+
+    def test_pages_deferred_for_height_are_retried(self):
+        old = {'state': 'deferred', 'reason': 'ground up to 3203 m does not fit under y 2030 at '
+                                              '1 block = 1 m with 200 m building headroom'}
+        self.assertFalse(atlas_page.done(old))
+        self.assertTrue(atlas_page.done({'state': 'deferred', 'reason': 'polar page: the terrain source stops'}))
+        self.assertTrue(atlas_page.done({'state': 'complete'}))
+        first = atlas_page.next_pages({}, atlas_page.load_seeds(atlas_page.SEEDS), 1)[0]
+        self.assertEqual(atlas_page.next_pages({'pages': {first.id: old}}, atlas_page.load_seeds(atlas_page.SEEDS), 1),
+                         [first])
 
     def test_polar_pages_are_deferred(self):
         plan, skip = atlas_page.plan_page(atlas.address_for(10.0, 88.0), self.cache)
