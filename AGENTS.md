@@ -2,27 +2,22 @@
 
 These apply to every agent (Codex, Claude, scripts) working on Earthcraft.
 
-## Runner and budget (2026-11-13)
+## Runner and budget
 
-Earthcraft is Eric's separate personal project, not HorneSci. Tiles are built on **mb16**, Eric's
-16-inch Intel MacBook Pro (`ssh mb16`, 12 threads, 16 GB), at no cost ([docs/MAC_RUNNER.md](docs/MAC_RUNNER.md)).
-Use free, keyless open data only.
+Use free, keyless open data only. Tiles are built on the owner's local machine at no cost.
 
-- **No paid compute.** Both AWS instances (`i-0f3b8770dfbc726a4` m5a.large spot,
-  `i-01ebb8cc2839b2d5d` t3a.micro, us-west-2) stay stopped. Start one only on Eric's explicit word;
-  the ceiling then is $35/month all in (compute, disks, public IPv4).
-- **Oracle Always Free** (`docs/ORACLE_PIPELINE.md`) joins as a second runner when its A1 capacity
-  request is granted. Give each runner a share (`EARTHCRAFT_SHARD=i/N`) while both run.
-- Preserve existing disks, snapshots, checkpoints and published Hugging Face data. For the persistent
-  Spot request `sir-faiznjrj`, manual stop disables the request. Do not cancel a disabled request:
-  AWS would terminate its stopped instance.
+- **No paid compute.** Do not start paid cloud instances. Start one only on the owner's explicit word,
+  with a stated spend ceiling.
+- Preserve existing disks, snapshots, checkpoints and published Hugging Face data. Do not cancel or
+  delete a persistent cloud request or its instance without the owner's word.
+- A second runner may join when it is free. Give each runner a share (`EARTHCRAFT_SHARD=i/N`) while
+  both run.
 
 ## One of everything
 
-- **One checkout:** `~/earthcraft` on the MacBook. Do not create clones, worktrees, or copies of this
-  repository anywhere under a home directory (including `~/Documents/Codex`, `~/.codex/worktrees`,
-  `~/GitHub`, `~/earthcraft-worktrees`). Work on a branch in this checkout. If a tool insists on an
-  isolated copy, put it under a temporary directory and delete it before you finish.
+- **One checkout** per machine. Do not create clones, worktrees, or copies of this repository anywhere
+  under a home directory. Work on a branch in that checkout. If a tool insists on an isolated copy, put
+  it under a temporary directory and delete it before you finish.
 - **One save:** `runtime/traversal/saves/Earthcraft`, opened by the launcher profile
   "Earthcraft — Geographic Explorer". It is the canonical placement of terrain and buildings. Do not
   create other saves, playtest profiles, or `worlds/` copies. Never write to the save while Minecraft
@@ -42,7 +37,7 @@ Use free, keyless open data only.
 
 ## Storage
 
-- The LaCie is retired. Never write to or depend on external drives.
+- Never write to or depend on external drives.
 - Write generated data straight to Hugging Face with `scripts/hf_store.py`: small batch into capped
   local scratch → verify → commit → confirm remote hash → delete local. Never stage bulk data locally.
 - Every write path needs a byte cap and a free-space floor, checked before writing. Write each file
