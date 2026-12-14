@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {publications,hostState,tileSource,ageLabel,publishedTileCount} from '../dashboard/pipeline.mjs';
+import {publications,hostState,tileSource,ageLabel,publishedTileCount,tileFolders,atlasTiles,feedUrl} from '../dashboard/pipeline.mjs';
 import {RegionClient} from '../dashboard/anvil.mjs';
 import {parseViewerParams} from '../dashboard/chunk-viewer.mjs';
 
@@ -11,6 +11,7 @@ const batches=publications([
   {id:revision,date,title:'Generate tiles/v2: 1 tile(s) ../../private: batch 1'},
 ]);
 assert.equal(batches.length,2);assert.equal(batches[0].revision,revision);assert.deepEqual(batches[0].tiles,['-136_68','-130_68']);
+assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/v2: 7 tile(s) 27_30, 1_12 ...: batch 1 (35 files, 3.7 MiB) [hf_store]'}]).map(b=>[b.count,b.tiles]),[[7,['27_30','1_12']]]);
 assert.deepEqual(publications({commits:[]}),[]);assert.throws(()=>publications({oops:[]}),/unavailable/);
 const now=Date.parse(date),status={schema:'earthcraft.pipeline-status.v1',time_utc:date,service:'active'};
 assert.equal(hostState(status,now).state,'recent');
@@ -45,4 +46,17 @@ assert.deepEqual(actual,{count:2,complete:true});assert.equal(pages,2);
 const bounded=await publishedTileCount(revision,async()=>({data:[{type:'directory',path:'tiles/v2/1_2'}],link:`<${countPrefix}?cursor=next>; rel="next"`}));
 assert.deepEqual(bounded,{count:1,complete:false});
 await assert.rejects(publishedTileCount(revision,async()=>({data:[],link:'<https://example.com/>; rel="next"'})),/continuation/);
+// Atlas tiles live in page folders on the newest shard.
+const ledger={pages:{'ec1/b0886/c1074':{state:'complete',tiles:1089,updated_utc:'2026-12-14T16:40:00+00:00'},'ec1/b0886/c1078':{state:'active',tiles:1089,updated_utc:'2026-12-14T17:00:00+00:00'},
+  'ec1/b0001/c0001':{state:'complete',tiles:5,updated_utc:'2026-12-10T00:00:00+00:00'},'ec1/b0002/c0002':{state:'deferred'},'../x':{state:'active'}}};
+assert.deepEqual(tileFolders('27_30',ledger,2),['tiles/v2/27_30','tiles/atlas/v3/ec1/b0886/c1078/27_30','tiles/atlas/v3/ec1/b0886/c1074/27_30']);
+assert.deepEqual(tileFolders('27_30',null),['tiles/v2/27_30']);assert.throws(()=>tileFolders('../x',ledger),/Invalid/);
+assert.deepEqual(atlasTiles(ledger),{pages:2,tiles:1094});
+assert.equal(feedUrl('EricSpencer00/earthcraft-shard-2'),'https://huggingface.co/api/datasets/EricSpencer00/earthcraft-shard-2/commits/main?limit=20');
+const atlasBatch=publications([{id:revision,date,title:'Generate tiles/v2: 1 tile(s) 27_30: batch 1 (5 files) [hf_store]'}])[0];
+const folder='tiles/atlas/v3/ec1/b0886/c1078/27_30',atlasManifest={schema:'earthcraft.generated-tile.v2',tile:'27_30',region:{x:27,z:30},files:[{role:'region',path:`${folder}/region/r.27.30.mcp`,bytes:492464,sha256:'f'.repeat(64)}]};
+const atlasSource=tileSource(atlasManifest,atlasBatch,'27_30',{repo:'EricSpencer00/earthcraft-shard-2',folder});
+assert.equal(atlasSource.base,`https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-2/resolve/${revision}/${folder}/region/`);assert.equal(atlasSource.layout,'flat-packed');
+assert.throws(()=>tileSource(atlasManifest,atlasBatch,'27_30',{folder:'tiles/atlas/v3/../27_30'}),/Invalid/);
+assert.throws(()=>tileSource(atlasManifest,atlasBatch,'27_30'),/unavailable/);
 console.log('Pipeline: publication ordering, invalid data, stale telemetry, pinned tile paths and flat region layout passed');

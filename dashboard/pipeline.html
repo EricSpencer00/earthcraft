@@ -10,7 +10,7 @@
   <link rel="preload" href="./assets/fonts/libre-franklin-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css?v=build-4">
   <link rel="stylesheet" href="./pipeline.css?v=pipeline-1">
-  <script type="module" src="./pipeline.mjs?v=pipeline-2"></script>
+  <script type="module" src="./pipeline.mjs?v=pipeline-3"></script>
 </head>
 <body class="pipeline-page">
   <a class="skip-link" href="#pipeline">Skip to the pipeline</a>
@@ -31,9 +31,9 @@
         <div class="source-links"><a id="tile-manifest" hidden>Tile and source receipts ↗</a><a id="tile-commit" hidden>Publication ↗</a></div>
       </section>
       <aside class="pipeline-side" aria-label="Pipeline activity">
-        <section aria-labelledby="host-heading"><div class="section-heading"><h3 id="host-heading">Worker</h3><span id="worker-state" class="state-label">Checking</span></div><p id="worker-report" class="muted">Waiting for the worker report.</p><dl class="pipeline-metrics"><div><dt>Published v2 tiles on HF</dt><dd id="published-tiles">Checking</dd></div><div><dt>Published in the last hour</dt><dd id="rate-hour">Unavailable</dd></div><div><dt>Published in 24 hours</dt><dd id="rate-day">Unavailable</dd></div><div><dt>Workers</dt><dd id="worker-count">Unavailable</dd></div><div><dt>Free space</dt><dd id="worker-disk">Unavailable</dd></div></dl><p id="published-basis" class="muted">Counting published tile folders, separately from historical work.</p></section>
+        <section aria-labelledby="host-heading"><div class="section-heading"><h3 id="host-heading">Worker</h3><span id="worker-state" class="state-label">Checking</span></div><p id="worker-report" class="muted">Waiting for the worker report.</p><dl class="pipeline-metrics"><div><dt>Published tiles</dt><dd id="published-tiles">Checking</dd></div><div><dt>Published in the last hour</dt><dd id="rate-hour">Unavailable</dd></div><div><dt>Published in 24 hours</dt><dd id="rate-day">Unavailable</dd></div><div><dt>Workers</dt><dd id="worker-count">Unavailable</dd></div><div><dt>Free space</dt><dd id="worker-disk">Unavailable</dd></div></dl><p id="published-basis" class="muted">Counting published tile folders, separately from historical work.</p></section>
         <section class="stages-section" aria-labelledby="stage-heading"><h3 id="stage-heading">Journal work history</h3><ol id="pipeline-stages" class="pipeline-stages"><li>Waiting for the worker journal.</li></ol><p class="muted">Includes work inherited from earlier runs. These are stage completions, not published or playable tile totals. The world map shows a separate saved-world footprint.</p></section>
-        <section class="recent-section" aria-labelledby="recent-heading"><div class="section-heading"><h3 id="recent-heading">Recent publications</h3><a href="https://huggingface.co/datasets/EricSpencer00/earthcraft/commits/main">All ↗</a></div><ol id="recent-publications" class="publication-list"><li>Loading publication history…</li></ol></section>
+        <section class="recent-section" aria-labelledby="recent-heading"><div class="section-heading"><h3 id="recent-heading">Recent publications</h3><a id="all-publications" href="https://huggingface.co/datasets/EricSpencer00/earthcraft/commits/main">All ↗</a></div><ol id="recent-publications" class="publication-list"><li>Loading publication history…</li></ol></section>
       </aside>
     </div>
     <footer class="pipeline-footer"><p id="checked-at">Updates every two minutes while this page is visible.</p><p>Map data © OpenStreetMap contributors, ODbL. LiDAR: USGS 3DEP and county surveys. <a href="https://github.com/EricSpencer00/earthcraft/blob/main/NOTICE">Credits and licences</a>.</p><p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p></footer>

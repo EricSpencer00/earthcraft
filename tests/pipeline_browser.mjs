@@ -23,7 +23,10 @@ try{
   const context=await browser.newContext();
   await context.route('https://huggingface.co/**',async route=>{
     const url=route.request().url();let value;
-    if(url.includes('/commits/main')){if(commitsFail)return route.fulfill({status:503,body:'Unavailable'});value=[batch];}
+    if(url.includes('/api/datasets/EricSpencer00/earthcraft-shard-'))return route.fulfill({status:404,body:'Not found'});
+    if(url.endsWith('/tiles/atlas/v3/ec1/ledger.json'))return route.fulfill({status:404,body:'Not found',headers:{'Access-Control-Allow-Origin':'*'}});
+    if(url.includes('/paths-info/'))value=[{type:'file',path:'tiles/v2/-136_68/tile.json'}];
+    else if(url.includes('/commits/main')){if(commitsFail)return route.fulfill({status:503,body:'Unavailable'});value=[batch];}
     else if(url.endsWith('/status/pipeline.json'))value={...fixture,time_utc:old?new Date(Date.now()-4*3600000).toISOString():now};
     else if(url.endsWith('/tile.json'))value=manifest;
     else if(url.includes('/tree/')&&url.includes('/tiles/v2'))value=[{type:'directory',path:'tiles/v2/-136_68'},{type:'directory',path:'tiles/v2/-130_68'}];
@@ -44,7 +47,7 @@ try{
     const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();assert.deepEqual(axe.violations.map(x=>({id:x.id,nodes:x.nodes.length})),[]);
     await page.screenshot({path:resolve(root,`test-results/pipeline-${name}.png`),fullPage:true});
   }
-  old=true;await page.locator('#pipeline-refresh').click();await expect(page.locator('#worker-state')).toHaveText('Older report');
+  old=true;await page.locator('#pipeline-refresh').click();await expect(page.locator('#worker-state')).toHaveText('Older report');await expect(page.locator('#rate-day')).toHaveText('Unavailable');
   commitsFail=true;await page.locator('#pipeline-refresh').click();await expect(page.locator('#pipeline-error')).toContainText('could not be loaded');await expect(page.locator('#tile-id')).toHaveText('-136_68');
   assert.deepEqual(problems,[]);console.log('Pipeline browser: desktop/mobile, accessibility, stale reports, feed failure, pinned preview and unchanged-tile caching passed');
 }finally{await browser.close();await new Promise(done=>server.close(done));}
