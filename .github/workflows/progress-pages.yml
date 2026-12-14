@@ -16,7 +16,7 @@ on:
       - tests/pipeline_browser.mjs
       - .github/workflows/progress-pages.yml
   schedule:
-    - cron: '17 9 * * *'  # daily: refreshes the map's copy of the dataset status (scripts/site_cache.py)
+    - cron: '35 * * * *'  # hourly, after the atlas run: refreshes the map's copy of the dataset status (scripts/site_cache.py)
   workflow_dispatch:
 
 permissions:
