@@ -79,6 +79,7 @@ MAX_LAYER = 4              # layer 4 tops out at 10,222 m: Everest with its head
 LAYER_FLOOR_MARGIN_M = 64  # below the lowest sampled ground in a raised layer (sampling misses valley floors)
 SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
 TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
+TERRAIN_VERSION = 'bilinear-v1'  # terrain model of a built page; older pages (nearest-pixel terraces) are rebuilt
 SEA_M = -2.0               # a tile whose every sample is below this is sea: Minecraft generates it
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
@@ -169,6 +170,8 @@ def done(entry):
     """A page that needs no more work; a page deferred only for height is retried in a raised layer."""
     if entry.get('state') == 'deferred' and HEIGHT_DEFERRAL in str(entry.get('reason', '')):
         return False
+    if entry.get('state') == 'complete' and entry.get('terrain') != TERRAIN_VERSION:
+        return False  # built before the current terrain model: rebuilt in place, newest shard wins
     return entry.get('state') in DONE_STATES
 
 
@@ -312,7 +315,7 @@ def plan_page(address, cache, *, seed=None):
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
             'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
-            'water': atlas_water.VERSION, 'sea_level_y': frame['vertical_offset_m'],
+            'water': atlas_water.VERSION, 'terrain': TERRAIN_VERSION, 'sea_level_y': frame['vertical_offset_m'],
             'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),
                       'step_m': LAYER_STEP_M},
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
@@ -396,6 +399,18 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
     published = read_json(dataset, f'{root}/plan.json')
     if published is not None:
         plan = published
+        if plan.get('terrain') != TERRAIN_VERSION or plan.get('water') != atlas_water.VERSION:
+            # An older page being rebuilt: the new plan hash makes its published tiles ineligible for
+            # adoption, so every tile is built again with the current terrain and water models.
+            plan = {**plan, 'terrain': TERRAIN_VERSION, 'water': atlas_water.VERSION}
+            upgrade = Path(scratch) / 'plan-upgrade'
+            shutil.rmtree(upgrade, ignore_errors=True)
+            upgrade.mkdir(parents=True)
+            (upgrade / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+            publish(upgrade, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+            shutil.rmtree(upgrade, ignore_errors=True)
+            log(json.dumps({'event': 'atlas_page_plan_upgraded', 'page': address.id, 'terrain': TERRAIN_VERSION}),
+                flush=True)
         remote = dataset.info([f'{root}/indexes/{WAY_INDEX}.sqlite', f'{root}/indexes/{WAY_INDEX}.json'])
         if len(remote) == 2:
             for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
@@ -630,7 +645,8 @@ def run(args, log=print):
         if states and unfinished == 0:
             failed = states.get('failed', 0)
             record_page(ledger, address, {'state': 'complete', 'tiles': len(plan['tiles']),
-                                          'failed_stages': failed, 'water': plan.get('water')})
+                                          'failed_stages': failed, 'water': plan.get('water'),
+                                          'terrain': plan.get('terrain')})
             log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed}), flush=True)
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             shutil.rmtree(control, ignore_errors=True)

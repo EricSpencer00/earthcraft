@@ -79,8 +79,10 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   width, so banks never sit below the water; depth is 2 m for rivers and canals, 1 m otherwise.
 - **WorldCover water** (class 80) the map layers leave dry, in patches of at least 100 cells, takes
   the same local-minimum level, 1 m deep: unmapped ponds, river reaches and shore gaps.
-- Pages completed before `sea-level-v2` keep their published tiles. Their plans carry the old water
-  model, so they are not reselected; new pages get the current water.
+- Pages built before the current `TERRAIN_VERSION` (nearest-pixel terraces, and for some no or older water) are
+  reselected and rebuilt in place. The runner upgrades the published plan, which changes the plan hash so old
+  tiles are not adopted, and the rebuilt tiles land in the newest shard, which readers prefer. Old tiles stay
+  visible until their page is rebuilt.
 - Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
   a water surface block instead of stone.
 
@@ -91,6 +93,10 @@ down to 9 (values below −11,000 m ignored) when it is more than 300 m from tha
 sea level and more than 50 m deeper than it. Seven zooms outvote three corrupt ones. Counts are in
 `sources.json` (`elevation_coarser_zoom_cells`, `water.terrain_repaired_cells`). Chicago terrain
 is unchanged and still refuses missing data.
+
+Terrain sampling: Terrarium zoom 15 is interpolated bilinearly between pixel centres where the four corners agree
+within 50 m, so ~4 m source pixels do not show as terraces on the 1 m grid. Cliffs and corrupt pixels stay nearest.
+A tile under 50% interpolated is rejected.
 
 Known limit: the Caspian and other below-sea-level water mapped as coastline gets a 0 m surface.
 
