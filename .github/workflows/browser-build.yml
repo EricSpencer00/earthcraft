@@ -162,6 +162,8 @@ jobs:
               for candidate, entry in sorted(ledger.get('pages', {}).items()):
                   if entry.get('state') not in ('active', 'complete'):
                       continue
+                  if entry.get('state') == 'complete' and entry.get('terrain') != atlas_page.TERRAIN_VERSION:
+                      continue  # built before the current terrain model: waiting to be rebuilt
                   root = atlas_page.page_root(atlas_page.parse_page(candidate))
                   for repo in hub.repos:
                       raw = hub.get(f'{browser_build.HUB}/api/datasets/{repo}/tree/main/{root}')
