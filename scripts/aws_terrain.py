@@ -115,6 +115,59 @@ def fetch_tile(cache,zoom,x,y):
     return path,record
 
 
+SMOOTH_STEP_M=50  # corners further apart than this stay nearest: a cliff or a corrupt pixel, never blended
+
+
+def tile_continuous(lon,lat,zoom=15):
+    """Fractional pixel coordinates at pixel centres: integer values sit on a pixel's centre."""
+    lon,lat=np.asarray(lon),np.asarray(lat)
+    count=256*2**zoom
+    return ((lon+180)/360*count-0.5,(1-np.arcsinh(np.tan(np.deg2rad(lat)))/np.pi)/2*count-0.5)
+
+
+def bilinear(lons,lats,nearest,cache,assets,zoom=15):
+    """Interpolate Terrarium between pixel centres so ~4 m source pixels stop showing as terraces.
+
+    Interpolation is used only where the four corner pixels are valid and within SMOOTH_STEP_M of
+    each other; everywhere else the nearest pixel stands, so a corrupt pixel never bleeds into its
+    neighbours."""
+    fx,fy=tile_continuous(lons,lats,zoom)
+    count=256*2**zoom
+    x0,y0=np.floor(fx).astype(np.int64),np.floor(fy).astype(np.int64)
+    wx,wy=fx-x0,fy-y0
+    corners=[]
+    for dy in (0,1):
+        for dx in (0,1):
+            cx,cy=(x0+dx)%count,np.clip(y0+dy,0,count-1)
+            values=np.full(cx.shape,np.nan)
+            for tx,ty in np.unique(np.column_stack(((cx//256).ravel(),(cy//256).ravel())),axis=0):
+                path,record=fetch_tile(cache,zoom,int(tx),int(ty))
+                with Image.open(path) as image:grid=decode(np.asarray(image))
+                chosen=(cx//256==tx)&(cy//256==ty)
+                values[chosen]=grid[cy[chosen]%256,cx[chosen]%256]
+                if not any(a.get('url')==record['url'] for a in assets):assets.append({**record,'cache_path':str(path.resolve())})
+            corners.append(values)
+    c00,c10,c01,c11=corners
+    stack=np.stack(corners)
+    valid=np.isfinite(stack).all(0)&(stack>-11000).all(0)
+    with np.errstate(invalid='ignore'):
+        flat=(np.nanmax(stack,0)-np.nanmin(stack,0))<=SMOOTH_STEP_M
+        smooth=(c00*(1-wx)*(1-wy)+c10*wx*(1-wy)+c01*(1-wx)*wy+c11*wx*wy)
+    use=valid&flat&np.isfinite(nearest)
+    return np.where(use,smooth,nearest),int(use.sum())
+
+
+MIN_INTERPOLATED=0.5
+
+
+def check_interpolated(meta,size):
+    """Refuse an atlas tile whose terrain is still nearest-pixel terraces or mostly cliffs/corrupt pixels."""
+    cells=meta.get('elevation_interpolated_cells')
+    if cells is None or cells<MIN_INTERPOLATED*size*size:
+        raise ValueError(f'Atlas terrain rejected: {cells} of {size*size} cells interpolated; '
+                         f'need at least {MIN_INTERPOLATED:.0%} (nearest-pixel terraces are not 1 block = 1 m terrain)')
+
+
 def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=()):
     destination=Path(destination);cache=Path(cache or ROOT/'runs/aws-terrain-cache')
     if destination.exists():raise FileExistsError(destination)
@@ -148,6 +201,9 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=(
         patch=elevation[missing];patch[good]=values[good];elevation[missing]=patch;filled+=int(good.sum())
     if not np.isfinite(elevation).all() or (elevation<=-32768).any():
         raise ValueError('Missing terrain observations; refusing invented fill')
+    smoothed=0
+    if fallback_zooms:  # atlas pages: interpolate instead of nearest; Chicago keeps nearest
+        elevation,smoothed=bilinear(lons,lats,elevation,cache,assets)
     destination.mkdir(parents=True)
     raster=destination/'elevation.tif'
     with rasterio.open(raster,'w',driver='GTiff',width=size,height=size,count=1,dtype='float32',
@@ -161,18 +217,20 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=(
         rasters_sha256=digest(destination/'rasters.npz'),
         elevation_range_m=[float(elevation.min()),float(elevation.max())],
         elevation_source='Mapzen Terrain Tiles on AWS',elevation_assets=assets,
-        **({'elevation_coarser_zoom_cells':filled,'elevation_fallback_zooms':list(fallback_zooms)} if fallback_zooms else {}),
+        **({'elevation_coarser_zoom_cells':filled,'elevation_fallback_zooms':list(fallback_zooms),
+            'elevation_interpolated_cells':smoothed} if fallback_zooms else {}),
         elevation_resolution='Zoom-15 tile sampling; upstream varies; output sampling does not establish accuracy',
         elevation_vertical_datum='Mixed upstream sources; per-tile vertical datum unverified',
         elevation_source_pixel_spacing_m_approx=float(np.cos(np.deg2rad(lat))*2*np.pi*6378137/(256*2**15)),
         elevation_source_native_resolution_m=None,
-        resampling='Nearest source pixel at each metre-cell geographic centre; no smoothing or height compression',
+        resampling=('Bilinear between source pixel centres where the four corners agree within %d m, else nearest; no height compression'%SMOOTH_STEP_M if fallback_zooms else 'Nearest source pixel at each metre-cell geographic centre; no smoothing or height compression'),
         cover_source='Not acquired; neutral stone presentation',cover_native_resolution_m=None,
         cover_classes={'0':size*size},buildings_available=False,inference_used=False,
         attribution_url=ATTRIBUTION,source_documentation=SOURCE_DOC,format_documentation=FORMAT,
         source_accuracy_verified=False,
         missing_layers=['building observations','ground cover','facade imagery','water-surface semantics'],
         purpose='Terrain-only source proof, not a populated or complete geographic reconstruction')
+    if fallback_zooms:check_interpolated(meta,size)
     (destination/'sources.json').write_text(json.dumps(meta,indent=2))
     print(json.dumps({'source':str(destination),'tiles':len(assets),'cached_asset_bytes':sum(a['bytes'] for a in assets),
         'elevation_range_m':meta['elevation_range_m'],'sample_spacing_m_approx':meta['elevation_source_pixel_spacing_m_approx'],
