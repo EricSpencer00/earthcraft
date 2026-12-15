@@ -149,6 +149,7 @@ jobs:
           PYTHONPATH=scripts python - <<'PY'
           import json, os, re
           import atlas_page, browser_build
+          from chicago_tiles import digest
           hub = browser_build.HubReader()
           page, tile = os.environ.get('PAGE'), os.environ.get('TILE')
           if not (page and tile):
@@ -167,15 +168,33 @@ jobs:
                       names = [row['path'].rsplit('/', 1)[-1] for row in json.loads(raw or '[]') if row['type'] == 'directory']
                       tiles = sorted(name for name in names if re.fullmatch(r'-?\d+_-?\d+', name))
                       if tiles:
-                          page, tile = candidate, tiles[len(tiles) // 2]
-                          print(repo, candidate, len(tiles), 'tiles listed; picked', tile)
-                          break
+                          # Only a tile built with the page's current plan: older tiles (nearest-pixel
+                          # terrain) legitimately differ from what the current code builds.
+                          try:
+                              plan = json.loads(hub.find(f'{root}/plan.json')[1])
+                          except Exception:
+                              continue
+                          step = max(1, len(tiles) // 6)
+                          for name in tiles[len(tiles) // 2::step] + tiles[:len(tiles) // 2:step]:
+                              try:
+                                  manifest = json.loads(hub.find(f'{root}/{name}/tile.json')[1])
+                              except Exception:
+                                  continue
+                              if manifest.get('plan_sha256') == digest(plan):
+                                  page, tile = candidate, name
+                                  print(repo, candidate, len(tiles), 'tiles listed; picked', tile)
+                                  break
+                          if tile:
+                              break
                   if tile:
                       break
+          if not tile:
+              print('no tile built with its current page plan yet; the rebuild is still in progress')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f'page={page}\ntile={tile}\n')
           PY
       - name: Mean texture colours from the official client jar
+        if: steps.pick.outputs.tile != ''
         run: |
           mkdir -p out
           PYTHONPATH=scripts python - <<'PY'
@@ -191,29 +210,34 @@ jobs:
           # The site ships this palette (dashboard/py/texture-palette.json); it must match the jar's.
           python -c "import json,sys; sys.exit(json.load(open('out/palette.json'))!=json.load(open('dashboard/py/texture-palette.json')))"
       - name: Build natively
+        if: steps.pick.outputs.tile != ''
         run: |
           set -o pipefail
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.pick.outputs.page }}" \
             --tile "${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
             --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Fetch the published tile
+        if: steps.pick.outputs.tile != ''
         run: |
           PYTHONPATH=scripts python scripts/browser_build.py published --page "${{ steps.pick.outputs.page }}" \
             --tile "${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
           PYTHONPATH=scripts python scripts/browser_build.py chunks out/published/region/*.mcp | tee -a out/published.txt
       - name: Build in Pyodide
+        if: steps.pick.outputs.tile != ''
         run: |
           set -o pipefail
           /usr/bin/time -v node --max-old-space-size=8192 tests/pyodide_parity.mjs build --page "${{ steps.pick.outputs.page }}" \
             --tile "${{ steps.pick.outputs.tile }}" --cache cache --palette out/palette.json \
             --export out/pyodide-tile 2> >(tee out/pyodide-time.txt >&2) | tee out/pyodide-build.txt
       - name: Run the gateway's upload checks on both builds
+        if: steps.pick.outputs.tile != ''
         run: |
           for build in native pyodide; do
             node tests/gateway_tile_check.mjs "out/$build-tile" "${{ steps.pick.outputs.page }}" \
               "${{ steps.pick.outputs.tile }}" native/control/plan.json
           done
       - name: Build in Chromium with the site's tile worker
+        if: steps.pick.outputs.tile != ''
         run: |
           npm install --no-save --package-lock=false @playwright/test@1.58.2
           npx playwright install --with-deps chromium
@@ -248,7 +272,7 @@ jobs:
           PY
           grep -h -E "Maximum resident|Elapsed" out/*-time.txt || true
       - uses: actions/upload-artifact@v5
-        if: always()
+        if: always() && steps.pick.outputs.tile != ''
         with:
           name: browser-build-tile
           path: out/
