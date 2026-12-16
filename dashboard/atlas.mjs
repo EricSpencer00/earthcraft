@@ -104,3 +104,17 @@ export function locate(lon,lat){
   const x=easting-envelope.west,z=envelope.north-northing,tx=Math.floor(x/TILE_M),tz=Math.floor(z/TILE_M);
   return {...result,envelope,x,z,tile:{tx,tz,id:`${tx}_${tz}`}};
 }
+
+// Inverse of pageProjection: page metres to WGS84, by Newton steps from the page centre (sub-millimetre).
+export function pageInverse(address){
+  const forward=pageProjection(address),b=pageBounds(address),d=1e-5;
+  return (x,y)=>{
+    let lon=b.center_longitude,lat=b.center_latitude;
+    for(let i=0;i<6;i++){
+      const [fx,fy]=forward(lon,lat),[ax,ay]=forward(lon+d,lat),[bx,by]=forward(lon,lat+d);
+      const j11=(ax-fx)/d,j21=(ay-fy)/d,j12=(bx-fx)/d,j22=(by-fy)/d,det=j11*j22-j12*j21,ex=x-fx,ey=y-fy;
+      lon+=(j22*ex-j12*ey)/det;lat+=(-j21*ex+j11*ey)/det;
+    }
+    return [lon,lat];
+  };
+}
