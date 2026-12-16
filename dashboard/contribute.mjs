@@ -5,7 +5,8 @@ const BASE='curl -fsSL https://ericspencer.us/earthcraft/contribute.sh | sh';
 export const command=tiles=>tiles?`${BASE} -s -- --tiles ${tiles}`:BASE;
 
 // Plan size is every tile the journal knows (complete + pending + running in any one stage).
-export function tilesLeft(status){
+export function tilesLeft(status,now=Date.now()){
+  if(!(now-Date.parse(status?.time_utc)<=86400000))return null;  // an old report is not a current count
   const stage=status?.journal?.['0'],detailed=status?.detailed_tiles?.count;
   if(!stage||!Number.isFinite(detailed))return null;
   const plan=['complete','pending','running','failed'].reduce((sum,key)=>sum+(Number(stage[key])||0),0);
