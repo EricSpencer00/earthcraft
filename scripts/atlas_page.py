@@ -314,6 +314,8 @@ def plan_page(address, cache, *, seed=None):
                      'by Minecraft at sea level; the halo belongs to neighbouring pages',
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
             'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
+            # No footprint index: the way index already holds Overture's buildings theme with its heights
+            # (regional_generate.building_provenance); the LQ footprint supplement would duplicate them.
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
             'water': atlas_water.VERSION, 'terrain': TERRAIN_VERSION, 'sea_level_y': frame['vertical_offset_m'],
             'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),

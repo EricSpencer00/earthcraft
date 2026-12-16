@@ -154,6 +154,27 @@ def select_ways(readers, tile, frame):
     return [unique[key] for key in sorted(unique)]
 
 
+def building_provenance(ways, estimates, inputs):
+    """Counts and source of the tile's building footprints for sources.json.
+
+    An atlas page's way index (overture_ways.py) carries Overture's whole buildings theme, so its
+    building ways already are the Overture footprints with Overture heights where measured. A
+    separate footprint index (regional_footprints.py, the LQ supplement) would add the same
+    buildings again with a 6 m presentation height, so atlas plans have none."""
+    from osm_json_to_kml import building_tag
+    import overture_ways
+    buildings = {way['id'] for way in ways if building_tag(way['tags'])}
+    estimated = {entry['osm_way'] for entry in estimates if 'height' in entry['derived_attributes']} & buildings
+    record = {'building_ways': len(buildings), 'measured_height_building_ways': len(buildings) - len(estimated)}
+    releases = sorted({(entry.get('source_stat') or {}).get('release') for entry in inputs
+                       if str(entry.get('source_file', '')).startswith('overture:')} - {None})
+    if releases:
+        record.update(building_footprint_source='Overture Maps buildings theme (building, building_part), release '
+                      + ', '.join(releases) + ', in the page way index; heights as published by Overture',
+                      overture_license=overture_ways.LICENSE, overture_attribution=overture_ways.ATTRIBUTION_URL)
+    return record
+
+
 def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
@@ -187,7 +208,8 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
         purpose='Regional LQ coverage; separate measured scan upgrade receipts',
         osm_license='ODbL 1.0; OpenStreetMap contributors',
         osm_inputs=[reader.identity for reader in readers],
-        missing_layers=['multipolygon relations', 'complete land cover', 'facade photography'])
+        missing_layers=['multipolygon relations', 'complete land cover', 'facade photography'],
+        **building_provenance(ways, estimates, [reader.identity for reader in readers]))
     if footprint_index is not None:  # Overture fills buildings OSM has not mapped (most of the suburbs)
         from regional_footprints import crop as footprint_crop
         meta['lq_footprint_receipt'] = footprint_crop(footprint_index, meta, source/'lq-footprints.geojson')

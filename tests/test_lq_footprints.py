@@ -43,4 +43,29 @@ class SupplementalBuildingTests(unittest.TestCase):
         self.assertFalse((result[0]['mask']&result[1]['mask']).any())
 
 
+
+class BuildingProvenanceTests(unittest.TestCase):
+    """Atlas way indexes carry Overture's buildings theme; sources.json says so (issue #147)."""
+    def test_overture_way_index_buildings_are_counted_with_measured_heights(self):
+        from regional_generate import building_provenance
+        import overture_ways
+        ways=[{'id':'a','tags':{'building':'office','height':'443.2'}},
+              {'id':'b','tags':{'building:part':'yes','height':'6'}},
+              {'id':'r','tags':{'highway':'primary','width':'9'}}]
+        estimates=[{'osm_way':'b','derived_attributes':{'height':{'metres':6,'measured':False}}},
+                   {'osm_way':'r','derived_attributes':{'width':{'metres':9,'measured':False}}}]
+        inputs=[{'source_file':'overture:2026-11-18.0','source_stat':{'release':'2026-11-18.0'}}]
+        record=building_provenance(ways,estimates,inputs)
+        self.assertEqual((record['building_ways'],record['measured_height_building_ways']),(2,1))
+        self.assertIn('Overture Maps buildings theme',record['building_footprint_source'])
+        self.assertIn('2026-11-18.0',record['building_footprint_source'])
+        self.assertEqual(record['overture_license'],overture_ways.LICENSE)
+
+    def test_osm_extracts_record_counts_without_an_overture_source(self):
+        from regional_generate import building_provenance
+        record=building_provenance([{'id':1,'tags':{'building':'yes','height':'6'}}],[],
+                                   [{'source_file':'illinois-latest.osm.pbf','source_stat':{'size':1}}])
+        self.assertEqual(record,{'building_ways':1,'measured_height_building_ways':1})
+
+
 if __name__=='__main__':unittest.main()
