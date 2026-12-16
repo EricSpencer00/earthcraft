@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from metric_world import check_output_capacity, packed, region_write, select_spawn_cell, paint_building
-from verify_metric_world import point_provenance_matches, preview_spawn_safe
+from verify_metric_world import mapped_building_cells, point_provenance_matches, preview_spawn_safe
 from inspect_world import chunks
 from osm_json_to_kml import convert
 
@@ -119,6 +119,14 @@ class MetricWorldTests(unittest.TestCase):
         below = np.zeros((32, 16, 16), np.uint8)
         paint_building(below, ground, 96, {'low': 40, 'high': 60, 'block': 9}, wall, cap)
         self.assertEqual(int(np.count_nonzero(below == 9)), 0)
+
+    def test_mapped_footprints_count_as_building_cells(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world=Path(tmp)
+            self.assertEqual(mapped_building_cells(world),0)
+            mask=np.zeros((512,512),bool);mask[10:20,30:50]=True
+            np.savez(world/'mapped-building-tops.npz',top_y=np.full((512,512),40,np.int32),mask=mask)
+            self.assertEqual(mapped_building_cells(world),200)
 
 
 if __name__=='__main__':
