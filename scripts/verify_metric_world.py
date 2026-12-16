@@ -25,6 +25,19 @@ def point_provenance_matches(world, declared_hash):
     return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest()==declared_hash
 
 
+def mapped_building_cells(world):
+    """Footprint cells of the mapped building tops layer (0 when the tile has none).
+
+    Atlas tiles from OSM/Overture footprints write this layer and no styled
+    building-layer.json, so the styled-shell counter stays 0 for them.
+    """
+    path = Path(world)/'mapped-building-tops.npz'
+    if not path.is_file():
+        return 0
+    with np.load(path) as mapped:
+        return int(mapped['mask'].sum())
+
+
 def preview_spawn_safe(volume, support_index, z, x, ids, declared_safe):
     """Verify the explicit preview-spawn contract for an isolated tile.
 
@@ -210,6 +223,7 @@ def verify(world):
         'sampled_roof_cells':roof_checks,
         'observed_3d_voxels':point_checks,
         'derived_building_cells':derived_checks,
+        'mapped_building_cells':mapped_building_cells(world),
         'classified_road_ground_cells':road_checks,
         'top_y_range':[int(tops.min()),int(tops.max())],
         'game_load_verified':False,'appearance_verified':False}
