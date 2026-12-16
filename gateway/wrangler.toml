@@ -3,6 +3,9 @@
 name = "earthcraft-gateway"
 main = "src/worker.mjs"
 compatibility_date = "2026-11-01"
+# Same origin as the site; the workers.dev address keeps working too.
+workers_dev = true
+routes = [{ pattern = "ericspencer.us/earthcraft/api/*", zone_name = "ericspencer.us" }]
 
 [vars]
 ALLOWED_ORIGINS = "https://ericspencer.us"
