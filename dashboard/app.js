@@ -90,6 +90,7 @@ function renderDetailCount(){
     }
     const parts=[document.createTextNode('Tiles:')];
     for(const [level,label] of LIVE_LEVELS){
+      if(!value[level])continue;  // an empty category is noise
       const item=document.createElement('span'),swatch=document.createElement('i');
       swatch.className='lvl-'+level;swatch.setAttribute('aria-hidden','true');
       item.append(swatch,label+' '+number(value[level]));parts.push(item);
@@ -516,7 +517,7 @@ function setLayer(layer){
     const complete=atlas.appearance_done;
     setMapMessage(number(complete)+' cells with surface detail · '+number(atlas.area.tiles)+' in total');
   }else if(layer==='detail'&&atlas?.source==='published'){
-    setMapMessage(live()?'New tiles over the original world':hasDetail()?'Detail level of each 512 m tile':'Detail levels are not available yet');
+    setMapMessage(live()?'Chicago tiles by detail':hasDetail()?'Detail level of each 512 m tile':'Detail levels are not available yet');
   }else if(atlas)renderAtlas();
 }
 
