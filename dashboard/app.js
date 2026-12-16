@@ -3,8 +3,10 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-3';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-1';
+import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-4';
+import {pageInverse,pageRoot} from './atlas.mjs?v=atlas-2';
+import {address as pageAddress} from './atlas-progress.mjs?v=progress-2';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-2';
 import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
 
 const $=id=>document.getElementById(id);
@@ -213,12 +215,39 @@ function drawAtlasPages(){
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=['match',['get','state'],'building',color('amber'),color('green')];
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
-  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':.28}},labels);
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.28}},labels);
+  geoMap.addSource('atlas-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  geoMap.addLayer({id:'atlas-tiles-fill',type:'fill',source:'atlas-tiles',minzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.45,'fill-outline-color':'#ffffff'}},labels);
+  geoMap.on('moveend',drawPageTiles);drawPageTiles();
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':1}},labels);
   // Zoomed out, a 16 km page is under a pixel: draw each built page as a dot until its outline shows.
   geoMap.addSource('atlas-dots',{type:'geojson',data:dots});
   geoMap.addLayer({id:'atlas-dots',type:'circle',source:'atlas-dots',maxzoom:8,
     paint:{'circle-color':fill,'circle-radius':['interpolate',['linear'],['zoom'],1,3,7,6],'circle-stroke-color':'#ffffff','circle-stroke-width':1}});
+}
+// Zoomed in, each page in view shows its real 512 m tiles (from its plan), the same scale as Chicago's cells.
+const TILE_ZOOM=10,planTiles=new Map();let tileDrawPending=false;
+async function pageTiles(id,state){
+  if(planTiles.has(id))return planTiles.get(id);
+  const job=(async()=>{
+    const address=pageAddress(id),plan=(await atlasData.json(`${pageRoot(address)}/plan.json`)).data,inverse=pageInverse(address);
+    return (plan.tiles||[]).map(t=>({type:'Feature',properties:{state,tile:t.id},geometry:{type:'Polygon',coordinates:[[
+      inverse(t.west,t.north),inverse(t.west+512,t.north),inverse(t.west+512,t.north-512),inverse(t.west,t.north-512),inverse(t.west,t.north)]]}}));
+  })().catch(()=>{planTiles.delete(id);return [];});
+  planTiles.set(id,job);return job;
+}
+function drawPageTiles(){
+  if(tileDrawPending||!geoMap||!atlasProgress||geoMap.getZoom()<TILE_ZOOM||!geoMap.getSource('atlas-tiles'))return;
+  tileDrawPending=true;
+  requestAnimationFrame(async()=>{
+    const view=geoMap.getBounds(),inView=atlasProgress.pages.features.filter(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];
+      return e>=view.getWest()&&w<=view.getEast()&&n>=view.getSouth()&&s<=view.getNorth();});
+    const c=view.getCenter(),near=f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return ((w+e)/2-c.lng)**2+((s+n)/2-c.lat)**2;};
+    inView.sort((a,b)=>near(a)-near(b));inView.length=Math.min(inView.length,16);  // nearest pages first
+    const tiles=(await Promise.all(inView.map(f=>pageTiles(f.properties.id,f.properties.state)))).flat();
+    geoMap.getSource('atlas-tiles')?.setData({type:'FeatureCollection',features:tiles});
+    tileDrawPending=false;
+  });
 }
 // The map opens on everything built (Chicago and the whole-Earth pages) until the visitor moves it.
 let mapMoved=false;

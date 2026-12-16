@@ -322,7 +322,7 @@ try{
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
   // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
   // tests/tile_worker_browser.mjs runs the real one. The gateway is faked: it answers with a pull request.
-  const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-1');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
+  const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-2');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
