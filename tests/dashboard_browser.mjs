@@ -44,7 +44,7 @@ const server=createServer(async(req,res)=>{
       body=await readFile(filename);
     }
     res.writeHead(200,{'Content-Type':mime[extname(filename)]||'application/octet-stream',
-      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://tiles.openfreemap.org https://huggingface.co https://nominatim.openstreetmap.org; img-src 'self' data: blob: https://tiles.openfreemap.org; worker-src 'self' blob:; frame-ancestors 'none'"});
+      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://ericspencer.us https://tiles.openfreemap.org https://huggingface.co https://nominatim.openstreetmap.org; img-src 'self' data: blob: https://tiles.openfreemap.org; worker-src 'self' blob:; frame-ancestors 'none'"});
     res.end(body);
   }catch{res.writeHead(404);res.end('Not found');}
 });
@@ -321,13 +321,15 @@ try{
   await expect(search.locator('#search-open')).toBeHidden();
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
   // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
-  // tests/tile_worker_browser.mjs runs the real one. With no gateway configured nothing is uploaded.
+  // tests/tile_worker_browser.mjs runs the real one. The gateway is faked: it answers with a pull request.
   const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-1');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
   const uploads=[];
-  await search.route('**/v1/tiles',route=>{uploads.push(route.request().url());return route.abort();});
+  const PR='https://huggingface.co/datasets/EricSpencer00/earthcraft/discussions/1';
+  await search.route('**/v1/tiles',route=>{uploads.push(route.request().url());
+    return route.fulfill({status:201,headers:cors,body:JSON.stringify({pull_request:PR})});});
   await search.evaluate(()=>{
     window.builds=[];
     window.Worker=class{constructor(url){window.builds.push(String(url));}
@@ -339,12 +341,12 @@ try{
   await search.locator('#location-query').press('Enter');
   await expect(search.locator('#search-build')).toBeVisible();
   await search.locator('#search-build').click();
-  await expect(search.locator('#search-status')).toHaveText(/^Built Lagos Island, Lagos in your browser \(1024 chunks\)\. Uploads open once the contribution service is running\.$/);
+  await expect(search.locator('#search-status')).toHaveText('Thank you. Your tile is waiting for its check: '+PR);
   await expect(search.locator('#search-build')).toBeHidden();
   const builds=await search.evaluate(()=>window.builds);
   assert.match(builds[0],/tile-worker\.mjs\?v=/);
   assert.deepEqual(builds[1],{page:lagos.id,tile:lagos.tile,revision:'site'});
-  assert.deepEqual(uploads,[],'no upload without a configured gateway');
+  assert.deepEqual(uploads,['https://ericspencer.us/earthcraft/api/v1/tiles'],'one upload to the gateway');
   const a11y=await new AxeBuilder({page:search}).include('.location-search').analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
   await search.close();
