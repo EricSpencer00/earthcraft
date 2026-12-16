@@ -20,7 +20,7 @@ assert.equal(calls[0].url,`${G}/v1/pages`);assert.equal(calls[0].init.credential
 assert.deepEqual(JSON.parse(calls[0].init.body),{page:'ec1/b0376/c0680',lonlat:[3.39,6.45]});
 await assert.rejects(requestPlan({page:'ec1/b0001/c0001',gateway:G,fetch}),/Polar pages/);
 await assert.rejects(requestPlan({page:'ec1/b0376/c0680',gateway:'',fetch}),/not running/);
-assert.deepEqual(await contributeTile({page:'p',tile:'t',files:{}}),{status:'not-configured'});
+assert.deepEqual(await contributeTile({page:'p',tile:'t',files:{},gateway:''}),{status:'not-configured'});
 const sent=await contributeTile({page:'ec1/b0376/c0680',tile:'1_1',files:{'tile.json':new Uint8Array(2)},gateway:G,fetch});
 assert.equal(sent.status,'sent');assert.equal(calls.at(-1).url,`${G}/v1/tiles`);
 console.log('contribute tile passed');

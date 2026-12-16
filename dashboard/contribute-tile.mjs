@@ -1,7 +1,7 @@
 // Builds a missing atlas tile in this browser (tile-worker.mjs) and sends it to the Earthcraft
 // gateway, which checks it and opens a pull request on the dataset (gateway/README.md). The
 // browser never holds a dataset token; the gateway does.
-export const GATEWAY_URL='';  // the deployed gateway, e.g. https://earthcraft-gateway.<account>.workers.dev
+export const GATEWAY_URL='https://ericspencer.us/earthcraft/api';  // gateway/ (Cloudflare Worker on the site's zone)
 export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
 // Which tiles a visitor may build: the page is planned (its plan and map index are published) and the
 // tile is in the plan but not on the dataset; or the page is not planned yet and the gateway can have
