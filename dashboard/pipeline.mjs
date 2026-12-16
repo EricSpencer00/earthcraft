@@ -1,5 +1,5 @@
-// Public metadata only. Publication history and host telemetry have independent clocks.
-// Publications go to the newest dataset shard (scripts/hf_store.py); the host report stays on the base.
+// Public metadata only: the publication feed and the atlas page ledger.
+// Publications go to the newest dataset shard (scripts/hf_store.py).
 import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-3';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
@@ -7,8 +7,8 @@ const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const PAGE=/^ec1\/b\d{4}\/c\d{4}$/;
 const root=repo=>`${HUB}/datasets/${repo}`;
-export const feedUrl=repo=>`${HUB}/api/datasets/${repo}/commits/main?limit=20`;
-export const STATUS_URL=`${root(REPO)}/resolve/main/status/pipeline.json`;
+export const feedUrl=repo=>`${HUB}/api/datasets/${repo}/commits/main?limit=100`;
+export const STALL_MS=90*60000;
 
 // Folders that can hold a batch's tile: the Chicago frame, then the atlas pages the ledger touched last.
 export function tileFolders(tile,ledger,pages=6){
@@ -37,12 +37,19 @@ export function publications(value){
   }).sort((a,b)=>b.at-a.at);
 }
 
-export function hostState(status,now=Date.now()){
-  const at=Date.parse(status?.time_utc),age=now-at;
-  if(status?.schema!=='earthcraft.pipeline-status.v1'||!Number.isFinite(age)||age< -300000)return {state:'unknown',label:'Unavailable'};
-  if(age>90*60000)return {state:'stale',label:'Older report',at};
-  if(status.service!=='active')return {state:'stopped',label:'Reported '+String(status.service||'unknown'),at};
-  return {state:'recent',label:'Reported active',at};
+// Publishing or stalled, from the publication feed alone: tiles in the last hour and the newest batch.
+export function pace(batches,now=Date.now(),whole=false){
+  if(!batches.length)return {state:'unknown',label:'No publications',hour:0,complete:false};
+  const hour=batches.filter(b=>now-b.at<=3600000).reduce((sum,b)=>sum+b.count,0);
+  const complete=whole||now-batches[batches.length-1].at>3600000;  // the feed is whole or reaches back past the hour
+  return now-batches[0].at>STALL_MS?{state:'stale',label:'Stalled',hour,complete}:{state:'recent',label:'Publishing',hour,complete};
+}
+// The page being built now and its share of finished stages, from the ledger.
+export function activePage(ledger){
+  const [id,entry]=Object.entries(ledger?.pages||{}).find(([id,p])=>PAGE.test(id)&&p?.state==='active')||[];
+  if(!id)return null;
+  const stages=entry.stages||{},total=Object.values(stages).reduce((sum,n)=>sum+(Number(n)||0),0);
+  return {id,share:total?Math.floor(100*(Number(stages.complete)||0)/total):null};
 }
 
 export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`tiles/v2/${tile}`}={}){
@@ -104,24 +111,16 @@ const count=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0?val
 
 export function installPipeline(doc=document){
   const $=id=>doc.getElementById(id);
-  let busy=false,current=null,preview=null,drawGeneration=0,shown='',journalTiles=null,repo=REPO;
+  let busy=false,current=null,preview=null,drawGeneration=0,shown='',repo=REPO;
   const reader=atlasReader();
   const text=(id,value)=>{$(id).textContent=value;};
   const link=(id,href)=>{$(id).href=href;$(id).hidden=false;};
-  function host(status){
-    const health=hostState(status),valid=health.state==='recent'||health.state==='stopped';
+  function progress(batches,ledger,whole){
+    const health=pace(batches,Date.now(),whole);
     text('worker-state',health.label);$('worker-state').dataset.state=health.state;
-    text('worker-report',health.state!=='unknown'?`Report from ${dateLabel(health.at)} (${ageLabel(health.at)}). Reports arrive with tile batches and can lag publications.`:'The worker report is unavailable. Publication history can still show progress.');
-    for(const [id,field] of [['rate-hour','tiles_last_hour'],['rate-day','tiles_last_24h'],['worker-count','workers']])text(id,valid?count(status[field]):'Unavailable');
-    // The host's journal bitmap counts every published tile exactly; the folder listing is capped.
-    journalTiles=health.state==='recent'&&Number.isFinite(status.published_tiles?.count)?status.published_tiles.count:null;
-    text('worker-disk',valid&&Number.isFinite(status.disk?.free_bytes)?`${(status.disk.free_bytes/2**30).toFixed(1)} GiB`:'Unavailable');
-    const list=$('pipeline-stages');list.replaceChildren();
-    for(const [key,label] of ['Source data','Terrain & buildings','Surface detail','Minecraft checks'].entries()){
-      const row=status?.journal?.[key],li=doc.createElement('li'),name=doc.createElement('span'),small=doc.createElement('small'),total=doc.createElement('strong');
-      name.textContent=label;small.textContent=valid&&row?`${count(row.running??0)} in progress · ${count(row.pending??0)} queued`:'No current journal data';
-      name.append(small);total.textContent=valid&&row?`${count(row.complete??0)} done`:'Unavailable';li.append(name,total);list.append(li);
-    }
+    text('rate-hour',(health.complete?'':'At least ')+count(health.hour));
+    const page=activePage(ledger);
+    text('active-page',page?`${page.id}${page.share===null?'':` · ${page.share}%`}`:'Between pages');
   }
   async function draw(source){
     const generation=++drawGeneration;
@@ -145,15 +144,16 @@ export function installPipeline(doc=document){
   async function refresh(){
     if(busy)return;busy=true;$('pipeline-refresh').disabled=true;$('pipeline-error').hidden=true;
     try{
-      const [commits,status]=await Promise.allSettled([reader.repos().then(([newest])=>{repo=newest;$('all-publications').href=`${root(repo)}/commits/main`;return json(feedUrl(repo));}),json(STATUS_URL,64*1024)]);
-      host(status.status==='fulfilled'?status.value:null);
+      const [commits,ledgerRead]=await Promise.allSettled([reader.repos().then(([newest])=>{repo=newest;$('all-publications').href=`${root(repo)}/commits/main`;return json(feedUrl(repo));}),reader.json(LEDGER)]);
       if(commits.status==='rejected')throw Error('Publication history could not be loaded. Try Refresh in a moment.');
-      const batches=publications(commits.value);history(batches);
+      const ledger=ledgerRead.status==='fulfilled'?ledgerRead.value:null;
+      const batches=publications(commits.value),feed=Array.isArray(commits.value)?commits.value:commits.value?.commits||[];
+      history(batches);progress(batches,ledger?.data,feed.length<100);
       if(!batches.length)throw Error('No recent tile publication was found in this feed.');
       const latest=batches[0],tile=latest.tiles[0];
-      text('publication-state',`Latest batch: ${latest.count} tile${latest.count===1?'':'s'}, published ${ageLabel(latest.at)}. ${Date.now()-latest.at>3*3600000?'No recent publication; the pipeline may need attention.':''}`);
+      text('publication-state',`Latest batch: ${latest.count} tile${latest.count===1?'':'s'}, published ${ageLabel(latest.at)}.`);
       if(shown!==latest.revision){
-        const ledger=await reader.json(LEDGER).catch(()=>null),folders=tileFolders(tile,ledger?.data);
+        const folders=tileFolders(tile,ledger?.data);
         const found=await fetch(`${HUB}/api/datasets/${repo}/paths-info/${latest.revision}`,{method:'POST',credentials:'omit',signal:AbortSignal.timeout(20000),
           headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(folders.map(f=>['paths',`${f}/tile.json`]))}).then(r=>r.ok?r.json():[]);
         const folder=folders.find(f=>Array.isArray(found)&&found.some(row=>row?.path===`${f}/tile.json`));
@@ -165,14 +165,11 @@ export function installPipeline(doc=document){
         if(atlas){
           text('published-tiles',count(atlas.tiles));
           text('published-basis',`Tiles in ${count(atlas.pages)} finished whole-Earth atlas pages, from the page ledger.`);
-        }else if(journalTiles!==null){
-          text('published-tiles',count(journalTiles));
-          text('published-basis','Distinct 512 × 512 m v2 tiles the worker\'s journal records as published, from its latest report.');
         }else void publishedTileCount(latest.revision,jsonPage,repo).then(result=>{
           if(shown!==latest.revision)return;
           text('published-tiles',(result.complete?'':'At least ')+count(result.count));
           text('published-basis',`Distinct 512 × 512 m v2 tile folders at publication ${latest.revision.slice(0,8)}. Legacy v1 packages and saved-world declarations are separate; folders are not a full integrity audit.`);
-        }).catch(()=>{if(shown===latest.revision){text('published-tiles','Unavailable');text('published-basis','The published tile count could not be read. Journal counts are not a substitute.');}});
+        }).catch(()=>{if(shown===latest.revision){text('published-tiles','Unavailable');text('published-basis','The published tile count could not be read.');}});
         text('tile-id',tile);text('tile-published',dateLabel(latest.at));
         text('tile-description',`An excerpt from tile ${tile}${atlas?` of atlas page ${folder.split('/').slice(3,6).join('/')}`:''} in the latest published batch. Each tile covers 512 × 512 m; this view shows its centre.`);
         text('tile-quality',({LQ:'Base terrain','scan-roof':'LiDAR roofs','scan-points-and-roof':'LiDAR points & roofs','classified-scan-points':'Classified LiDAR points'})[manifest.quality]||'Not recorded');
