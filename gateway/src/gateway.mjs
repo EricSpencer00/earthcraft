@@ -10,7 +10,8 @@
 import {checkTile,parsePage,parseTile,expectedFiles,sha256,UploadError,MAX_UPLOAD_BYTES} from './checks.mjs';
 import {hub,HubError} from './hub.mjs';
 
-export const VERSION='gateway-2';
+export const VERSION='gateway-3';
+export const API_PREFIX='/earthcraft/api';
 const HOUR=3600e3,LOCK_MS=7*24*HOUR,PLAN_LOCK_MS=2*HOUR;
 const LEDGER='tiles/atlas/v3/ec1/ledger.json';
 
@@ -31,6 +32,8 @@ async function quota(env,op,args){
 
 export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=()=>Date.now()}={}){
   const {allowed,headers}=cors(request,env),url=new URL(request.url);
+  // Served at the site's own origin too (route ericspencer.us/earthcraft/api/*): drop that prefix.
+  if(url.pathname.startsWith(API_PREFIX))url.pathname=url.pathname.slice(API_PREFIX.length)||'/';
   if(request.method==='OPTIONS')return new Response(null,{status:allowed?204:403,headers});
   if(url.pathname==='/v1/health')return json(200,{ok:true,version:VERSION},headers);
   if(url.pathname==='/v1/pages')return planPage(request,env,{allowed,headers,fetcher,now});

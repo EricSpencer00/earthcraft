@@ -95,6 +95,9 @@ const environment=(extra={})=>({HF_TOKEN:'hf_secret',IP_SALT:'salt',QUOTA:memory
   const env=environment();
   const ok=await handle(new Request('https://gateway.test/v1/tiles',{method:'OPTIONS',headers:{Origin:SITE}}),env);
   assert.equal(ok.status,204);assert.equal(ok.headers.get('Access-Control-Allow-Origin'),SITE);
+  // The same routes under the site's own origin (ericspencer.us/earthcraft/api/*).
+  const health=await handle(new Request('https://ericspencer.us/earthcraft/api/v1/health'),env);
+  assert.equal(health.status,200);assert.equal((await health.json()).ok,true);
   const other=await post(env,form(await tileFiles()),{origin:'https://evil.example',fetch:fakeHub({plan}).fetch});
   assert.equal(other.status,403);
   assert.equal((await post({...env,HF_TOKEN:''},form(await tileFiles()),{fetch:fakeHub({plan}).fetch})).status,503);
