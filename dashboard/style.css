@@ -158,7 +158,7 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 @media(max-width:1023px) { body[data-panel='open'] .map-attribution { top:calc(var(--tools-height,108px) + 4px); } }
 .warning { top:calc(var(--tools-height,60px) + 8px); }
 
-@media(max-width:540px) { nav { gap:4px 10px; flex-wrap:wrap; justify-content:flex-start; } nav a,nav button { font-size:12px; min-height:32px; } }
+@media(max-width:540px) { nav { gap:4px 10px; flex-wrap:wrap; justify-content:flex-start; } nav a,nav button { font-size:12px; } }
 @media(max-width:1023px) { .details-panel { max-height:min(64%,calc(100% - var(--tools-height,108px) - 96px)); } }
 
 #browse-open { font-size:13px; white-space:nowrap; }
