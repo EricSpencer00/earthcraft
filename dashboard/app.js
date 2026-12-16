@@ -1167,7 +1167,12 @@ window.addEventListener('resize',resizeCanvas);
 document.fonts.ready.then(()=>{if(atlas)drawAtlas();});
 const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 $('area').value=new URLSearchParams(location.search).get('view')==='published'?'published':'world';
-if(!localHost)for(const option of $('area').options)if(!['world','published'].includes(option.value))option.disabled=true;
+if(!localHost){
+  // The public site keeps one way to find a place (search) and one view; the developer views,
+  // the cell browser and the Chicago shortcuts stay on a local server.
+  for(const option of $('area').options)if(!['world','published'].includes(option.value))option.disabled=true;
+  for(const element of [$('area').closest('label'),$('browse-open'),$('places-menu')])element.hidden=true;
+}
 setPanel(false,'world');
 initializeBasemap();
 refresh();
