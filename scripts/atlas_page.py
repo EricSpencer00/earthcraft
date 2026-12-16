@@ -50,6 +50,7 @@ from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_water  # noqa: E402
+import regional_point_catalog  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -703,6 +704,9 @@ def build_parser():
     prep.add_argument('--lonlat', nargs=2, type=float, help='the point a visitor asked for (orders the tiles)')
     prep.add_argument('--dry-run', type=Path, metavar='OUT',
                       help='plan and index into OUT/control without reading the ledger or publishing')
+    prep.add_argument('--point-surveys', action='store_true',
+                      help='with --dry-run: also write point-surveys/catalog.json and coverage.json into OUT/control '
+                           '(control plane only; the publishing path never runs it)')
     go = sub.add_parser('run', help='build pages until the time budget is spent')
     go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
     go.add_argument('--budget-minutes', type=float, default=50)
@@ -755,6 +759,14 @@ def main(argv=None):
     return run(args)
 
 
+def survey_hook(plan, control, address, log=print):
+    """Point-survey catalog and LiDAR coverage for an atlas page, in its control dir (never published)."""
+    summary = regional_point_catalog.survey_control(plan, control, atlas.page_geographic_bounds(address))
+    log(json.dumps({'event': 'atlas_point_surveys', 'page': address.id,
+                    **(summary or {'skipped': 'no listed state reaches this page'})}), flush=True)
+    return summary
+
+
 def prepare(args, log=print):
     """Publish one page's plan and way index (or skip.json) so visitors' browsers can build its tiles.
 
@@ -778,6 +790,8 @@ def prepare(args, log=print):
         print(json.dumps({'page': address.id, 'tiles': len(plan['tiles']), 'first_tile': plan['tiles'][0]['id'],
                           'ways': receipt['metadata']['ways'], 'plan_seconds': round(planned, 1),
                           'index_seconds': round(time.time() - started - planned, 1)}))
+        if args.point_surveys:
+            survey_hook(plan, control, address, log)
         return 0
     dataset = reader(args.repo)
     entry = (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id)
