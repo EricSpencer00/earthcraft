@@ -3,7 +3,7 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe} from './atlas-lookup.mjs?v=lookup-4';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-4';
 import {pageInverse,pageRoot} from './atlas.mjs?v=atlas-2';
 import {address as pageAddress} from './atlas-progress.mjs?v=progress-2';
 import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-2';
@@ -216,18 +216,24 @@ function drawAtlasPages(){
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=['match',['get','state'],'building',color('amber'),color('green')];
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
-  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.28}},labels);
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',minzoom:PAGE_ZOOM,maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.28}},labels);
   geoMap.addSource('atlas-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   geoMap.addLayer({id:'atlas-tiles-fill',type:'fill',source:'atlas-tiles',minzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.45,'fill-outline-color':'#ffffff'}},labels);
   geoMap.on('moveend',drawPageTiles);drawPageTiles();
-  geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':1}},labels);
+  geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',minzoom:PAGE_ZOOM,paint:{'line-color':fill,'line-width':1}},labels);
   // Zoomed out, a 16 km page is under a pixel: draw each built page as a dot until its outline shows.
-  geoMap.addSource('atlas-dots',{type:'geojson',data:dots});
-  geoMap.addLayer({id:'atlas-dots',type:'circle',source:'atlas-dots',maxzoom:8,
-    paint:{'circle-color':fill,'circle-radius':['interpolate',['linear'],['zoom'],1,3,7,6],'circle-stroke-color':'#ffffff','circle-stroke-width':1}});
+  // Level of detail, as a web map does: world zoom shows cities as clusters, mid zoom the pages,
+  // close zoom the 512 m tiles of the pages in view only.
+  geoMap.addSource('atlas-dots',{type:'geojson',data:dots,cluster:true,clusterMaxZoom:PAGE_ZOOM-1,clusterRadius:48});
+  geoMap.addLayer({id:'atlas-clusters',type:'circle',source:'atlas-dots',maxzoom:PAGE_ZOOM,filter:['has','point_count'],
+    paint:{'circle-color':color('green'),'circle-opacity':.85,'circle-radius':['step',['get','point_count'],10,10,14,50,18],'circle-stroke-color':'#ffffff','circle-stroke-width':1.5}});
+  geoMap.addLayer({id:'atlas-cluster-count',type:'symbol',source:'atlas-dots',maxzoom:PAGE_ZOOM,filter:['has','point_count'],
+    layout:{'text-field':['get','point_count_abbreviated'],'text-font':['Noto Sans Bold'],'text-size':11,'text-allow-overlap':true},paint:{'text-color':'#ffffff'}});
+  geoMap.addLayer({id:'atlas-dots',type:'circle',source:'atlas-dots',maxzoom:PAGE_ZOOM,filter:['!',['has','point_count']],
+    paint:{'circle-color':fill,'circle-radius':6,'circle-stroke-color':'#ffffff','circle-stroke-width':1.5}});
 }
 // Zoomed in, each page in view shows its real 512 m tiles (from its plan), the same scale as Chicago's cells.
-const TILE_ZOOM=10,planTiles=new Map();let tileDrawPending=false;
+const PAGE_ZOOM=6,TILE_ZOOM=10,planTiles=new Map();let tileDrawPending=false;
 async function pageTiles(id,state){
   if(planTiles.has(id))return planTiles.get(id);
   const job=(async()=>{
@@ -288,7 +294,30 @@ async function openAtlasTile({lng,lat}){
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
+    if(result.status==='published')previewAtlasTile(result,lng,lat);
   }catch(error){if(token===searchToken)showResult(error.message);}
+}
+// A built whole-Earth tile in the details panel: its facts and a 3D preview, as a Chicago cell gets.
+function previewAtlasTile(result,lng,lat){
+  const {located,repo}=result,token=++cellToken;
+  selectedIndex=null;
+  $('selection-title').textContent='Tile '+located.tile.id.replace('_',', ');
+  const details=$('selection-details');details.replaceChildren();
+  for(const [label,value] of [['Size','512 × 512 m'],['Location',lat.toFixed(4)+'°, '+lng.toFixed(4)+'°'],['Atlas page',located.id]]){
+    const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
+  }
+  details.hidden=false;$('cell').hidden=true;$('clear-selection').hidden=false;
+  $('cell-blocks').href=result.href;$('cell-actions').hidden=false;document.querySelector('.viewer-link').href=result.href;
+  $('cell-view').hidden=false;$('cell-view').dataset.state='loading';$('cell-view-status').textContent='Loading blocks…';
+  setPanel(true,'cell');
+  const base=resolveUrl(repo,`${located.root}/${located.tile.id}/region/`);
+  cellPreview??=import('./cell-preview.mjs?v=lake-1');
+  cellPreview.then(module=>module.showCell($('cell-canvas'),{x:Math.floor(located.x),z:Math.floor(located.z),radius:2,base,layout:'flat-auto'})).then(preview=>{
+    if(token!==cellToken||preview.status==='aborted')return;
+    $('cell-view').dataset.state=preview.status;
+    $('cell-view-status').textContent=preview.status==='empty'?'No blocks stored here.':'Drag to turn · scroll or pinch to zoom.';
+  }).catch(()=>{if(token===cellToken){$('cell-view').dataset.state='error';$('cell-view-status').textContent='The 3D view could not be drawn here. Use Explore in Minecraft viewer.';}});
 }
 function showAtlasPages(){
   const box=atlasProgress&&extent(atlasProgress.pages);
@@ -319,8 +348,14 @@ async function initializeBasemap(){
     geoMap.on('movestart',event=>{if(event.originalEvent)mapMoved=true;});
     geoMap.on('click',event=>{
       if(!geographic())return;
-      const dot=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-dots']})[0];
-      if(dot){mapMoved=true;geoMap.easeTo({center:dot.geometry.coordinates,zoom:10,duration:0});return;}
+      const hit=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-clusters','atlas-dots']})[0];
+      if(hit){
+        mapMoved=true;
+        if(hit.properties.cluster)geoMap.getSource('atlas-dots').getClusterExpansionZoom(hit.properties.cluster_id)
+          .then(zoom=>geoMap.easeTo({center:hit.geometry.coordinates,zoom:Math.max(zoom,PAGE_ZOOM),duration:300}));
+        else geoMap.easeTo({center:hit.geometry.coordinates,zoom:TILE_ZOOM+1,duration:300});
+        return;
+      }
       const cell=cellAtLocation(event.lngLat);
       if(cell){selectIndex(cell.index);return;}
       clearSelection();
@@ -329,7 +364,7 @@ async function initializeBasemap(){
     geoMap.on('mousemove',event=>{
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat),index=cell?.index??null;
-      const dot=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-dots']}).length;
+      const dot=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-clusters','atlas-dots']}).length;
       geoMap.getCanvas().style.cursor=cell||dot||atlasPageAt(event.point)?'pointer':'';
       if(index!==hoverIndex){hoverIndex=index;scheduleDraw();}
     });
