@@ -173,10 +173,17 @@ jobs:
                           # Only a tile built with the page's current plan: older tiles (nearest-pixel
                           # terrain) legitimately differ from what the current code builds.
                           try:
-                              plan = json.loads(hub.find(f'{root}/plan.json')[1])
+                              plan_repo, raw_plan = hub.find(f'{root}/plan.json')
+                              plan = json.loads(raw_plan)
                           except Exception:
                               continue
                           if plan.get('terrain') != atlas_page.TERRAIN_VERSION:
+                              continue
+                          # The build takes the plan from the newest repo and fetches its way index from
+                          # that same repo: skip a page whose plan has no index there (not yet republished).
+                          indexed = {row['path'].rsplit('/', 1)[-1] for row in json.loads(
+                              hub.get(f'{browser_build.HUB}/api/datasets/{plan_repo}/tree/main/{root}/indexes') or '[]')}
+                          if f'{atlas_page.WAY_INDEX}.sqlite' not in indexed:
                               continue
                           step = max(1, len(tiles) // 6)
                           for name in tiles[len(tiles) // 2::step] + tiles[:len(tiles) // 2:step]:
