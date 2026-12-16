@@ -4,17 +4,21 @@ import pathlib
 import subprocess
 import unittest
 
-import yaml
-
 WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / '.github' / 'workflows' / 'plan-page.yml'
 
 
 def check_step_script():
-    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
-    for step in jobs['prepare']['steps']:
-        if step.get('name') == 'Check the inputs':
-            return step['run']
-    raise AssertionError('no "Check the inputs" step in plan-page.yml')
+    """The script of the 'Check the inputs' step, read from the workflow text (no YAML library in CI)."""
+    lines = WORKFLOW.read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == '- name: Check the inputs')
+    body = []
+    for line in lines[start + 1:]:
+        if line.startswith('      - '):  # the next step begins
+            break
+        body.append(line)
+    run = body.index(next(line for line in body if line.strip() == 'run: |'))
+    script = [line[10:] if line.startswith(' ' * 10) else line.strip() for line in body[run + 1:]]
+    return '\n'.join(script)
 
 
 class PlanPageInputCheck(unittest.TestCase):
