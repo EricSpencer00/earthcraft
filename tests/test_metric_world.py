@@ -104,6 +104,22 @@ class MetricWorldTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             preview_spawn_safe(volume,1,0,0,ids,True)
 
+    def test_mapped_footprint_above_ground_paints_building_cells(self):
+        # A dense-city footprint (Overture height, ground at y=100) must produce building cells
+        # between its floor and roof, with the roof capped; a footprint wholly underground must not.
+        volume = np.zeros((32, 16, 16), np.uint8)
+        ground = np.full((16, 16), 100)
+        wall = np.zeros((16, 16), bool)
+        wall[2:14, 2:14] = True
+        cap = wall.copy()
+        paint_building(volume, ground, 96, {'low': 103, 'high': 110, 'block': 9}, wall, cap)
+        self.assertEqual(int(np.count_nonzero(volume == 9)), int(wall.sum()) * 8)  # levels 103..110, roof included
+        self.assertTrue((volume[103 - 96:110 - 96 + 1][:, wall] == 9).all())
+        self.assertTrue((volume[110 - 96][cap] == 9).all())
+        below = np.zeros((32, 16, 16), np.uint8)
+        paint_building(below, ground, 96, {'low': 40, 'high': 60, 'block': 9}, wall, cap)
+        self.assertEqual(int(np.count_nonzero(below == 9)), 0)
+
 
 if __name__=='__main__':
     unittest.main()
