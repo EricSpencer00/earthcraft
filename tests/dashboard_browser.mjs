@@ -100,7 +100,7 @@ try{
       await page.setViewportSize({width,height});
       await ready('world');
       await expect(page.locator('#map-title')).toHaveText('What’s built');
-      await expect(page.locator('#coverage-note')).toHaveText('Built so far · the Chicago area');
+      await expect(page.locator('#coverage-note')).toHaveText('Built so far');
       await expect(page.locator('#record-note')).toContainText('256 m square');
       await expect(page.locator('#grid-size')).toHaveText(snapshot.generated_world.unique_cells.toLocaleString()+' cells');
       await page.locator('#places-menu').evaluate(el=>el.open=true);
