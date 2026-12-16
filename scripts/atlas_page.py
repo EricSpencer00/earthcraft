@@ -50,7 +50,6 @@ from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_water  # noqa: E402
-import regional_point_catalog  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -761,6 +760,7 @@ def main(argv=None):
 
 def survey_hook(plan, control, address, log=print):
     """Point-survey catalog and LiDAR coverage for an atlas page, in its control dir (never published)."""
+    import regional_point_catalog  # lazy: it needs laspy, which the publishing path does not
     summary = regional_point_catalog.survey_control(plan, control, atlas.page_geographic_bounds(address))
     log(json.dumps({'event': 'atlas_point_surveys', 'page': address.id,
                     **(summary or {'skipped': 'no listed state reaches this page'})}), flush=True)
