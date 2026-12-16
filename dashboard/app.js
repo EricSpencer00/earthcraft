@@ -203,7 +203,8 @@ function fitGeography(){
 let atlasProgress=null,atlasProgressTimer=0;
 const ATLAS_PROGRESS_MS=10*60*1000;
 function drawAtlasPages(){
-  if(!geoMap||!atlasProgress||!geoMap.isStyleLoaded())return;
+  if(!geoMap||!atlasProgress)return;
+  if(!geoMap.isStyleLoaded()){geoMap.once('idle',drawAtlasPages);return;}
   const source=geoMap.getSource('atlas-pages');
   if(source){source.setData(atlasProgress.pages);return;}
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
@@ -224,6 +225,23 @@ async function refreshAtlasProgress(){
     if(!atlasProgress)$('atlas-progress').textContent='Whole-Earth progress could not be read just now.';
   }
   atlasProgressTimer=setTimeout(()=>{if(document.visibilityState==='visible')refreshAtlasProgress();else document.addEventListener('visibilitychange',refreshAtlasProgress,{once:true});},ATLAS_PROGRESS_MS);
+}
+// A whole-Earth page under the pointer, from the drawn atlas layer.
+function atlasPageAt(point){
+  if(!geoMap||!atlasProgress)return false;
+  const {lng,lat}=geoMap.unproject(point);
+  return atlasProgress.pages.features.some(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return lng>=w&&lng<=e&&lat>=s&&lat<=n;});
+}
+// A click on a whole-Earth page answers like a search for that spot: the tile there, in 3D.
+async function openAtlasTile({lng,lat}){
+  const token=++searchToken;
+  const name=`${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  showResult(name+': checking the whole-Earth atlas…');
+  try{
+    const result=await lookupTile(lng,lat,atlasData);
+    if(token!==searchToken)return;
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
+  }catch(error){if(token===searchToken)showResult(error.message);}
 }
 function showAtlasPages(){
   const box=atlasProgress&&extent(atlasProgress.pages);
@@ -254,12 +272,14 @@ async function initializeBasemap(){
     geoMap.on('click',event=>{
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat);
-      if(cell)selectIndex(cell.index);else clearSelection();
+      if(cell){selectIndex(cell.index);return;}
+      clearSelection();
+      if(atlasPageAt(event.point))void openAtlasTile(event.lngLat);
     });
     geoMap.on('mousemove',event=>{
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat),index=cell?.index??null;
-      geoMap.getCanvas().style.cursor=cell?'pointer':'';
+      geoMap.getCanvas().style.cursor=cell||atlasPageAt(event.point)?'pointer':'';
       if(index!==hoverIndex){hoverIndex=index;scheduleDraw();}
     });
     geoMap.on('moveend',()=>{if(document.body.dataset.section==='browse')cellBrowser?.refresh();});
@@ -552,6 +572,7 @@ $('location-search').onsubmit=async event=>{
       return;
     }
     showResult(shortName(location.name)+': checking the whole-Earth atlas…');
+    if(geoMap)geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),10),duration:0});
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     if(geographic())clearSelection();
