@@ -1120,11 +1120,11 @@ function selectIndex(index){
 }
 function updateZoomButtons(){
   $('zoom-in').disabled=!atlas||(geographic()?geoMap.getZoom()>=18:zoom>=4);
-  $('zoom-out').disabled=!atlas||(geographic()?geoMap.getZoom()<=7:zoom<=1);
+  $('zoom-out').disabled=!atlas||(geographic()?geoMap.getZoom()<=geoMap.getMinZoom():zoom<=1);
   $('zoom-reset').disabled=!atlas;
 }
 function changeZoom(delta){
-  if(geographic())geoMap.zoomTo(Math.max(7,Math.min(18,geoMap.getZoom()+delta)),{duration:0});
+  if(geographic())geoMap.zoomTo(Math.max(geoMap.getMinZoom(),Math.min(18,geoMap.getZoom()+delta)),{duration:0});
   else zoom=Math.max(1,Math.min(4,zoom+delta));
   updateZoomButtons();if(atlas)drawAtlas();
 }
