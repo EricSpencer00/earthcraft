@@ -191,6 +191,7 @@ function prepareGeography(){
 
 function fitGeography(){
   if(!geoMap||!geoBounds)return;
+  if(atlasProgress?.pages.features.length&&!mapMoved){fitEverything();return;}
   const desktop=innerWidth>=1024,panel=desktop&&document.body.dataset.panel==='open';
   geoMap.fitBounds([[geoBounds[0],geoBounds[1]],[geoBounds[2],geoBounds[3]]],{
     padding:{top:document.querySelector('.map-tools').getBoundingClientRect().height+24,bottom:110,left:panel?$('details-panel').getBoundingClientRect().right+24:24,right:72},duration:0,maxZoom:14
@@ -205,13 +206,27 @@ const ATLAS_PROGRESS_MS=10*60*1000;
 function drawAtlasPages(){
   if(!geoMap||!atlasProgress)return;
   if(!geoMap.isStyleLoaded()){geoMap.once('idle',drawAtlasPages);return;}
+  const dots={type:'FeatureCollection',features:atlasProgress.pages.features.map(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];
+    return {type:'Feature',properties:f.properties,geometry:{type:'Point',coordinates:[(w+e)/2,(s+n)/2]}};})};
   const source=geoMap.getSource('atlas-pages');
-  if(source){source.setData(atlasProgress.pages);return;}
+  if(source){source.setData(atlasProgress.pages);geoMap.getSource('atlas-dots').setData(dots);return;}
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=['match',['get','state'],'building',color('amber'),color('green')];
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
   geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':.28}},labels);
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':1}},labels);
+  // Zoomed out, a 16 km page is under a pixel: draw each built page as a dot until its outline shows.
+  geoMap.addSource('atlas-dots',{type:'geojson',data:dots});
+  geoMap.addLayer({id:'atlas-dots',type:'circle',source:'atlas-dots',maxzoom:8,
+    paint:{'circle-color':fill,'circle-radius':['interpolate',['linear'],['zoom'],1,3,7,6],'circle-stroke-color':'#ffffff','circle-stroke-width':1}});
+}
+// The map opens on everything built (Chicago and the whole-Earth pages) until the visitor moves it.
+let mapMoved=false;
+function fitEverything(force=false){
+  const box=atlasProgress&&extent(atlasProgress.pages);
+  if(!geoMap||!box||(mapMoved&&!force))return;
+  const all=geoBounds?[[Math.min(box[0][0],geoBounds[0]),Math.min(box[0][1],geoBounds[1])],[Math.max(box[1][0],geoBounds[2]),Math.max(box[1][1],geoBounds[3])]]:box;
+  geoMap.fitBounds(all,{padding:48,maxZoom:9,duration:0});
 }
 async function refreshAtlasProgress(){
   clearTimeout(atlasProgressTimer);
@@ -220,7 +235,9 @@ async function refreshAtlasProgress(){
     $('atlas-progress').textContent=sentence(atlasProgress.summary);
     $('atlas-show').hidden=!atlasProgress.pages.features.length;
     $('legend-atlas').hidden=!atlasProgress.pages.features.length;
+    const first=!geoMap?.getSource('atlas-pages');
     drawAtlasPages();
+    if(first&&!new URLSearchParams(location.search).size)fitEverything();
   }catch{
     if(!atlasProgress)$('atlas-progress').textContent='Whole-Earth progress could not be read just now.';
   }
@@ -269,8 +286,11 @@ async function initializeBasemap(){
       if(geographic()&&!(atlas?.image?cellLayerKey:geoMap.getSource('cells')&&geoMap.isSourceLoaded('cells'))){scheduleDraw();return;}
       document.body.dataset.camera='idle';
     });
+    geoMap.on('movestart',event=>{if(event.originalEvent)mapMoved=true;});
     geoMap.on('click',event=>{
       if(!geographic())return;
+      const dot=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-dots']})[0];
+      if(dot){mapMoved=true;geoMap.easeTo({center:dot.geometry.coordinates,zoom:10,duration:0});return;}
       const cell=cellAtLocation(event.lngLat);
       if(cell){selectIndex(cell.index);return;}
       clearSelection();
@@ -279,7 +299,8 @@ async function initializeBasemap(){
     geoMap.on('mousemove',event=>{
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat),index=cell?.index??null;
-      geoMap.getCanvas().style.cursor=cell||atlasPageAt(event.point)?'pointer':'';
+      const dot=geoMap.getLayer('atlas-dots')&&geoMap.queryRenderedFeatures(event.point,{layers:['atlas-dots']}).length;
+      geoMap.getCanvas().style.cursor=cell||dot||atlasPageAt(event.point)?'pointer':'';
       if(index!==hoverIndex){hoverIndex=index;scheduleDraw();}
     });
     geoMap.on('moveend',()=>{if(document.body.dataset.section==='browse')cellBrowser?.refresh();});
@@ -566,13 +587,13 @@ $('location-search').onsubmit=async event=>{
     // The Chicago map first: a built cell there is selected on the map, as before.
     const cell=geographic()?cellAtLocation({lng,lat}):null;
     if(cell){
-      geoMap.easeTo({center:location.coordinates,zoom:13,duration:0});
+      mapMoved=true;geoMap.easeTo({center:location.coordinates,zoom:13,duration:0});
       selectIndex(cell.index);
       showResult('');
       return;
     }
     showResult(shortName(location.name)+': checking the whole-Earth atlas…');
-    if(geoMap)geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),10),duration:0});
+    if(geoMap){mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),10),duration:0});}
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     if(geographic())clearSelection();
@@ -876,7 +897,7 @@ function renderLegend(isPublished,counts,live){
 function renderAtlas(){
   cellBrowser?.setData(atlas,snapshot);
   $('browse-open').disabled=!atlas;
-  $('coverage-note').textContent=!atlas?'Map unavailable':atlas.area.id==='world'?'Built so far · the Chicago area':'Build progress · the Chicago area';
+  $('coverage-note').textContent=!atlas?'Map unavailable':atlas.area.id==='world'?'Built so far':'Build progress';
   if(!atlas){
     geoSignature='';geoCells=[];document.body.dataset.map='grid';$('map-attribution').hidden=true;
     for(const id of ['place-chicago','place-elmhurst','place-loyola','layer-appearance','layer-detail'])$(id).disabled=true;
@@ -1173,7 +1194,7 @@ $('map').addEventListener('keydown',event=>{
 });
 $('zoom-in').onclick=()=>changeZoom(1);
 $('zoom-out').onclick=()=>changeZoom(-1);
-$('zoom-reset').onclick=()=>{if(geographic())fitGeography();else{zoom=1;updateZoomButtons();drawAtlas();}};
+$('zoom-reset').onclick=()=>{if(geographic()){mapMoved=false;fitGeography();}else{zoom=1;updateZoomButtons();drawAtlas();}};
 $('panel-toggle').onclick=()=>setPanel(document.body.dataset.panel!=='open');
 $('panel-close').onclick=()=>{setPanel(false);$('panel-toggle').focus();};
 $('about-open').onclick=()=>setPanel(true,'about');
