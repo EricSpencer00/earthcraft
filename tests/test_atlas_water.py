@@ -253,6 +253,40 @@ class WaterBuildTests(AtlasWaterTests):
         self.assertEqual(sum(h for _, h in layers), 2032 + 1)      # top layer ends at y 0: sea level
         self.assertEqual(str(generator['biome']), 'minecraft:ocean')
 
+    def test_overture_footprints_build_building_cells_with_their_heights(self):
+        # Issue #147: an atlas tile whose way index holds Overture buildings must build them.
+        from metric_world import build
+        from municipal_generate import presentation_ways
+        from regional_generate import building_provenance
+        from region_expansion import sha
+        from verify_metric_world import verify
+        drawn, _, _, _ = self.run_apply()
+        drawn += [way('tower', {'building': 'office', 'height': '40'}, square(6, 57, 20, 61)),
+                  way('shed', {'building': 'yes'}, square(22, 40, 26, 43))]
+        ways, estimates = presentation_ways(drawn)
+        (self.source / 'osm-ways.json').write_text(json.dumps(ways))
+        (self.source / 'presentation-estimates.json').write_text(json.dumps(estimates))
+        (self.source / 'cook-buildings-2022.json').write_text('{"features": []}')
+        identity = {'source_file': 'overture:2026-11-18.0', 'source_stat': {'release': '2026-11-18.0'}}
+        meta = json.loads((self.source / 'sources.json').read_text())
+        meta.update(buildings_available=True, building_source_kind='osm-presentation',
+                    osm_subset_sha256=sha(self.source / 'osm-ways.json'),
+                    presentation_estimates_sha256=sha(self.source / 'presentation-estimates.json'),
+                    estimated_attribute_ways=len(estimates), unclassified_ground_block='grass_block',
+                    unclassified_ground_policy='Grass display fallback; cover not measured',
+                    **building_provenance(ways, estimates, [identity]))
+        (self.source / 'sources.json').write_text(json.dumps(meta))
+        world = Path(self.tmp.name) / 'world'
+        build(self.source, world, world_frame=FRAME)
+        checks = verify(world)
+        self.assertGreaterEqual(checks['mapped_building_cells'], 14 * 4 + 4 * 3)
+        report = json.loads((world / 'earthcraft.json').read_text())
+        heights = {b['osm_way']: b['height_m'] for b in report['buildings']}
+        self.assertEqual(heights['tower'], 40)                # Overture's measured height, not an estimate
+        self.assertEqual(report['building_footprints']['building_ways'], 2)
+        self.assertEqual(report['building_footprints']['measured_height_building_ways'], 1)
+        self.assertIn('Overture', report['building_geometry'])
+
     def test_an_all_sea_tile_spawns_on_the_surface_and_verifies(self):
         from metric_world import build
         from verify_metric_world import verify

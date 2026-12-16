@@ -700,6 +700,13 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             report['building_geometry'] = 'Mapped OSM footprints with observed heights or explicitly estimated presentation heights; not scanned surfaces'
             report['presentation_estimates_sha256'] = meta['presentation_estimates_sha256']
             report['estimated_attribute_ways'] = meta['estimated_attribute_ways']
+            if 'building_ways' in meta:  # footprint source and how many heights were measured, not estimated
+                report['building_footprints'] = {key: meta[key] for key in (
+                    'building_footprint_source', 'building_ways', 'measured_height_building_ways',
+                    'overture_license', 'overture_attribution') if key in meta}
+            if meta.get('building_footprint_source'):
+                report['building_geometry'] = report['building_geometry'].replace(
+                    'Mapped OSM footprints', 'Mapped Overture footprints (OSM and other open sources)')
             if meta.get('lq_footprint_receipt'):
                 report['building_geometry'] += '; Overture footprints OSM lacks use the presentation height'
                 report['supplemental_footprints'] = dict(meta['lq_footprint_receipt'], admitted=len(supplemental),
