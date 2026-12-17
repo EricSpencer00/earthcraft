@@ -943,6 +943,7 @@ def prepare(args, log=print):
         import overture_ways
         receipt = overture_ways.build_index(way_window(plan), control / 'indexes' / f'{WAY_INDEX}.sqlite',
                                             plan['frame']['crs'], log=log)
+        (control / 'indexes' / atlas_cover.NAME).write_bytes(atlas_cover.build(plan))
         print(json.dumps({'page': address.id, 'tiles': len(plan['tiles']), 'first_tile': plan['tiles'][0]['id'],
                           'ways': receipt['metadata']['ways'], 'plan_seconds': round(planned, 1),
                           'index_seconds': round(time.time() - started - planned, 1)}))
