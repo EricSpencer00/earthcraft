@@ -101,6 +101,16 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   assert.equal(simple.body.tiles,SIMPLE_DECOYS+1);
 }
 {
+  // More of the area: another batch of random unbuilt tiles of the page, no tile named, repeatable.
+  const env=environment(),dispatched=[];
+  const first=await send(env,{page:PAGE,more:true},{dispatched});
+  assert.deepEqual([first.status,first.body.tiles],[202,DECOYS]);
+  assert.equal((await send(env,{page:PAGE,more:true},{dispatched})).status,202);
+  assert.equal(dispatched.length,2);assert.ok(dispatched.every(r=>r.inputs.tiles.split(',').length===DECOYS));
+  const full={plan:{tile_prefix:ROOT,tiles:[{id:'1_1'}]},published:{[BASE]:[`${ROOT}/1_1/tile.json`]}};
+  assert.match((await send(environment(),{page:PAGE,more:true},{state:full})).body.error,/Every tile/);
+}
+{
   // Refusals, and a refused request holds nothing.
   const cases=[
     [{plan,published:{[BASE]:[`${ROOT}/${TILE}/tile.json`]}},{},409,/already built/],

@@ -42,6 +42,7 @@ export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=
 }
 
 // Ask GitHub Actions to build a tile a visitor previewed: {page, tile, simple?} -> 202 building.
+// {page, more:true} asks for another batch of random unbuilt tiles of the page, so more of the area fills in.
 // No blocks come from the browser. The workflow rebuilds the tile from public inputs together with random
 // decoys of the same page and publishes them in one commit, so nothing needs review and the published set
 // does not say which tile was asked for.
@@ -53,8 +54,8 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
   try{
     if(!(Number(request.headers.get('Content-Length')||NaN)<=4096))throw new UploadError('Send a small JSON body.',413);
     const body=await request.json().catch(()=>{throw new UploadError('Send JSON.',400);});
-    const page=parsePage(body?.page),tile=parseTile(body?.tile);
-    key=`${page.id}/${tile.id}`;
+    const page=parsePage(body?.page),more=body?.more===true,tile=more?null:parseTile(body?.tile);
+    key=more?`${page.id}/more/${now()}`:`${page.id}/${tile.id}`;  // a batch holds nothing once started
     const grant=await quota(env,'reserve',{scope:'build',visitor:await visitorOf(request,env),key,now:now(),
       perVisitor:Number(env.PER_VISITOR_PER_HOUR||4),global:Number(env.GLOBAL_PER_HOUR||20),lockMs:BUILD_LOCK_MS});
     if(!grant.ok){
@@ -68,20 +69,22 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
       for(const repo of repos)for(const path of await hf.exists(repo,paths))found.add(path.split('/').at(-2));
       return found;
     };
-    if((await built([tile.id])).size)throw new UploadError('That tile is already built.',409);
+    if(tile&&(await built([tile.id])).size)throw new UploadError('That tile is already built.',409);
     const plan=await hf.readJson(repos,`${page.root}/plan.json`);
     if(!plan)throw new UploadError('That page is not planned yet.',409);
-    if(!plan.data?.tiles?.some(t=>t.id===tile.id))throw new UploadError('That tile is open sea.',409);
+    if(tile&&!plan.data?.tiles?.some(t=>t.id===tile.id))throw new UploadError('That tile is open sea.',409);
     const count=body?.simple===true?SIMPLE_DECOYS:DECOYS;
-    const candidates=pickDecoys(plan.data,tile.id,{count:count*3}),done=await built(candidates);
-    const tiles=buildSet(tile.id,candidates.filter(id=>!done.has(id)).slice(0,count));
+    const candidates=pickDecoys(plan.data,tile?.id,{count:count*3}),done=await built(candidates);
+    const fresh=candidates.filter(id=>!done.has(id)).slice(0,count);
+    if(more&&!fresh.length)throw new UploadError('Every tile of this area is built or on its way.',409);
+    const tiles=more?buildSet(fresh[0],fresh):buildSet(tile.id,fresh);
     const repo=env.GITHUB_REPO||'EricSpencer00/earthcraft';
     const response=await fetcher(`https://api.github.com/repos/${repo}/actions/workflows/build-tiles.yml/dispatches`,{method:'POST',
       headers:{Authorization:`Bearer ${env.GH_TOKEN}`,Accept:'application/vnd.github+json','User-Agent':'earthcraft-gateway',
         'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
       body:JSON.stringify({ref:env.GITHUB_REF||'main',inputs:{page:page.id,tiles:tiles.join(',')}})});
     if(response.status!==204)throw new HubError(`GitHub answered ${response.status} when asked to build the tile.`);
-    await quota(env,'settle',{scope:'build',key,now:now(),lockMs:BUILD_LOCK_MS});
+    await quota(env,more?'release':'settle',{scope:'build',key,now:now(),lockMs:BUILD_LOCK_MS});
     return json(202,{status:'building',page:page.id,tiles:tiles.length},headers);
   }catch(error){
     if(reserved&&key)await quota(env,'release',{scope:'build',key}).catch(()=>{});
