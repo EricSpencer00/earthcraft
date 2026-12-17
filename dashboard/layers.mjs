@@ -1,0 +1,8 @@
+// Dataset roots, one name each (scripts/layers.py holds the same values; tests/test_layers.py checks).
+export const CHICAGO='tiles/v2';
+export const EARTH='tiles/atlas/v3/ec1';
+export const EARTH_LEDGER=`${EARTH}/ledger.json`;
+export const LAKE='lake/v1';
+export const LEGACY='tiles/v1';
+// Tile commit titles: 'Generate <root>: <n> tile(s) <ids>'. Earth commits name the page root.
+export const COMMIT=/^Generate (tiles\/v2|tiles\/atlas\/v3\/ec1\/b\d{4}\/c\d{4}): (\d+) tile\(s\) (.+?)(?:: batch|$)/;

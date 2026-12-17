@@ -39,8 +39,9 @@ import re
 import shutil
 
 from region_pack import pack
+import layers
 
-PREFIX = 'tiles/v2'
+PREFIX = layers.CHICAGO
 TILE_SCHEMA = 'earthcraft.generated-tile.v2'
 TILE_ID = re.compile(r'(-?\d+)_(-?\d+)')
 STAGES = ('sources', 'geometry', 'appearance')

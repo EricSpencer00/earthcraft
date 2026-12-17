@@ -63,6 +63,7 @@ from regional_sources import validate as validate_sources
 from regional_store import region_hashes
 from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, region_name, tile_prefix
 from regional_tiles import set_prefix as set_tile_root
+import layers
 from verify_metric_world import verify
 from worker_lease import LeaseKeeper
 from world_templates import chunk_template, height_template
@@ -74,7 +75,7 @@ STATUS_INTERVAL = 900  # the status file carries the published-tile bitmap the m
 READ_RETRIES = 6  # deferrals of one tile for remote raster read errors before it fails
 CONTROL_ALLOWANCE = 512 * MiB
 FOOTPRINT_TTL = 10.0  # seconds check() reuses a walk of gen/control; the 5 s watch still walks every sample
-LAKE_INDEX = 'lake/v1/index.json'
+LAKE_INDEX = f'{layers.LAKE}/index.json'
 EMPTY_PAD = 16  # metres: a building just over the tile edge still sends the tile to the scans
 SPARSE_BUILDINGS = 25  # mapped footprints at or below which a tile skips the scan (LQ shells + trees)
 SPARSE_ROOF_CELLS = 4000  # ...and at most this many 1 m cells of LiDAR building returns (~25 houses)
@@ -1109,7 +1110,7 @@ class Worker:
             self.plan = prepare_scope(self.control, self.frame)
         # An atlas page plan (scripts/atlas_page.py) names its own tile root and per-page indexes;
         # the Chicago plan names neither and keeps tiles/v2 and the regional state indexes.
-        self.tile_root = set_tile_root(self.plan.get('tile_prefix', 'tiles/v2'))
+        self.tile_root = set_tile_root(self.plan.get('tile_prefix', layers.CHICAGO))
         indexes = self.plan.get('indexes') or {}
         self.way_indexes = tuple(indexes.get('ways', WAY_INDEXES))
         self.footprint_index = indexes.get('footprints', FOOTPRINT_INDEX)
@@ -1128,7 +1129,7 @@ class Worker:
 
     def retire_lake(self, journal):
         """Open-water plan tiles are published as lake/v1 (built from bathymetry): never lease them."""
-        if getattr(self, 'tile_root', 'tiles/v2') != 'tiles/v2':
+        if getattr(self, 'tile_root', layers.CHICAGO) != layers.CHICAGO:
             # lake/v1 lists Lake Michigan tiles by id in the Chicago frame. An atlas page reuses the
             # same 'tx_tz' ids in its own frame, so matching them would retire unrelated tiles.
             return
@@ -1506,7 +1507,7 @@ class Batch:
         if status:
             items.append(status)
         tiles = [job['tile'] for job, _, _ in self.pending]
-        label = f'Generate tiles/v2: {len(tiles)} tile(s) ' + ', '.join(tiles[:6]) + (' ...' if len(tiles) > 6 else '')
+        label = layers.commit_label(self.worker.tile_root, tiles)
         for attempt in range(3):
             try:
                 result = self.worker.store.push(items, label)

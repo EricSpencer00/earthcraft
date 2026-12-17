@@ -41,6 +41,14 @@ class IntegrityTests(unittest.TestCase):
         with patch.object(monitor.urllib.request, 'urlopen', return_value=Body()):
             self.assertEqual(monitor.newest_tile_dir('abc'), 'tiles/atlas/v3/ec1/b0887/c1072/10_24')
 
+    def test_chicago_tile_dir_is_found_too(self):
+        class Body:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b'diff --git a/tiles/v2/-136_68/tile.json b/x'
+        with patch.object(monitor.urllib.request, 'urlopen', return_value=Body()):
+            self.assertEqual(monitor.newest_tile_dir('abc'), 'tiles/v2/-136_68')
+
     def test_unreadable_diff_gives_no_tile(self):
         with patch.object(monitor.urllib.request, 'urlopen', side_effect=OSError):
             self.assertIsNone(monitor.newest_tile_dir('abc'))

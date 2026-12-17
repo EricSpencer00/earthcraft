@@ -2,9 +2,10 @@ import {installCellBrowser} from './cell-browser.mjs?v=simple-3';
 import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.mjs?v=places-1';
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
+import {CHICAGO,LAKE} from './layers.mjs?v=layers-1';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-6';
-import {pageInverse} from './atlas.mjs?v=atlas-2';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-7';
+import {pageInverse} from './atlas.mjs?v=atlas-3';
 import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-4';
 import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-4';
 
@@ -67,11 +68,11 @@ function blockSource(index){
   if(!tile||!/^[0-9a-f]{40}$/.test(world?.dataset_revision||''))return null;
   const id=tile[0]+'_'+tile[1],root=`${HF_DATASET}/resolve/${world.dataset_revision}`,flags=atlas.tileFlag(index);
   // Surface detail lands after the base tile: read those from main, which has the latest build.
-  if(flags&T_DET)return {base:`${HF_DATASET}/resolve/main/tiles/v2/${id}/region/`,layout:'flat-auto'};
-  if(flags&T_V2)return {base:`${root}/tiles/v2/${id}/region/`,layout:'flat-auto'};
-  if(flags&T_LAKE)return {base:`${root}/lake/v1/`,layout:'lake'};
+  if(flags&T_DET)return {base:`${HF_DATASET}/resolve/main/${CHICAGO}/${id}/region/`,layout:'flat-auto'};
+  if(flags&T_V2)return {base:`${root}/${CHICAGO}/${id}/region/`,layout:'flat-auto'};
+  if(flags&T_LAKE)return {base:`${root}/${LAKE}/`,layout:'lake'};
   // Newer than the snapshot's commit: read it from main, which always has it.
-  return flags&T_PUB?{base:`${HF_DATASET}/resolve/main/tiles/v2/${id}/region/`,layout:'flat-auto'}:null;
+  return flags&T_PUB?{base:`${HF_DATASET}/resolve/main/${CHICAGO}/${id}/region/`,layout:'flat-auto'}:null;
 }
 function detailColor(level){return {queued:color('amber'),none:color('gray'),original:color('gray'),low:color('amber'),high:color('green'),hand:color('rust')}[level]||color('surface');}
 // With live status the layer reads as progress: new tiles drawn over the original world.
@@ -285,7 +286,7 @@ function previewAtlasTile(result,lng,lat){
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=whole-1');
+  cellPreview??=import('./cell-preview.mjs?v=whole-2');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){

@@ -1,3 +1,4 @@
+import {EARTH} from './layers.mjs?v=layers-1';
 // Whole-Earth atlas addressing in the browser: WGS84 -> atlas page -> 512 m tile, the same answer as
 // scripts/global_projection.py (address_for, page_generation_envelope, page_coordinates) and
 // scripts/atlas_page.py (page_root, TILE_M). tests/atlas.mjs checks it against pyproj fixtures.
@@ -8,7 +9,7 @@
 // atlas_page.py defers every page beyond 85 degrees, so they are reported as deferred here.
 const A=6378137,F=1/298.257223563,N=F/(2-F),E2=F*(2-F),E=Math.sqrt(E2),RAD=Math.PI/180;
 const PAGE_TARGET_SPAN_M=16384,TILE_SIZE_M=256,HALO_M=512,BOUNDARY_SEGMENTS=16;
-export const TILE_M=512,ATLAS_ROOT='tiles/atlas/v3/ec1',WEB_MERCATOR_LIMIT=85;
+export const TILE_M=512,ATLAS_ROOT=EARTH,WEB_MERCATOR_LIMIT=85;
 
 // Rectifying radius and the series for meridian distance and its inverse.
 const n2=N*N,n3=n2*N,n4=n3*N,n5=n4*N,n6=n5*N;

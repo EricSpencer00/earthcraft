@@ -9,12 +9,13 @@
 import {parsePage,parseTile,sha256,UploadError} from './checks.mjs';
 import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from './decoys.mjs';
 import {hub,HubError} from './hub.mjs';
+import {EARTH_LEDGER} from '../../dashboard/layers.mjs';
 
 export const VERSION='gateway-5';
 export const API_PREFIX='/earthcraft/api';
 const HOUR=3600e3,BUILD_LOCK_MS=3*HOUR,PLAN_LOCK_MS=2*HOUR,LEGACY_UPLOAD_BYTES=40*2**20;
 const BUILD_RUNS='https://github.com/EricSpencer00/earthcraft/actions/workflows/build-tiles.yml';
-const LEDGER='tiles/atlas/v3/ec1/ledger.json';
+const LEDGER=EARTH_LEDGER;
 
 function cors(request,env){
   const origin=request.headers.get('Origin')||'';

@@ -49,16 +49,22 @@ viewer does this.
 
 ## tiles/
 
-`tiles/v2/<rx>_<rz>/` holds one tile: `tile.json`, the tile's region data, and
-how it was made. Scan upgrades also keep the lower-quality version under `lq/`.
-`tiles/v1/` holds older tiles as tar files.
+Every layer has one name. Code, the site, commit titles and these docs use the
+name; the path is defined once, in `scripts/layers.py` and
+`dashboard/layers.mjs` (a test keeps them equal). Paths never move once
+published, so each keeps its version number.
 
-`tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/` holds the whole-Earth atlas tiles in
-the same per-tile layout. `tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip` is the
-planned one-file-per-page layout (issue #157): one zip with every tile's files
-stored uncompressed as `<tx>_<tz>/<file>`, so one tile is one Range read.
-`scripts/atlas_page.py` writes it only when `EARTHCRAFT_ATLAS_LAYOUT=v4` is
-set; it is off by default, and readers use v3.
+| Name | Path | What it holds |
+| --- | --- | --- |
+| Earth | `tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/` | Whole-Earth atlas pages; `ledger.json` lists every page. Being built. |
+| Chicago | `tiles/v2/<tx>_<tz>/` | The Chicago frame, with LiDAR, trees and facades. Scan upgrades keep the base build under `lq/`. |
+| Lake | `lake/v1/` | Lake Michigan bathymetry; the site builds lake tiles from it. |
+| Legacy | `tiles/v1/` | Frozen tar packages, read only by the installer. |
+
+Each tile folder holds `tile.json`, its region data and how it was made. Tile
+commits are titled `Generate <path>: <n> tile(s) <ids>`; an Earth commit names
+its page, as in `Generate tiles/atlas/v3/ec1/b0885/c0544: 24 tile(s) ...`.
+Commits before 2026-12-18 title Earth tiles `Generate tiles/v2` too.
 
 ## detail/
 
@@ -68,8 +74,8 @@ file per region. Each line lists block edits for one chunk. See
 
 ## Coverage
 
-Coverage is partial Chicagoland. A region or tile that is not listed has not
-been generated yet; it is not empty land.
+Chicago covers part of Chicagoland; Earth grows outward page by page. A tile
+that is not listed has not been generated yet; it is not empty land.
 
 ## Rules
 

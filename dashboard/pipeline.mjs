@@ -1,6 +1,7 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-6';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-7';
+import {CHICAGO,EARTH,COMMIT} from './layers.mjs?v=layers-1';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
@@ -10,12 +11,14 @@ const root=repo=>`${HUB}/datasets/${repo}`;
 export const feedUrl=repo=>`${HUB}/api/datasets/${repo}/commits/main?limit=100`;
 export const STALL_MS=90*60000;
 
-// Folders that can hold a batch's tile: the Chicago frame, then the atlas pages the ledger touched last.
-export function tileFolders(tile,ledger,pages=6){
+// Folders that can hold a batch's tile: the root its commit names, else (older commits titled
+// tiles/v2 for both) Chicago, then the Earth pages the ledger touched last.
+export function tileFolders(tile,ledger,pages=6,root=CHICAGO){
   if(!TILE.test(tile))throw Error('Invalid tile publication.');
+  if(root!==CHICAGO)return [`${root}/${tile}`];
   const recent=Object.entries(ledger?.pages||{}).filter(([id,p])=>PAGE.test(id)&&(p?.state==='active'||p?.state==='complete'))
     .sort(([,a],[,b])=>(b.state==='active')-(a.state==='active')||String(b.updated_utc).localeCompare(String(a.updated_utc)));
-  return [`tiles/v2/${tile}`,...recent.slice(0,pages).map(([id])=>`tiles/atlas/v3/${id}/${tile}`)];
+  return [`${CHICAGO}/${tile}`,...recent.slice(0,pages).map(([id])=>`${EARTH}/${id.slice(4)}/${tile}`)];
 }
 // Tiles in finished atlas pages, from the page ledger.
 export function atlasTiles(ledger){
@@ -27,13 +30,13 @@ export function publications(value){
   const list=Array.isArray(value)?value:value?.commits;
   if(!Array.isArray(list))throw Error('Publication history is unavailable.');
   return list.flatMap(entry=>{
-    const m=/^Generate tiles\/v2: (\d+) tile\(s\) (.+?)(?:: batch|$)/.exec(entry?.title||'');
+    const m=COMMIT.exec(entry?.title||'');
     const revision=entry.id||entry.oid,at=Date.parse(entry.date||entry.created_at);
     if(!m||!SHA.test(revision||'')||!Number.isFinite(at))return [];
     // hf_store lists the first few tiles and ends a longer list with '...'.
-    const tiles=m[2].replace(/\s*\.\.\.$/,'').split(',').map(x=>x.trim()),count=Number(m[1]);
+    const tiles=m[3].replace(/\s*\.\.\.$/,'').split(',').map(x=>x.trim()),count=Number(m[2]);
     if(!tiles.length||tiles.length>400||tiles.length>count||!tiles.every(x=>TILE.test(x)))return [];
-    return [{revision,at,tiles,count}];
+    return [{revision,at,tiles,count,root:m[1]}];
   }).sort((a,b)=>b.at-a.at);
 }
 
@@ -52,9 +55,9 @@ export function activePage(ledger){
   return {id,share:total?Math.floor(100*(Number(stages.complete)||0)/total):null};
 }
 
-export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`tiles/v2/${tile}`}={}){
-  const atlasFolder=folder.endsWith(`/${tile}`)&&PAGE.test(folder.slice('tiles/atlas/v3/'.length,-tile.length-1))&&folder.startsWith('tiles/atlas/v3/');
-  if(!SHA.test(batch.revision)||!TILE.test(tile)||!batch.tiles.includes(tile)||folder!==`tiles/v2/${tile}`&&!atlasFolder)throw Error('Invalid tile publication.');
+export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`${CHICAGO}/${tile}`}={}){
+  const atlasFolder=folder.endsWith(`/${tile}`)&&PAGE.test('ec1/'+folder.slice(`${EARTH}/`.length,-tile.length-1))&&folder.startsWith(`${EARTH}/`);
+  if(!SHA.test(batch.revision)||!TILE.test(tile)||!batch.tiles.includes(tile)||folder!==`${CHICAGO}/${tile}`&&!atlasFolder)throw Error('Invalid tile publication.');
   const [x,z]=tile.split('_').map(Number);
   if(manifest?.schema!=='earthcraft.generated-tile.v2'||manifest.tile!==tile||manifest.region?.x!==x||manifest.region?.z!==z)throw Error('The tile manifest does not match this publication.');
   const region=manifest.files?.find(f=>f.role==='region');
@@ -82,15 +85,15 @@ async function json(url,limit){return (await jsonPage(url,limit)).data;}
 // Ten bounded pages cap work; beyond that the result is explicitly a lower bound.
 export async function publishedTileCount(revision,read=jsonPage,repo=REPO){
   if(!SHA.test(revision))throw Error('Invalid publication revision.');
-  const prefix=`${HUB}/api/datasets/${repo}/tree/${revision}/tiles/v2`;
+  const prefix=`${HUB}/api/datasets/${repo}/tree/${revision}/${CHICAGO}`;
   let url=prefix+'?recursive=false&expand=false&limit=1000',pages=0;
   const tiles=new Set();
   while(url&&pages<10){
     const {data,link}=await read(url,512*1024);
     if(!Array.isArray(data)||data.length>1000)throw Error('Invalid published-tile listing.');
     for(const entry of data){
-      const tile=String(entry.path||'').slice('tiles/v2/'.length);
-      if(entry.type==='directory'&&entry.path===`tiles/v2/${tile}`&&TILE.test(tile))tiles.add(tile);
+      const tile=String(entry.path||'').slice(`${CHICAGO}/`.length);
+      if(entry.type==='directory'&&entry.path===`${CHICAGO}/${tile}`&&TILE.test(tile))tiles.add(tile);
     }
     const next=/<([^>]+)>;\s*rel="next"/.exec(link)?.[1];
     if(next){
@@ -126,7 +129,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=whole-1');
+        preview??=await import('./cell-preview.mjs?v=whole-2');
         if(generation!==drawGeneration)return;
         const result=await preview.showCell($('tile-canvas'),{...source,radius:2});
         if(generation!==drawGeneration)return;
@@ -153,7 +156,7 @@ export function installPipeline(doc=document){
       const latest=batches[0],tile=latest.tiles[0];
       text('publication-state',`Latest batch: ${latest.count} tile${latest.count===1?'':'s'}, published ${ageLabel(latest.at)}.`);
       if(shown!==latest.revision){
-        const folders=tileFolders(tile,ledger?.data);
+        const folders=tileFolders(tile,ledger?.data,6,latest.root);
         const found=await fetch(`${HUB}/api/datasets/${repo}/paths-info/${latest.revision}`,{method:'POST',credentials:'omit',signal:AbortSignal.timeout(20000),
           headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(folders.map(f=>['paths',`${f}/tile.json`]))}).then(r=>r.ok?r.json():[]);
         const folder=folders.find(f=>Array.isArray(found)&&found.some(row=>row?.path===`${f}/tile.json`));
@@ -161,14 +164,14 @@ export function installPipeline(doc=document){
         const manifest=await json(`${root(repo)}/resolve/${latest.revision}/${folder}/tile.json`,512*1024);
         current=tileSource(manifest,latest,tile,{repo,folder});shown=latest.revision;
         text('published-tiles','Checking');
-        const atlas=folder.startsWith('tiles/atlas/')&&ledger?atlasTiles(ledger.data):null;
+        const atlas=folder.startsWith(`${EARTH}/`)&&ledger?atlasTiles(ledger.data):null;
         if(atlas){
           text('published-tiles',count(atlas.tiles));
-          text('published-basis',`Tiles in ${count(atlas.pages)} finished whole-Earth atlas pages, from the page ledger.`);
+          text('published-basis',`Tiles in ${count(atlas.pages)} finished Earth pages.`);
         }else void publishedTileCount(latest.revision,jsonPage,repo).then(result=>{
           if(shown!==latest.revision)return;
           text('published-tiles',(result.complete?'':'At least ')+count(result.count));
-          text('published-basis',`Distinct 512 × 512 m v2 tile folders at publication ${latest.revision.slice(0,8)}. Legacy v1 packages and saved-world declarations are separate; folders are not a full integrity audit.`);
+          text('published-basis',`Chicago tile folders at publication ${latest.revision.slice(0,8)}.`);
         }).catch(()=>{if(shown===latest.revision){text('published-tiles','Unavailable');text('published-basis','The published tile count could not be read.');}});
         text('tile-id',tile);text('tile-published',dateLabel(latest.at));
         text('tile-description',`An excerpt from tile ${tile}${atlas?` of atlas page ${folder.split('/').slice(3,6).join('/')}`:''} in the latest published batch. Each tile covers 512 × 512 m; this view shows its centre.`);
