@@ -303,6 +303,7 @@ try{
     const asked=new URLSearchParams(request.postData()).getAll('paths');
     return route.fulfill({status:200,headers:cors,body:JSON.stringify(asked.filter(p=>p.startsWith('tiles/atlas/v3/ec1/b0')&&geocoded.at(-1)==='Eiffel Tower').map(path=>({type:'file',path})))});
   });
+  await search.route('**/progress/shards.json',route=>route.fulfill({status:200,headers:cors,body:'["EricSpencer00/earthcraft"]'}));  // as the Hub above
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
   // No visitor has asked for these pages to be planned either.
   await search.route(/https:\/\/huggingface\.co\/.*\/(plan|skip)\.json$/,route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
