@@ -630,7 +630,7 @@ $('build-start').onclick=async()=>{
     $('build-title').textContent=name;
     $('build-lede').textContent='Only you can see this.';
     $('build-privacy').textContent=`Adding it publishes it with ${builtTile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
-    $('build-send').hidden=false;$('build-send').disabled=false;$('build-result').hidden=false;
+    $('build-send').hidden=false;$('build-send').disabled=false;$('build-more').hidden=true;$('build-result').hidden=false;
     const [x,z]=[located.tile.tx*512+256,located.tile.tz*512+256];
     showCell($('build-preview'),{x,z,...localSource(built.files)}).catch(error=>console.warn(error));
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
@@ -643,11 +643,24 @@ $('build-send').onclick=async()=>{
   try{
     const sent=await requestBuild({page:located.id,tile:located.tile.id,simple});
     if(sent.status!=='building')throw Error(sent.status==='not-configured'?'Adding tiles is not open yet.':sent.error);
-    $('build-send').hidden=true;
+    $('build-send').hidden=true;$('build-more').hidden=false;$('build-more').disabled=false;
     $('build-lede').textContent='Being added. It joins the map within the hour.';
     $('build-privacy').textContent=sent.tiles?`Built with ${sent.tiles-1} other tiles of this area.`:'';
   }catch(error){$('build-privacy').textContent=error.message;$('build-send').disabled=false;}
   finally{building=false;$('build-close').disabled=false;}
+};
+// Another batch of random tiles of the same page: more of the area fills in, built by a runner, not this device.
+$('build-more').onclick=async()=>{
+  if(!builtTile||building)return;
+  building=true;$('build-more').disabled=true;
+  try{
+    const sent=await requestBuild({page:builtTile.located.id,more:true});
+    if(sent.status!=='building')throw Error(sent.status==='not-configured'?'Adding tiles is not open yet.':sent.error);
+    builtTile.extra=(builtTile.extra||0)+(sent.tiles||0);
+    $('build-privacy').textContent=`${number(builtTile.extra)} more tiles of this area on their way.`;
+    $('build-more').disabled=false;
+  }catch(error){$('build-privacy').textContent=error.message;}
+  finally{building=false;}
 };
 let suggestToken=0;
 $('location-query').addEventListener('focus',()=>{loadPlaces().catch(()=>{});},{once:true});
