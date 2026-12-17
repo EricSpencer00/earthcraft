@@ -9,8 +9,8 @@ const client=new RegionClient({base:hfRegionBase(),packs:VIEW_CACHES}),registry=
 const viewers=new WeakMap();
 let session=null;
 
-// Draws the chunks around block (x,z) into canvas. Resolves to {status:'done'|'empty'|'aborted', chunks, faces, floorY}.
-export async function showCell(canvas,{x,z,radius=2,base=null,layout='bucketed'}){
+// Draws the chunks around block (x,z) into canvas; fetch reads a region kept in memory (contribute-tile.mjs localSource). Resolves to {status:'done'|'empty'|'aborted', chunks, faces, floorY}.
+export async function showCell(canvas,{x,z,radius=2,base=null,layout='bucketed',fetch=null}){
   session?.abort();const controller=new AbortController(),signal=controller.signal;session=controller;
   let viewer=viewers.get(canvas);
   if(!viewer){
@@ -21,7 +21,7 @@ export async function showCell(canvas,{x,z,radius=2,base=null,layout='bucketed'}
   viewer.clearChunks();viewer.requestRender();
   const center=[Math.floor(x/16),Math.floor(z/16)],coords=spiral(center,radius),world=new BlockWorld(registry);
   let loaded=0,errors=0,firstError=null;
-  const source=layout==='lake'?new LakeClient({base}):base?new RegionClient({base,layout,maxConcurrent:2}):client;
+  const source=layout==='lake'?new LakeClient({base}):base?new RegionClient({base,layout,maxConcurrent:2,...(fetch?{fetch}:{})}):client;
   await source.loadChunks(coords,{signal,onChunk(r){if(r.chunk&&!signal.aborted){world.set(prepareChunk(r.chunk,registry));loaded++;}if(r.status==='error'){errors++;firstError??=r.error;}}});
   if(signal.aborted)return {status:'aborted'};
   if(!loaded){viewer.requestRender();if(errors)throw firstError||Error('Blocks could not be read.');return {status:'empty',chunks:0,faces:0};}

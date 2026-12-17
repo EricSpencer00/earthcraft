@@ -1,11 +1,11 @@
-// The contribution gateway (gateway/src) against a fake Hub and an in-memory Durable Object.
+// The contribution gateway (gateway/src) against a fake Hub, a fake GitHub and an in-memory Durable Object.
 import assert from 'node:assert/strict';
 import {handle,Quota} from '../gateway/src/gateway.mjs';
 import {checkPackedRegion,UploadError} from '../gateway/src/checks.mjs';
+import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from '../gateway/src/decoys.mjs';
 
 const SITE='https://ericspencer.us',PAGE='ec1/b0865/c0309',ROOT='tiles/atlas/v3/ec1/b0865/c0309',TILE='7_-2';
 const BASE='EricSpencer00/earthcraft',SHARD2=`${BASE}-shard-2`;
-const hex=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
 
 // A packed region holding one zlib chunk record (region_pack.py layout).
 function packedRegion(){
@@ -19,39 +19,18 @@ function packedRegion(){
   out.set(record,header);
   return out;
 }
-const enc=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value));
-async function tileFiles({tile=TILE,mutate=m=>m,region=packedRegion()}={}){
-  const [tx,tz]=tile.split('_').map(Number),base=`${ROOT}/${tile}`;
-  const files=new Map([['earthcraft.json',enc({spawn:[0,64,0]})],[`region/r.${tx}.${tz}.mcp`,region],
-    ['receipts/sources.json',enc({tile,stage:'sources',result:'pass'})],['receipts/geometry.json',enc({tile,stage:'geometry',result:'pass'})]]);
-  const listed=[];
-  for(const [name,bytes] of files)listed.push({path:`${base}/${name}`,bytes:bytes.length,sha256:await hex(bytes)});
-  files.set('tile.json',enc(mutate({schema:'earthcraft.generated-tile.v2',tile,region:{x:tx,z:tz},quality:'LQ',installable:true,
-    files:listed,plan_sha256:'a'.repeat(64)})));
-  return files;
-}
-function form(files,{page=PAGE,tile=TILE}={}){
-  const f=new FormData();f.set('page',page);f.set('tile',tile);f.set('client','earthcraft-browser/1');
-  for(const [name,bytes] of files)f.set(name,new Blob([bytes]),name.split('/').pop());
-  return f;
-}
-async function post(env,body,{origin=SITE,ip='203.0.113.9',fetch}={}){
-  const probe=new Request('https://gateway.test/v1/tiles',{method:'POST',body});
-  const bytes=new Uint8Array(await probe.arrayBuffer());
-  const request=new Request('https://gateway.test/v1/tiles',{method:'POST',body:bytes,
-    headers:{Origin:origin,'CF-Connecting-IP':ip,'Content-Type':probe.headers.get('Content-Type'),'Content-Length':String(bytes.length)}});
-  const response=await handle(request,env,{fetch});
-  return {status:response.status,body:await response.json(),headers:response.headers};
-}
 
-// A fake Hub. state.published: paths per repo; state.plan; state.titles; records every call.
-function fakeHub(state){
-  const calls=[];
-  const fetch=async(url,init={})=>{
+// A fake Hub (public reads only) and GitHub. state.published: paths per repo; state.plan; state.ledger.
+function fakeServices(state,dispatched=[]){
+  return async(url,init={})=>{
     const u=new URL(url),auth=new Headers(init.headers||{}).get('Authorization');
-    calls.push({url:u.href,method:init.method||'GET',auth,body:init.body});
-    if(u.host==='s3.example.test'){assert.equal(auth,null,'the token never goes to the upload host');return new Response(null,{status:200});}
-    assert.equal(u.host,'huggingface.co');
+    if(u.host==='api.github.com'){
+      assert.equal(auth,'Bearer gh_secret');
+      const workflow=u.pathname.match(/\/actions\/workflows\/([^/]+)\/dispatches$/)[1];
+      dispatched.push({workflow,...JSON.parse(init.body)});
+      return new Response(null,{status:state.githubStatus||204});
+    }
+    assert.equal(u.host,'huggingface.co');assert.equal(auth,null,'the gateway sends no Hub token');
     let m;
     if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)$/)))return new Response('{}',{status:[BASE,SHARD2].includes(m[1])?200:401});
     if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)\/paths-info\/main$/))){
@@ -60,25 +39,11 @@ function fakeHub(state){
     }
     if((m=u.pathname.match(/^\/datasets\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/))){
       if(m[2]==='tiles/atlas/v3/ec1/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
-      return m[2]===`${ROOT}/plan.json`&&state.plan&&m[1]===BASE?Response.json(state.plan):new Response('',{status:404});
-    }
-    if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)\/discussions$/)))return Response.json({discussions:(state.titles||[]).map(title=>({title}))});
-    if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)\/preupload\/main$/))){
-      assert.equal(auth,'Bearer hf_secret');
-      return Response.json({files:JSON.parse(init.body).files.map(f=>({path:f.path,uploadMode:f.path.endsWith('.mcp')?'lfs':'regular'}))});
-    }
-    if(u.pathname===`/datasets/${SHARD2}.git/info/lfs/objects/batch`){
-      const body=JSON.parse(init.body);
-      return Response.json({objects:body.objects.map(o=>({...o,actions:{upload:{href:`https://s3.example.test/${o.oid}`,header:{'x-amz-test':'1'}}}}))});
-    }
-    if((m=u.pathname.match(/^\/api\/datasets\/([^/]+\/[^/]+)\/commit\/main$/))){
-      assert.equal(u.searchParams.get('create_pr'),'1');assert.equal(auth,'Bearer hf_secret');
-      state.commits=(state.commits||[]).concat({repo:m[1],lines:init.body.split('\n').map(line=>JSON.parse(line))});
-      return Response.json({commitOid:'c0ffee',pullRequestUrl:`https://huggingface.co/datasets/${m[1]}/discussions/7`});
+      const plan=Object.entries(state.plans||{[PAGE]:state.plan}).find(([page])=>m[2]===`tiles/atlas/v3/${page}/plan.json`)?.[1];
+      return plan&&m[1]===BASE?Response.json(plan):new Response('',{status:404});
     }
     throw Error('unexpected '+url);
   };
-  return {fetch,calls};
 }
 function memoryQuota(){
   const data=new Map();
@@ -87,81 +52,83 @@ function memoryQuota(){
   const object=new Quota({storage});
   return {data,ns:{idFromName:name=>name,get:()=>({fetch:(url,init)=>object.fetch(new Request(url,init))})}};
 }
-const plan={tile_prefix:ROOT,tiles:[{id:TILE},{id:'8_-2'}]};
-const environment=(extra={})=>({HF_TOKEN:'hf_secret',IP_SALT:'salt',QUOTA:memoryQuota().ns,...extra});
+const tiles=n=>Array.from({length:n},(_,i)=>({id:`${i}_${i%7}`}));
+const plan={tile_prefix:ROOT,tiles:[{id:TILE},...tiles(200)]};
+const environment=(extra={})=>({GH_TOKEN:'gh_secret',IP_SALT:'salt',QUOTA:memoryQuota().ns,...extra});
+async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',origin=SITE,dispatched=[]}={}){
+  const text=JSON.stringify(body);
+  const response=await handle(new Request(`https://gateway.test${path}`,{method:'POST',body:text,
+    headers:{Origin:origin,'CF-Connecting-IP':ip,'Content-Type':'application/json','Content-Length':String(text.length)}}),
+    env,{fetch:fakeServices(state,dispatched)});
+  return {status:response.status,body:await response.json(),headers:response.headers};
+}
 
+{
+  // Decoys: uniform over the page, never the asked-for tile, and the set is sorted.
+  const picked=pickDecoys(plan,TILE,{count:DECOYS});
+  assert.equal(picked.length,DECOYS);assert.ok(!picked.includes(TILE));assert.equal(new Set(picked).size,DECOYS);
+  assert.deepEqual(pickDecoys(plan,TILE,{count:5,exclude:new Set(plan.tiles.map(t=>t.id))}),[]);
+  const set=buildSet(TILE,picked);assert.deepEqual(set,[...set].sort());assert.equal(set.length,DECOYS+1);
+  // Spread: over many draws every tile of the page comes up, not a neighbourhood of the asked-for one.
+  const seen=new Set();for(let i=0;i<60;i++)for(const id of pickDecoys(plan,TILE))seen.add(id);
+  assert.ok(seen.size>180,`decoys spread over the page (${seen.size} of 200)`);
+}
 {
   // CORS: the site's origin only.
   const env=environment();
   const ok=await handle(new Request('https://gateway.test/v1/tiles',{method:'OPTIONS',headers:{Origin:SITE}}),env);
   assert.equal(ok.status,204);assert.equal(ok.headers.get('Access-Control-Allow-Origin'),SITE);
-  // The same routes under the site's own origin (ericspencer.us/earthcraft/api/*).
   const health=await handle(new Request('https://ericspencer.us/earthcraft/api/v1/health'),env);
   assert.equal(health.status,200);assert.equal((await health.json()).ok,true);
-  const other=await post(env,form(await tileFiles()),{origin:'https://evil.example',fetch:fakeHub({plan}).fetch});
-  assert.equal(other.status,403);
-  assert.equal((await post({...env,HF_TOKEN:''},form(await tileFiles()),{fetch:fakeHub({plan}).fetch})).status,503);
+  assert.equal((await send(env,{page:PAGE,tile:TILE},{origin:'https://evil.example'})).status,403);
+  assert.equal((await send({...env,GH_TOKEN:''},{page:PAGE,tile:TILE})).status,503);
 }
 {
-  // A good tile: one pull request on the newest shard, the region through LFS, JSON inline.
-  const state={plan},hubFake=fakeHub(state),env=environment();
-  const result=await post(env,form(await tileFiles()),{fetch:hubFake.fetch});
-  assert.equal(result.status,201,JSON.stringify(result.body));
-  assert.equal(result.body.repo,SHARD2);
-  assert.match(result.body.pull_request,/shard-2\/discussions\/7$/);
-  const [commit]=state.commits;
-  assert.equal(commit.repo,SHARD2);
-  assert.match(commit.lines[0].value.summary,new RegExp(`${PAGE}/${TILE}`));
-  assert.match(commit.lines[0].value.description,/earthcraft\.browser-contribution\.v1/);
-  assert.doesNotMatch(commit.lines[0].value.description,/203\.0\.113\.9/,'no visitor IP in the dataset');
-  const paths=commit.lines.slice(1).map(line=>[line.key,line.value.path]);
-  assert.deepEqual(paths.map(p=>p[1]).sort(),['earthcraft.json','receipts/geometry.json','receipts/sources.json',`region/r.7.-2.mcp`,'tile.json'].map(n=>`${ROOT}/${TILE}/${n}`).sort());
-  assert.equal(paths.find(p=>p[1].endsWith('.mcp'))[0],'lfsFile');
-  assert.ok(hubFake.calls.some(c=>c.url.startsWith('https://s3.example.test/')&&c.method==='PUT'));
-  // The same tile again is refused while its pull request is open.
-  const again=await post(env,form(await tileFiles()),{fetch:fakeHub({plan}).fetch,ip:'203.0.113.10'});
-  assert.equal(again.status,409);
+  // A tile request: one build of the tile among 16 unbuilt decoys (48 for a simple tile), sorted, no blocks sent.
+  const env=environment(),dispatched=[];
+  const published={[SHARD2]:plan.tiles.slice(1,120).map(t=>`${ROOT}/${t.id}/tile.json`)};
+  const result=await send(env,{page:PAGE,tile:TILE},{state:{plan,published},dispatched});
+  assert.equal(result.status,202,JSON.stringify(result.body));
+  assert.deepEqual([result.body.status,result.body.tiles],['building',DECOYS+1]);
+  const [run]=dispatched,list=run.inputs.tiles.split(',');
+  assert.equal(run.workflow,'build-tiles.yml');assert.equal(run.inputs.page,PAGE);
+  assert.ok(list.includes(TILE));assert.deepEqual(list,[...list].sort());assert.equal(list.length,DECOYS+1);
+  assert.ok(list.every(id=>!published[SHARD2].includes(`${ROOT}/${id}/tile.json`)),'decoys are unbuilt tiles');
+  // Asked again while it builds: no second run, the same answer.
+  const again=await send(env,{page:PAGE,tile:TILE},{dispatched,ip:'203.0.113.10'});
+  assert.deepEqual([again.status,again.body.status,dispatched.length],[202,'building',1]);
+  const simple=await send(environment(),{page:PAGE,tile:'1_1',simple:true},{dispatched});
+  assert.equal(simple.body.tiles,SIMPLE_DECOYS+1);
 }
 {
-  // Refusals: published, proposed, unplanned, not in the plan, broken region, wrong digests, wrong file set.
+  // Refusals, and a refused request holds nothing.
   const cases=[
-    [{plan,published:{[BASE]:[`${ROOT}/${TILE}/tile.json`]}},await tileFiles(),{},409,/already built/],
-    [{plan,titles:[`Atlas tile ${PAGE}/${TILE} (browser contribution)`]},await tileFiles(),{},409,/already proposed/],
-    [{},await tileFiles(),{},409,/not planned/],
-    [{plan:{tile_prefix:ROOT,tiles:[{id:'8_-2'}]}},await tileFiles(),{},422,/not a land tile/],
-    [{plan},await tileFiles({region:new Uint8Array(20000)}),{},422,/packed/],
-    [{plan},await tileFiles({mutate:m=>({...m,files:m.files.map(f=>({...f,sha256:'0'.repeat(64)}))})}),{},422,/sha256/],
-    [{plan},await tileFiles({mutate:m=>({...m,tile:'8_-2'})}),{},422,/another tile/],
-    [{plan},await tileFiles({mutate:m=>({...m,quality:'scan-roof'})}),{},422,/LQ/],
-    [{plan},new Map([...(await tileFiles())].slice(0,3)),{},422,/exactly these files/],
-    [{plan},await tileFiles(),{page:'ec1/b0000/c0000'},422,/Polar/],
-    [{plan},await tileFiles(),{tile:'7-2'},422,/tile must/],
+    [{plan,published:{[BASE]:[`${ROOT}/${TILE}/tile.json`]}},{},409,/already built/],
+    [{},{},409,/not planned/],
+    [{plan:{tile_prefix:ROOT,tiles:[{id:'8_-2'}]}},{},409,/open sea/],
+    [{plan},{page:'ec1/b0000/c0000'},422,/Polar/],
+    [{plan},{tile:'7-2'},422,/tile must/],
+    [{plan,githubStatus:404},{},502,/GitHub/],
   ];
-  for(const [state,files,where,status,message] of cases){
+  for(const [state,where,status,message] of cases){
     const env=environment();
-    const result=await post(env,form(files,where),{fetch:fakeHub(state).fetch});
-    assert.equal(result.status,status,JSON.stringify(result.body));
-    assert.match(result.body.error,message);
-    // A refused tile is not held: a corrected upload may follow at once.
-    if(status===409&&!/already/.test(result.body.error))continue;
+    const result=await send(env,{page:PAGE,tile:TILE,...where},{state});
+    assert.equal(result.status,status,JSON.stringify(result.body));assert.match(result.body.error,message);
   }
-}
-{
-  // A refused upload releases its tile, so a corrected upload is accepted.
-  const env=environment(),state={plan};
-  assert.equal((await post(env,form(await tileFiles({region:new Uint8Array(20000)})),{fetch:fakeHub(state).fetch})).status,422);
-  assert.equal((await post(env,form(await tileFiles()),{fetch:fakeHub(state).fetch})).status,201);
+  const env=environment();
+  assert.equal((await send(env,{page:PAGE,tile:TILE},{state:{plan,githubStatus:500}})).status,502);
+  assert.equal((await send(env,{page:PAGE,tile:TILE})).status,202,'released after a failed dispatch');
 }
 {
   // Hourly limits: per visitor, then for the whole Worker.
-  const env=environment({PER_VISITOR_PER_HOUR:'2',GLOBAL_PER_HOUR:'3'}),state={plan:{tile_prefix:ROOT,tiles:['1_1','2_2','3_3','4_4'].map(id=>({id}))}};
-  const send=(tile,ip)=>tileFiles({tile}).then(files=>post(env,form(files,{tile}),{fetch:fakeHub(state).fetch,ip}));
-  assert.equal((await send('1_1','198.51.100.1')).status,201);
-  assert.equal((await send('2_2','198.51.100.1')).status,201);
-  const limited=await send('3_3','198.51.100.1');
+  const env=environment({PER_VISITOR_PER_HOUR:'2',GLOBAL_PER_HOUR:'3'});
+  const ask=(tile,ip)=>send(env,{page:PAGE,tile},{ip});
+  assert.equal((await ask('1_1','198.51.100.1')).status,202);
+  assert.equal((await ask('2_2','198.51.100.1')).status,202);
+  const limited=await ask('3_3','198.51.100.1');
   assert.equal(limited.status,429);assert.ok(Number(limited.headers.get('Retry-After'))>0);
-  assert.equal((await send('3_3','198.51.100.2')).status,201);
-  assert.equal((await send('4_4','198.51.100.3')).status,429);
+  assert.equal((await ask('3_3','198.51.100.2')).status,202);
+  assert.equal((await ask('4_4','198.51.100.3')).status,429);
 }
 {
   assert.throws(()=>checkPackedRegion(new Uint8Array(10)),UploadError);
@@ -173,24 +140,11 @@ const environment=(extra={})=>({HF_TOKEN:'hf_secret',IP_SALT:'salt',QUOTA:memory
 }
 {
   // Pages: a page nobody planned is handed to the Plan atlas page workflow once; known pages are not.
-  const env=environment({GH_TOKEN:'gh_secret',PAGES_PER_VISITOR_PER_HOUR:'2',PAGES_PER_HOUR:'4'}),dispatched=[];
-  const github=state=>{
-    const hubFetch=fakeHub(state).fetch;
-    return async(url,init={})=>{
-      const u=new URL(url);
-      if(u.host!=='api.github.com')return hubFetch(url,init);
-      assert.equal(u.pathname,'/repos/EricSpencer00/earthcraft/actions/workflows/plan-page.yml/dispatches');
-      assert.equal(new Headers(init.headers).get('Authorization'),'Bearer gh_secret');
-      dispatched.push(JSON.parse(init.body));
-      return new Response(null,{status:state.githubStatus||204});
-    };
-  };
-  const ask=async(body,{state={},ip='198.51.100.7',origin=SITE,environmentOverride=env}={})=>{
-    const text=JSON.stringify(body);
-    const response=await handle(new Request('https://gateway.test/v1/pages',{method:'POST',body:text,
-      headers:{Origin:origin,'CF-Connecting-IP':ip,'Content-Type':'application/json','Content-Length':String(text.length)}}),
-      environmentOverride,{fetch:github(state)});
-    return {status:response.status,body:await response.json()};
+  const env=environment({PAGES_PER_VISITOR_PER_HOUR:'2',PAGES_PER_HOUR:'4'}),runs=[],dispatched=[];
+  const ask=async(body,{state={},ip='198.51.100.7',origin=SITE,environmentOverride=env,path='/v1/pages'}={})=>{
+    const result=await send(environmentOverride,body,{path,state,ip,origin,dispatched:runs});
+    dispatched.length=0;dispatched.push(...runs.filter(r=>r.workflow==='plan-page.yml').map(({workflow,...r})=>r));
+    return result;
   };
   const first=await ask({page:PAGE,lonlat:[3.3947,6.4541]});
   assert.deepEqual([first.status,first.body.status],[202,'planning']);
@@ -214,6 +168,6 @@ const environment=(extra={})=>({HF_TOKEN:'hf_secret',IP_SALT:'salt',QUOTA:memory
   assert.equal((await ask({page:'ec1/b0865/c0314'},{ip:'198.51.100.8'})).status,202);
   assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.8'})).status,429);
   assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.9'})).status,429,'global page limit');
-  assert.equal((await post(env,form(await tileFiles()),{fetch:fakeHub({plan}).fetch,ip:'198.51.100.8'})).status,201,'tiles count apart');
+  assert.equal((await ask({page:PAGE,tile:TILE},{path:'/v1/tiles',state:{plan},ip:'198.51.100.8'})).status,202,'tiles count apart');
 }
 console.log('gateway passed');

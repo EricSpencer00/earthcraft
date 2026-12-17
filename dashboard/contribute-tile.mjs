@@ -1,6 +1,6 @@
-// Builds a missing atlas tile in this browser (tile-worker.mjs) and sends it to the Earthcraft
-// gateway, which checks it and opens a pull request on the dataset (gateway/README.md). The
-// browser never holds a dataset token; the gateway does.
+// Builds a missing atlas tile in this browser (tile-worker.mjs) for a preview that stays on this device.
+// Adding it to the world sends only the tile's name: the gateway (gateway/README.md) has a runner rebuild
+// it from public inputs among random decoy tiles of its page, so no blocks leave the browser.
 export const GATEWAY_URL='https://ericspencer.us/earthcraft/api';  // gateway/ (Cloudflare Worker on the site's zone)
 export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
 // Which tiles a visitor may build: the page is planned (its plan and map index are published) and the
@@ -34,16 +34,34 @@ export function buildTile({page,tile,revision='site'},onProgress=()=>{},makeWork
   });
 }
 
-// {status:'sent', pull_request} | {status:'not-configured'} | {status:'refused', error, httpStatus}
-export async function contributeTile({page,tile,files,client='earthcraft-site',gateway=GATEWAY_URL,
-  fetch:fetcher=(...a)=>globalThis.fetch(...a)}){
+// A built tile's region, read in place by the 3D preview: {base, layout, fetch} for cell-preview's showCell.
+export function localSource(files){
+  const region=Object.entries(files).find(([name])=>/^region\/r\.-?\d+\.-?\d+\.mcp$/.test(name));
+  if(!region)throw Error('The build has no region file.');
+  const [name,bytes]=region,base='https://tile.local/region/';
+  const fetch=async(url,init={})=>{
+    if(url!==base+name.slice('region/'.length))return new Response(null,{status:404});
+    const [,start,end]=/bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get('Range')||'')||[];
+    if(start===undefined)return new Response(bytes,{status:200,headers:{'Content-Length':String(bytes.length)}});
+    if(Number(start)>=bytes.length)return new Response(null,{status:416});
+    const slice=bytes.subarray(Number(start),Math.min(bytes.length,Number(end)+1));
+    return new Response(slice,{status:206,headers:{'Content-Range':`bytes ${start}-${Number(start)+slice.length-1}/${bytes.length}`}});
+  };
+  return {base,layout:'flat-packed',fetch};
+}
+
+// Decoys published with a visitor's tile (gateway/src/decoys.mjs). Few buildings pack small and build fast,
+// so such a tile hides among more.
+export const DECOYS=16,SIMPLE_DECOYS=48,SIMPLE_REGION_BYTES=700*1024;
+export const isSimple=files=>Object.entries(files).some(([name,bytes])=>name.endsWith('.mcp')&&bytes.length<SIMPLE_REGION_BYTES);
+
+// {status:'building', tiles} | {status:'not-configured'} | {status:'refused', error, httpStatus, retryAfter}
+export async function requestBuild({page,tile,simple=false,gateway=GATEWAY_URL,fetch:fetcher=(...a)=>globalThis.fetch(...a)}){
   if(!gateway)return {status:'not-configured'};
-  const form=new FormData();
-  form.set('page',page);form.set('tile',tile);form.set('client',client);
-  for(const [name,bytes] of Object.entries(files))form.set(name,new Blob([bytes]),name.split('/').pop());
-  const response=await fetcher(`${gateway.replace(/\/$/,'')}/v1/tiles`,{method:'POST',body:form,credentials:'omit'});
+  const response=await fetcher(`${gateway.replace(/\/$/,'')}/v1/tiles`,{method:'POST',credentials:'omit',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({page,tile,simple})});
   const body=await response.json().catch(()=>({}));
-  if(response.status===201)return {status:'sent',pull_request:body.pull_request};
+  if(response.status===202)return {status:'building',tiles:Number(body.tiles)||null};
   return {status:'refused',httpStatus:response.status,error:body.error||`The gateway answered ${response.status}.`,
     retryAfter:response.headers.get('Retry-After')};
 }
