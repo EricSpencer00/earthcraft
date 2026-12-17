@@ -77,10 +77,10 @@ export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeou
   return {repos,json,tileRepo};
 }
 
-// A viewer link for a published atlas tile, centred on the searched point.
-export function viewerHref(repo,located,{radius=4,view='iso'}={}){
+// A viewer link for a published atlas tile: the whole tile, centred on its middle.
+export function viewerHref(repo,located,{view='iso'}={}){
   const q=new URLSearchParams({base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto',
-    block:`${Math.floor(located.x)},${Math.floor(located.z)}`,radius:String(radius),view});
+    block:`${located.tile.tx*512+256},${located.tile.tz*512+256}`,radius:'16',view});
   return `./blocks.html?${q}`;
 }
 

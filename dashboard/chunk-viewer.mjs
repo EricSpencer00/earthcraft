@@ -8,7 +8,7 @@ import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-m
 import {LakeClient} from './lake.mjs?v=lake-1';
 
 export const WATER_TOWER_BLOCK=[32,33];// Inherited frame: easting 0, northing 0 → X 32, Z 33.
-export const MAX_RADIUS=8,VIEWS=['orbit','iso','top','street'];
+export const MAX_RADIUS=16,VIEWS=['orbit','iso','top','street'];
 const ISO_PITCH=35.264,D2R=Math.PI/180,SKY=0xc9d9e3;
 const DEFAULT_PITCH={orbit:40,iso:ISO_PITCH,top:90,street:-10};
 const DEFAULT_YAW={orbit:45,iso:45,top:0,street:0};
