@@ -31,6 +31,19 @@ def source_tiles(lon_lat_box):
     return names
 
 
+def missing(url):
+    """True only when WorldCover itself answers 404 for a tile."""
+    import urllib.error
+    import urllib.request
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, method='HEAD'), timeout=30).close()
+    except urllib.error.HTTPError as error:
+        return error.code == 404
+    except OSError:
+        return False
+    return False
+
+
 def build(plan):
     """npz bytes of WorldCover classes over the page envelope (plus HALO), in the page's projection."""
     import rasterio
@@ -50,10 +63,10 @@ def build(plan):
         for name in source_tiles((lon.min(), lat.min(), lon.max(), lat.max())):
             try:
                 source = rasterio.open('/vsicurl/' + WORLDCOVER.format(tile=name))
-            except RasterioIOError as error:
-                if '404' in str(error) or 'not recognized' in str(error) or 'No such file' in str(error):
+            except RasterioIOError:
+                if missing(WORLDCOVER.format(tile=name)):
                     continue  # open ocean: WorldCover publishes no tile there
-                raise
+                raise  # a blocked host or a network error fails the page; it never publishes as grass
             with source:
                 part = np.zeros_like(classes)
                 reproject(rasterio.band(source, 1), part, dst_transform=from_origin(west, north, RES, RES),

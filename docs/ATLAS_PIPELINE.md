@@ -165,7 +165,7 @@ resumes from its journal on the next attempt, as it does on the next hourly run.
 - **Cloud network hosts.** A cloud session needs these hosts allowed: `huggingface.co`,
   `cdn-lfs.hf.co`, `cas-bridge.xethub.hf.co`, `cas-server.xethub.hf.co`,
   `elevation-tiles-prod.s3.amazonaws.com`, `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`,
-  `overturemaps-us-west-2.s3.amazonaws.com`, `piston-meta.mojang.com` and
+  `overturemaps-us-west-2.s3.amazonaws.com`, `piston-meta.mojang.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com` and
   `piston-data.mojang.com`.
 
 Only one runner should take pages at a time. The ledger has a single writer, and two runners
