@@ -77,6 +77,17 @@ class LakeTileTests(unittest.TestCase):
         light = {'type': 'node', 'tags': {'man_made': 'lighthouse'}, **point(-300, 2000)}
         self.assertEqual(lt.touched(FRAME, [pier, cable, light]), {'0_0', '1_0', '2_0', '3_0', '-1_3'})
 
+    def test_boundary_lines_across_the_water_do_not_keep_tiles_out(self):
+        to_lonlat = lt.Transformer.from_crs(FRAME['crs'], 'EPSG:4326', always_xy=True)
+
+        def point(x, z):
+            lon, lat = to_lonlat.transform(FRAME['west'] + x, FRAME['north'] - z)
+            return {'lon': lon, 'lat': lat}
+        state_line = {'type': 'way', 'geometry': [point(100, 100), point(30100, 100)]}
+        harbour = {'type': 'way', 'geometry': [point(100, 900), point(300, 900), point(300, 1100), point(100, 900)]}
+        jetty = {'type': 'way', 'geometry': [point(x, 2000) for x in range(100, 1300, 200)]}
+        self.assertEqual(lt.touched(FRAME, [state_line, harbour, jetty]), {'0_1', '0_2', '0_3', '1_3', '2_3'})
+
 
 if __name__ == '__main__':
     unittest.main()
