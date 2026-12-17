@@ -67,6 +67,7 @@ FEATURE_QUERY = ('[out:json][timeout:300][maxsize:67108864];'
                  '(node(area.lake)({s},{w},{n},{e})[~"."~"."];way(area.lake)({s},{w},{n},{e}););out geom tags qt;')
 FEATURE_CAP = 64 * 2**20
 FEATURE_STEP = 64  # metres between points tested along a way
+BOUNDARY_SPACING = 1000  # metres: an untagged open way this sparse is a boundary line, not a structure
 SUBMERGED = {'waterway': {'fairway', 'flowline', 'link'}, 'natural': {'bay', 'water', 'shoal', 'strait'}}
 CHARTED = ('cable_submarine', 'pipeline_submarine', 'wreck', 'anchorage', 'restricted_area', 'fairway',
            'sea_area', 'recommended_track', 'navigation_line', 'separation')
@@ -189,6 +190,11 @@ def touched(frame, elements):
             continue
         east, north = to_frame.transform(*map(np.asarray, zip(*points)))
         x, z = np.atleast_1d(east - frame['west']), np.atleast_1d(frame['north'] - north)
+        # State and county lines cross the lake as untagged member ways of boundary relations, a few
+        # vertices tens of kilometres apart. Closed or densely drawn untagged ways stay: harbour areas.
+        if (element['type'] == 'way' and not element.get('tags') and points[0] != points[-1] and len(x) > 1
+                and np.hypot(np.diff(x), np.diff(z)).mean() > BOUNDARY_SPACING):
+            continue
         xs, zs = [x[:1]], [z[:1]]
         for i in range(1, len(x)):
             steps = max(1, math.ceil(math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]) / FEATURE_STEP))

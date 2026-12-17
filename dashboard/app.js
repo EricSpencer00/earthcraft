@@ -44,8 +44,8 @@ function detailLevel(index){
   if(!atlas)return null;
   if(live()){
     const flags=atlas.tileFlag(index);
+    if(flags&T_LAKE)return null;                     // open water, even where a seam tile was graded
     if(flags&T_DET)return 'high';
-    if(flags&T_LAKE)return null;                     // open water: no detail to grade
     if(flags&(T_V2|T_PUB))return 'low';              // a new tiles/v2 base build
     if(atlas.cells[index]===2)return 'original';     // only the original LiDAR world
     if(atlas.cells[index]===0)return 'queued';       // planned, not built yet
@@ -61,7 +61,7 @@ const hasDetail=()=>Boolean(detail||live());
 const HF_DATASET='https://huggingface.co/datasets/EricSpencer00/earthcraft';
 // Lake Michigan open water is drawn as water; a lake cell without a tiles/v2 package is built
 // in the browser from the lake/v1 bathymetry by dashboard/lake.mjs.
-function isLake(index){return Boolean(atlas?.isLake(index));}
+function isLake(index){return Boolean(atlas?.isLake?.(index));}
 function hasPackage(index){return Boolean(atlas&&atlas.tileFlag(index)&T_V2);}
 function blockSource(index){
   const world=snapshot?.generated_world,tile=regionTile(atlas?.id(index));
@@ -214,12 +214,11 @@ function drawAtlasPages(){
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=['match',['get','state'],'building',color('amber'),color('green')];
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
-  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.28}},labels);
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.55}},labels);
   geoMap.addSource('atlas-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   geoMap.addLayer({id:'atlas-tiles-fill',type:'fill',source:'atlas-tiles',minzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.45,'fill-outline-color':'#ffffff'}},labels);
   geoMap.on('moveend',drawPageTiles);drawPageTiles();
-  geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':['interpolate',['linear'],['zoom'],2,2,8,1]}},labels);
-  // Zoomed out, a 16 km page is under a pixel: draw each built page as a dot until its outline shows.
+  geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':2,'line-opacity':['interpolate',['linear'],['zoom'],4,1,6,0]}},labels);  // a 16 km page is under a pixel zoomed out
 }
 // Zoomed in, each page in view shows its real 512 m tiles (from its plan), the same scale as Chicago's cells.
 const TILE_ZOOM=10,planTiles=new Map();let tileDrawPending=false;
@@ -409,7 +408,7 @@ function cellStyle(index,colors,water){
   const code=mapLayer==='appearance'?(complete?2:1):atlas.cells[index];
   const level=mapLayer==='detail'?detailLevel(index):null;
   const fill=mapLayer==='detail'?detailColor(level):mapLayer==='build'&&code===2&&isLake(index)?water:colors[code]||colors[0];
-  const alpha=mapLayer==='detail'?(level==='queued'?.2:level?.6:.12):mapLayer==='appearance'?(complete?.8:.16):.28;
+  const alpha=mapLayer==='detail'?(level==='queued'?.2:level?.6:isLake(index)?0:.12):mapLayer==='appearance'?(complete?.8:.16):.28;
   return {f:fill,a:alpha,s:mapLayer==='detail'?fill:colors[code]||colors[0]};
 }
 // The default map draws cells as canvases, one pixel per cell, 64 x 64 cells per image placed
@@ -951,7 +950,7 @@ function drawAtlas(){
 
 function renderLegend(isPublished,counts,live){
   if(isPublished&&mapLayer==='detail'){
-    for(const id of ['outside','queued','source','finished','installed','running','failed'])$('legend-'+id).hidden=true;
+    for(const id of ['outside','queued','source','finished','installed','running','failed','water'])$('legend-'+id).hidden=true;
     return;
   }
   $('legend-outside').hidden=false;
