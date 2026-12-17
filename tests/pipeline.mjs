@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {publications,pace,activePage,tileSource,ageLabel,publishedTileCount,tileFolders,atlasTiles,feedUrl} from '../dashboard/pipeline.mjs';
 import {RegionClient} from '../dashboard/anvil.mjs';
-import {parseViewerParams} from '../dashboard/chunk-viewer.mjs';
+import {parseViewerParams,autoFloor,MIN_Y} from '../dashboard/chunk-viewer.mjs';
 
 const revision='a'.repeat(40),date='2026-10-18T12:00:00Z';
 const batches=publications([
@@ -61,3 +61,11 @@ assert.equal(atlasSource.base,`https://huggingface.co/datasets/EricSpencer00/ear
 assert.throws(()=>tileSource(atlasManifest,atlasBatch,'27_30',{folder:'tiles/atlas/v3/../27_30'}),/Invalid/);
 assert.throws(()=>tileSource(atlasManifest,atlasBatch,'27_30'),/unavailable/);
 console.log('Pipeline: publication ordering, invalid data, stale telemetry, pinned tile paths and flat region layout passed');
+
+// High-ground atlas pages sit far below Y -64 (sea level at -2048): the floor follows the ground.
+const world=tops=>({chunks:new Map([['0,0',{tops:Int16Array.from(tops)}]])});
+assert.equal(autoFloor(world(Array(256).fill(-313))),-317);
+assert.equal(autoFloor(world(Array(256).fill(70))),66);
+assert.equal(autoFloor(world(Array(256).fill(-32768))),-64);
+assert.equal(parseViewerParams('?floor=-400').floor,-400);
+assert.equal(parseViewerParams('?floor=-9999').floor,MIN_Y);

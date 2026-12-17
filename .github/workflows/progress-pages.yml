@@ -14,6 +14,7 @@ on:
       - tests/dashboard_browser.mjs
       - tests/pipeline.mjs
       - tests/pipeline_browser.mjs
+      - tests/preview_e2e.mjs
       - .github/workflows/progress-pages.yml
   schedule:
     - cron: '35 * * * *'  # hourly, after the atlas run: refreshes the map's copy of the dataset status (scripts/site_cache.py)
@@ -85,6 +86,7 @@ jobs:
           node tests/blocks_browser.mjs site
           node tests/pipeline.mjs
           node tests/pipeline_browser.mjs site
+          node tests/preview_e2e.mjs site
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
