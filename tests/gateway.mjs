@@ -111,6 +111,20 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   assert.match((await send(environment(),{page:PAGE,more:true},{state:full})).body.error,/Every tile/);
 }
 {
+  // A page loaded before gateway-4 uploads the built files as a form: accepted as a build of that tile,
+  // its files ignored, answered the way that page counts as sent.
+  const env=environment(),dispatched=[];
+  const form=new FormData();form.set('page',PAGE);form.set('tile',TILE);form.set('client','earthcraft-site');
+  form.set('tile.json',new Blob([new Uint8Array(2)]),'tile.json');
+  const probe=new Request('https://gateway.test/v1/tiles',{method:'POST',body:form}),bytes=new Uint8Array(await probe.arrayBuffer());
+  const response=await handle(new Request('https://gateway.test/v1/tiles',{method:'POST',body:bytes,headers:{Origin:SITE,'CF-Connecting-IP':'203.0.113.20',
+    'Content-Type':probe.headers.get('Content-Type'),'Content-Length':String(bytes.length)}}),env,{fetch:fakeServices({plan},dispatched)});
+  const result=await response.json();
+  assert.equal(response.status,201,JSON.stringify(result));assert.match(result.pull_request,/build-tiles\.yml$/);
+  assert.equal(dispatched.length,1);assert.ok(dispatched[0].inputs.tiles.split(',').includes(TILE));
+  assert.deepEqual(result.ids,dispatched[0].inputs.tiles.split(','));
+}
+{
   // Refusals, and a refused request holds nothing.
   const cases=[
     [{plan,published:{[BASE]:[`${ROOT}/${TILE}/tile.json`]}},{},409,/already built/],

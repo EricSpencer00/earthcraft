@@ -56,13 +56,13 @@ export const DECOYS=16,SIMPLE_DECOYS=48,SIMPLE_REGION_BYTES=700*1024;
 export const isSimple=files=>Object.entries(files).some(([name,bytes])=>name.endsWith('.mcp')&&bytes.length<SIMPLE_REGION_BYTES);
 
 // A tile ({page, tile, simple}) or, with more, another batch of random tiles of the page.
-// {status:'building', tiles} | {status:'not-configured'} | {status:'refused', error, httpStatus, retryAfter}
+// {status:'building', tiles, ids} | {status:'not-configured'} | {status:'refused', error, httpStatus, retryAfter}
 export async function requestBuild({page,tile=null,simple=false,more=false,gateway=GATEWAY_URL,fetch:fetcher=(...a)=>globalThis.fetch(...a)}){
   if(!gateway)return {status:'not-configured'};
   const response=await fetcher(`${gateway.replace(/\/$/,'')}/v1/tiles`,{method:'POST',credentials:'omit',
     headers:{'Content-Type':'application/json'},body:JSON.stringify(more?{page,more}:{page,tile,simple})});
   const body=await response.json().catch(()=>({}));
-  if(response.status===202)return {status:'building',tiles:Number(body.tiles)||null};
+  if(response.status===202)return {status:'building',tiles:Number(body.tiles)||null,ids:Array.isArray(body.ids)?body.ids.map(String):[]};
   return {status:'refused',httpStatus:response.status,error:body.error||`The gateway answered ${response.status}.`,
     retryAfter:response.headers.get('Retry-After')};
 }
