@@ -8,7 +8,7 @@ import urllib.request
 USER_AGENT = "earthcraft-monitor/1.0 (+https://github.com/EricSpencer00/earthcraft)"
 import urllib.error
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, List, Dict, Any
 
 
@@ -161,6 +161,24 @@ def check_pipeline_freshness(report: MonitorReport) -> None:
     except Exception as e:
         report.add_check("Pipeline freshness", False, f"Date parsing error: {str(e)}")
         return
+
+
+def check_status_freshness(report: MonitorReport) -> None:
+    """The host status file (status/pipeline.json, newest shard first) is under a day old: the map reads it."""
+    for repo in dataset_repos():
+        status = fetch_json(f"https://huggingface.co/datasets/{repo}/resolve/main/status/pipeline.json")
+        if status:
+            break
+    else:
+        report.add_check("Status freshness", False, "No status/pipeline.json in any shard")
+        return
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(status["time_utc"].replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError) as error:
+        report.add_check("Status freshness", False, f"Unreadable time_utc: {error}")
+        return
+    hours = age.total_seconds() / 3600
+    report.add_check("Status freshness", hours <= 24, f"status/pipeline.json is {hours:.1f} hours old ({repo})")
 
 
 def check_hf_integrity(report: MonitorReport) -> None:
@@ -447,6 +465,7 @@ def main():
 
     # Run checks
     check_pipeline_freshness(report)
+    check_status_freshness(report)
     check_hf_integrity(report)
 
     token = os.environ.get("GITHUB_TOKEN", "")
