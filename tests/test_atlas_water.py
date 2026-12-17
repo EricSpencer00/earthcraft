@@ -352,3 +352,21 @@ class WaterBuildTests(AtlasWaterTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CoverMissingTileTests(unittest.TestCase):
+    """Only WorldCover's own 404 skips a tile; a blocked host must fail the page."""
+
+    def check(self, effect):
+        from unittest import mock
+        with mock.patch('urllib.request.urlopen', side_effect=effect):
+            return atlas_cover.missing('https://example.invalid/t.tif')
+
+    def test_404_is_ocean(self):
+        import urllib.error
+        self.assertTrue(self.check(urllib.error.HTTPError('u', 404, 'Not Found', {}, None)))
+
+    def test_blocked_or_offline_is_not(self):
+        import urllib.error
+        self.assertFalse(self.check(urllib.error.HTTPError('u', 403, 'Forbidden', {}, None)))
+        self.assertFalse(self.check(urllib.error.URLError('proxy refused')))
