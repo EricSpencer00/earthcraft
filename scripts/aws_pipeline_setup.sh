@@ -320,7 +320,8 @@ day = len(published)
 journal, tiles, detailed = {}, [], []
 try:
     with sqlite3.connect(f'file:{control / "jobs.sqlite"}?mode=ro', uri=True, timeout=20) as db:
-        for stage, state, n in db.execute('SELECT stage,state,count(*) FROM jobs GROUP BY 1,2'):
+        # Stage 3 (game_verify) is never leased: the Game load check workflow samples tiles in Minecraft.
+        for stage, state, n in db.execute('SELECT stage,state,count(*) FROM jobs WHERE stage<3 GROUP BY 1,2'):
             journal.setdefault(str(stage), {})[state] = n
         tiles = [t for (t,) in db.execute("SELECT tile FROM jobs WHERE stage=1 AND state='complete' "
                                            "AND evidence LIKE 'tiles/v2/%'")]
@@ -393,6 +394,25 @@ else:
     print(f"last commit: {last_commit['oid'][:12] + ' ' + last_commit['utc'] if last_commit else 'none'}")
     print(f"disk: {usage.free / gib:.1f} GiB free of {usage.total / gib:.1f}; tile scratch {scratch / gib:.2f} GiB")
 PY
+  [ "$out" = "$ROOT/runs/status/pipeline.json" ] && status_publish "$out"
+  return 0
+}
+
+# Workers carry the status file in their tile commits. An idle or stalled queue makes none, so the
+# 15-minute status job publishes it on its own once the last copy is an hour old.
+status_publish() {
+  [ "${EARTHCRAFT_STATUS_PUBLISH:-1}" = 1 ] || return 0
+  local marker=$CONTROL/status-pushed.json scratch=$ROOT/runs/scratch/status-publish last
+  last=$(cat "$marker" 2>/dev/null || echo 0)
+  "$(status_python)" -c 'import sys,time; sys.exit(0 if time.time()-float(sys.argv[1])>=3600 else 1)' "$last" || return 0
+  rm -rf "$scratch"; mkdir -p "$scratch/src"; cp "$1" "$scratch/src/pipeline.json"
+  if (cd "$ROOT" && HF_TOKEN=$(hf_token) "$PY" scripts/hf_store.py --scratch "$scratch/hf" --cap 1GiB --min-free 2GiB \
+      push-files --src "$scratch/src" --dest status >/dev/null); then
+    "$(status_python)" -c 'import time; print(time.time())' > "$marker"
+  else
+    echo "status publish failed" >&2
+  fi
+  rm -rf "$scratch"
 }
 
 push() {   # on the coordinator: private inputs never go to the public repo or user-data

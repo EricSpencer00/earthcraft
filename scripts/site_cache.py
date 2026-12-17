@@ -17,6 +17,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import urllib.error
 import urllib.request
 import zlib
 
@@ -57,13 +58,40 @@ def world_json(snapshot):
     return out
 
 
-def fetch(path, timeout=60, limit=8 * 2**20):
-    request = urllib.request.Request(DATASET + path, headers={'User-Agent': 'earthcraft-site-cache'})
+def fetch(path, timeout=60, limit=8 * 2**20, base=DATASET):
+    request = urllib.request.Request(base + path, headers={'User-Agent': 'earthcraft-site-cache'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         raw = response.read(limit + 1)
     if len(raw) > limit:
         raise ValueError(f'{path} is larger than {limit} bytes')
     return json.loads(raw)
+
+
+def shard_datasets(timeout=30):
+    """[newest shard, ..., base] dataset URLs, as hf_store.DatasetReader reads them (the Hub answers 401/404 past the last)."""
+    found = [DATASET]
+    for number in range(2, 100):
+        repo = f'https://huggingface.co/api/datasets/EricSpencer00/earthcraft-shard-{number}'
+        try:
+            urllib.request.urlopen(urllib.request.Request(repo, headers={'User-Agent': 'earthcraft-site-cache'}),
+                                   timeout=timeout).close()
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 404):
+                break
+            raise
+        found.append(f'https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-{number}/resolve/main/')
+    return found[::-1]
+
+
+def fetch_newest(path, datasets):
+    """The copy of path in the newest shard that has it: status and indexes follow publishing into new shards."""
+    for dataset in datasets:
+        try:
+            return fetch(path, base=dataset)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+    raise FileNotFoundError(path)
 
 
 def main(argv=None):
@@ -81,9 +109,11 @@ def main(argv=None):
             print(f'plan: not included ({type(error).__name__}: {error})')
     (args.out / 'world.json').write_text(json.dumps(world, separators=(',', ':')))
     print('world.json', (args.out / 'world.json').stat().st_size, 'bytes')
+    datasets = None
     for name, path in ({} if args.offline else REMOTE).items():
         try:
-            data = fetch(path)
+            datasets = datasets or shard_datasets()
+            data = fetch_newest(path, datasets)
         except Exception as error:  # noqa: BLE001 - the map still works from world.json alone
             print(f'{name}: not refreshed ({type(error).__name__}: {error})')
             continue

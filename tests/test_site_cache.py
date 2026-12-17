@@ -1,5 +1,7 @@
 import base64
 import unittest
+import urllib.error
+from unittest import mock
 import zlib
 
 import site_cache
@@ -12,6 +14,15 @@ def decode(m):
 
 
 class SiteCacheTest(unittest.TestCase):
+    def test_status_comes_from_the_newest_shard_that_has_it(self):
+        def fetch(path, base):
+            if base == 'shard-3/':
+                raise urllib.error.HTTPError(base + path, 404, 'Not Found', {}, None)
+            return {'from': base}
+        with mock.patch.object(site_cache, 'fetch', side_effect=fetch):
+            self.assertEqual(site_cache.fetch_newest('status/pipeline.json', ['shard-3/', 'shard-2/', 'base/']),
+                             {'from': 'shard-2/'})
+
     def test_bitmap_round_trips_ids(self):
         ids = {'-3_-2', '0_0', '5_1', '-3_1'}
         m = site_cache.bitmap(ids)
