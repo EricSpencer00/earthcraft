@@ -365,8 +365,13 @@ def host_info():
 
 
 usage = shutil.disk_usage(root)
-scratch = sum(f.stat().st_size for f in (root / 'runs/scratch/gen').rglob('*') if f.is_file()) \
-    if (root / 'runs/scratch/gen').exists() else 0
+scratch = 0
+for top, _, names in os.walk(root / 'runs/scratch/gen'):  # workers delete tile folders mid-walk
+    for name in names:
+        try:
+            scratch += os.stat(os.path.join(top, name)).st_size
+        except OSError:
+            pass
 sha = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
 result = {
     'schema': 'earthcraft.pipeline-status.v1', 'time_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)),
