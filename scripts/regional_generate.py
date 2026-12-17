@@ -71,6 +71,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EX_TEMPFAIL = 75  # the guard refused; the supervisor waits and retries
 STATUS_PATH = 'status/pipeline.json'  # optional host status, committed with a tile batch
 STATUS_INTERVAL = 900  # the status file carries the published-tile bitmap the map reads
+READ_RETRIES = 6  # deferrals of one tile for remote raster read errors before it fails
 CONTROL_ALLOWANCE = 512 * MiB
 FOOTPRINT_TTL = 10.0  # seconds check() reuses a walk of gen/control; the 5 s watch still walks every sample
 LAKE_INDEX = 'lake/v1/index.json'
@@ -91,6 +92,16 @@ COVERAGE_SCHEMA = 'earthcraft.way-index-coverage.v1'
 ROUTE_VERSION = 3  # bump when the dispatch route changes; workers re-rank pending tiles once
 # 3: also clears the locality ranks that tiles reopened by reopen_stage carried back from before v2
 _SCAN_COVERAGES = {}
+
+
+def remote_read_failed(error):
+    """GDAL could not read a remote raster: 'HTTP response code: 403' or 'Read failed'. 4,788 Chicago
+    appearance stages failed on a single such error in Nov-Dec 2026; requeued, they build."""
+    if type(error).__name__ not in ('RasterioIOError', 'CPLE_HttpResponseError', 'CPLE_OpenFailedError'):
+        return False
+    reason = str(error)
+    return 'HTTP response code' in reason or reason.startswith('Read failed')
+
 
 
 class TileCapacityError(DiskGuardError):
@@ -1335,7 +1346,8 @@ class Worker:
             self.stopping, self.exit_code = True, EX_TEMPFAIL
             return 'paused'
         except Exception as error:  # noqa: BLE001 - recorded as a fenced failure receipt
-            if hf_store.is_retryable(error):  # timeouts, resets, 429/5xx: try this tile again later
+            if hf_store.is_retryable(error) or (remote_read_failed(error) and job.get('deferrals', 0) < READ_RETRIES):
+                # timeouts, resets, 429/5xx, and GDAL reads of remote rasters refused or cut off: try again later
                 self.release(journal, keeper, job, root, error, 'tile_deferred_network')
                 return 'deferred'
             if self.args.verbose:
