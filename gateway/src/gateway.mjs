@@ -10,9 +10,10 @@ import {parsePage,parseTile,sha256,UploadError} from './checks.mjs';
 import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from './decoys.mjs';
 import {hub,HubError} from './hub.mjs';
 
-export const VERSION='gateway-4';
+export const VERSION='gateway-5';
 export const API_PREFIX='/earthcraft/api';
-const HOUR=3600e3,BUILD_LOCK_MS=3*HOUR,PLAN_LOCK_MS=2*HOUR;
+const HOUR=3600e3,BUILD_LOCK_MS=3*HOUR,PLAN_LOCK_MS=2*HOUR,LEGACY_UPLOAD_BYTES=40*2**20;
+const BUILD_RUNS='https://github.com/EricSpencer00/earthcraft/actions/workflows/build-tiles.yml';
 const LEDGER='tiles/atlas/v3/ec1/ledger.json';
 
 function cors(request,env){
@@ -52,14 +53,22 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
   if(!env.GH_TOKEN)return json(503,{error:'The gateway is not configured.'},headers);
   let key=null,reserved=false;
   try{
-    if(!(Number(request.headers.get('Content-Length')||NaN)<=4096))throw new UploadError('Send a small JSON body.',413);
-    const body=await request.json().catch(()=>{throw new UploadError('Send JSON.',400);});
+    // Pages loaded before gateway-4 still upload the built files as a form: take the tile's name from it and
+    // ignore the files, so every version of the site is accepted; the runner rebuilds the tile either way.
+    const legacy=/^multipart\/form-data/i.test(request.headers.get('Content-Type')||'');
+    const length=Number(request.headers.get('Content-Length')||NaN);
+    if(!(length<=(legacy?LEGACY_UPLOAD_BYTES:4096)))throw new UploadError('The request is too large.',413);
+    const body=legacy
+      ?await request.formData().then(form=>({page:form.get('page'),tile:form.get('tile')}),()=>{throw new UploadError('Send the tile as form data.',400);})
+      :await request.json().catch(()=>{throw new UploadError('Send JSON.',400);});
     const page=parsePage(body?.page),more=body?.more===true,tile=more?null:parseTile(body?.tile);
+    // An old page counts a build as sent on 201 with a pull_request link: point it at the build runs.
+    const accepted=extra=>legacy?json(201,{pull_request:BUILD_RUNS,...extra},headers):json(202,extra,headers);
     key=more?`${page.id}/more/${now()}`:`${page.id}/${tile.id}`;  // a batch holds nothing once started
     const grant=await quota(env,'reserve',{scope:'build',visitor:await visitorOf(request,env),key,now:now(),
       perVisitor:Number(env.PER_VISITOR_PER_HOUR||4),global:Number(env.GLOBAL_PER_HOUR||20),lockMs:BUILD_LOCK_MS});
     if(!grant.ok){
-      if(grant.status===409)return json(202,{status:'building',page:page.id},headers);  // already on its way
+      if(grant.status===409)return accepted({status:'building',page:page.id});  // already on its way
       return json(grant.status||429,{error:grant.error},{...headers,...(grant.retryAfter?{'Retry-After':String(grant.retryAfter)}:{})});
     }
     reserved=true;
@@ -74,8 +83,12 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
     if(!plan)throw new UploadError('That page is not planned yet.',409);
     if(tile&&!plan.data?.tiles?.some(t=>t.id===tile.id))throw new UploadError('That tile is open sea.',409);
     const count=body?.simple===true?SIMPLE_DECOYS:DECOYS;
-    const candidates=pickDecoys(plan.data,tile?.id,{count:count*3}),done=await built(candidates);
-    const fresh=candidates.filter(id=>!done.has(id)).slice(0,count);
+    // Shuffled once, then checked in batches until enough are unbuilt (a mostly built page needs more batches).
+    const pool=pickDecoys(plan.data,tile?.id,{count:Infinity}),fresh=[];
+    for(let at=0;at<pool.length&&fresh.length<count&&at<count*12;at+=count*3){
+      const batch=pool.slice(at,at+count*3),done=await built(batch);
+      fresh.push(...batch.filter(id=>!done.has(id)).slice(0,count-fresh.length));
+    }
     if(more&&!fresh.length)throw new UploadError('Every tile of this area is built or on its way.',409);
     const tiles=more?buildSet(fresh[0],fresh):buildSet(tile.id,fresh);
     const repo=env.GITHUB_REPO||'EricSpencer00/earthcraft';
@@ -85,7 +98,7 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
       body:JSON.stringify({ref:env.GITHUB_REF||'main',inputs:{page:page.id,tiles:tiles.join(',')}})});
     if(response.status!==204)throw new HubError(`GitHub answered ${response.status} when asked to build the tile.`);
     await quota(env,more?'release':'settle',{scope:'build',key,now:now(),lockMs:BUILD_LOCK_MS});
-    return json(202,{status:'building',page:page.id,tiles:tiles.length},headers);
+    return accepted({status:'building',page:page.id,tiles:tiles.length,ids:tiles});
   }catch(error){
     if(reserved&&key)await quota(env,'release',{scope:'build',key}).catch(()=>{});
     if(error instanceof UploadError||error instanceof HubError)return json(error.status,{error:error.message},headers);

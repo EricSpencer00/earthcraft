@@ -6,7 +6,7 @@ import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
 import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-5';
 import {pageInverse} from './atlas.mjs?v=atlas-2';
 import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-3';
-import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-3';
+import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-4';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -579,9 +579,11 @@ function targetOutline(located){
   const inverse=pageInverse(located.page),w=located.envelope.west+located.tile.tx*512,n=located.envelope.north-located.tile.tz*512;
   return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[inverse(w,n),inverse(w+512,n),inverse(w+512,n-512),inverse(w,n-512),inverse(w,n)]]}};
 }
-function showTarget(located){
+// The tile being built, or with ids the whole set going in with it (its decoys and further batches).
+function showTarget(located,ids=[]){
   if(!geoMap?.isStyleLoaded())return;
-  const data={type:'FeatureCollection',features:located?[targetOutline(located)]:[]};
+  const tiles=!located?[]:ids.length?[...new Set(ids)].map(id=>{const [tx,tz]=id.split('_').map(Number);return {tx,tz};}):[located.tile];
+  const data={type:'FeatureCollection',features:tiles.map(tile=>targetOutline({...located,tile}))};
   if(geoMap.getSource('build-target')){geoMap.getSource('build-target').setData(data);return;}
   geoMap.addSource('build-target',{type:'geojson',data});
   geoMap.addLayer({id:'build-target-fill',type:'fill',source:'build-target',paint:{'fill-color':color('amber'),'fill-opacity':.18}});
@@ -631,8 +633,9 @@ $('build-start').onclick=async()=>{
     $('build-lede').textContent='Only you can see this.';
     $('build-privacy').textContent=`Adding it publishes it with ${builtTile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
     $('build-send').hidden=false;$('build-send').disabled=false;$('build-more').hidden=true;$('build-result').hidden=false;
+    // The whole tile, the same square the map outlines: radius 16 around its middle chunk covers all 32x32.
     const [x,z]=[located.tile.tx*512+256,located.tile.tz*512+256];
-    showCell($('build-preview'),{x,z,...localSource(built.files)}).catch(error=>console.warn(error));
+    showCell($('build-preview'),{x,z,radius:16,...localSource(built.files)}).catch(error=>console.warn(error));
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
   finally{building=false;$('build-close').disabled=false;}
 };
@@ -646,6 +649,7 @@ $('build-send').onclick=async()=>{
     $('build-send').hidden=true;$('build-more').hidden=false;$('build-more').disabled=false;
     $('build-lede').textContent='Being added. It joins the map within the hour.';
     $('build-privacy').textContent=sent.tiles?`Built with ${sent.tiles-1} other tiles of this area.`:'';
+    builtTile.ids=sent.ids;showTarget(located,builtTile.ids);
   }catch(error){$('build-privacy').textContent=error.message;$('build-send').disabled=false;}
   finally{building=false;$('build-close').disabled=false;}
 };
@@ -657,6 +661,7 @@ $('build-more').onclick=async()=>{
     const sent=await requestBuild({page:builtTile.located.id,more:true});
     if(sent.status!=='building')throw Error(sent.status==='not-configured'?'Adding tiles is not open yet.':sent.error);
     builtTile.extra=(builtTile.extra||0)+(sent.tiles||0);
+    builtTile.ids=[...(builtTile.ids||[]),...sent.ids];showTarget(builtTile.located,builtTile.ids);
     $('build-privacy').textContent=`${number(builtTile.extra)} more tiles of this area on their way.`;
     $('build-more').disabled=false;
   }catch(error){$('build-privacy').textContent=error.message;}

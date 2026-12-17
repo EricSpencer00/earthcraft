@@ -334,7 +334,7 @@ try{
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
   const requests=[];
   await search.route('**/v1/tiles',route=>{requests.push({url:route.request().url(),body:JSON.parse(route.request().postData())});
-    return route.fulfill({status:202,headers:cors,body:JSON.stringify({status:'building',tiles:17})});});
+    return route.fulfill({status:202,headers:cors,body:JSON.stringify({status:'building',tiles:17,ids:Array.from({length:17},(_,i)=>`${i}_${i}`)})});});
   await search.evaluate(()=>{
     window.builds=[];
     window.Worker=class{constructor(url){window.builds.push(String(url));}
