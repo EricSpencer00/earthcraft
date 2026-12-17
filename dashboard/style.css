@@ -193,7 +193,7 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .cell-view[data-state="loading"] canvas { opacity:.6; }
 .cell-view[data-state="empty"] canvas { display:none; }
 @media(min-width:701px) and (max-width:1023px) { .map-tools { flex-wrap:wrap; row-gap:0; } }
-@media(max-width:540px) { .contribute-link { display:none; } }  /* About links to the guide on phones */
+@media(max-width:540px) { .contribute-link, .map-link { display:none; } }  /* About links to the guide on phones; the brand is the map link */
 
 /* The in-browser builder: a card over the map for a place that is not built yet. */
 .build-card { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 4; width: min(420px, calc(100% - 32px)); padding: 18px 20px; background: var(--paper); border: 1px solid var(--control-line); box-shadow: 0 8px 28px rgba(20,30,25,.18); }
