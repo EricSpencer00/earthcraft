@@ -20,6 +20,7 @@ without `water_surface` (all of Chicago) build exactly as before.
 """
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -217,6 +218,22 @@ def repair_terrain(elevation, coarser):
     return np.where(bad, median, elevation), int(bad.sum())
 
 
+COVER_SWITCH = 'EARTHCRAFT_ATLAS_COVER'  # off by default: atlas surfaces keep the grass fallback
+
+
+def atlas_cover(meta, cover):
+    """(cover classes, label) for an atlas tile. ESA WorldCover 2021 classes when COVER_SWITCH is
+    'worldcover'; otherwise the zero raster the terrain step wrote, so published tiles do not change.
+    Keyless, 10 m, read on the tile's 1 m grid. Unreachable WorldCover keeps the zero raster and says so."""
+    if os.environ.get(COVER_SWITCH) != 'worldcover':
+        return cover, 'not measured'
+    import regional_ground
+    classes = regional_ground.worldcover(meta)
+    if classes is None:
+        return cover, 'ESA WorldCover 2021 unreachable; not measured'
+    return classes, f'ESA WorldCover 2021 v200 (10 m); {regional_ground.WORLDCOVER_LICENSE}'
+
+
 def apply(source, ways, frame, cache):
     """Carve sea and lake beds into source/rasters.npz; returns (drawable ways, receipt)."""
     import aws_terrain
@@ -226,6 +243,7 @@ def apply(source, ways, frame, cache):
     drawn, land_ways, hole_ways = split_ways(ways)
     with np.load(source / 'rasters.npz') as data:
         elevation, cover = data['elevation'].astype(np.float64), data['cover']
+    cover, cover_source = atlas_cover(meta, cover)
     elevation, repaired = repair_terrain(elevation, [zoom_samples(meta, z, cache) for z in REPAIR_ZOOMS])
     observed = elevation.copy()
     project = Transformer.from_crs(4326, meta['crs'], always_xy=True)
@@ -282,6 +300,9 @@ def apply(source, ways, frame, cache):
             surface[keep] = level[keep]
             elevation[keep] = np.minimum(observed[keep], level[keep] - COVER_WATER_DEPTH_M)
             cover_cells = int(keep.sum())
+    # Water is carried by the surface raster, not the cover: a WorldCover water class left over
+    # (specks, cells in no patch) must not also paint a water block with no surface level.
+    cover = np.where(cover == COVER_WATER, 0, cover).astype(np.uint8)
     floor = frame['dimension_min_y'] + FLOOR_MARGIN - frame['vertical_offset_m']
     clamped = np.isfinite(surface) & (elevation < floor)
     elevation[clamped] = floor
@@ -298,6 +319,7 @@ def apply(source, ways, frame, cache):
     receipt = {
         'version': VERSION, 'sea_cells': int(sea.sum()), 'lake_cells': int(sum(l['cells'] for l in lakes)),
         'river_cells': int(sum(r['cells'] for r in rivers)), 'cover_water_cells': cover_cells,
+        'cover_source': cover_source,
         'land_polygons': len(land_ways), 'lakes': lakes, 'rivers': rivers,
         'sea_level_m': SEA_LEVEL_M, 'sea_guard_m': SEA_GUARD_M,
         'deepest_bed_m': float(elevation[wet].min()) if wet.any() else None,
