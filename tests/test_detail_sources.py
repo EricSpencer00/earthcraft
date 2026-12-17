@@ -1,0 +1,40 @@
+import json
+from pathlib import Path
+import unittest
+
+CONFIG = Path(__file__).resolve().parents[1] / 'configs' / 'detail-sources.json'
+STATUSES = {'in_use', 'planned'}
+
+
+class DetailSourcesTests(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads(CONFIG.read_text(encoding='utf-8'))
+
+    def test_schema_and_unique_ids(self):
+        self.assertEqual(self.data['schema'], 'earthcraft-detail-sources-v1')
+        ids = [source['id'] for source in self.data['sources']]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_source_has_access_licence_and_status(self):
+        for source in self.data['sources']:
+            for key in ('id', 'name', 'access', 'licence', 'status', 'verified'):
+                self.assertIn(key, source, source.get('id'))
+            self.assertIn(source['status'], STATUSES, source['id'])
+            self.assertIsInstance(source['verified'], bool, source['id'])
+            self.assertTrue(source['licence'].strip(), source['id'])
+
+    def test_in_use_sources_name_their_code(self):
+        for source in self.data['sources']:
+            if source['status'] == 'in_use':
+                self.assertIn('code', source, source['id'])
+                for path in source['code'].split(', '):
+                    self.assertTrue((CONFIG.parents[1] / path).exists(), path)
+
+    def test_planned_sources_say_what_they_are_for(self):
+        for source in self.data['sources']:
+            if source['status'] == 'planned':
+                self.assertIn('for', source, source['id'])
+
+
+if __name__ == '__main__':
+    unittest.main()
