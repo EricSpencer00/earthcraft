@@ -217,7 +217,7 @@ function drawAtlasPages(){
   // sea and lakes inside a page stay water without reading any page's 512 m tile plan.
   // Under Chicago's cells (its lake cells are built blocks, not basemap water), above the rest of the basemap.
   const below=geoMap.getStyle().layers.find(layer=>imageIds.includes(layer.id)||layer.id==='cells-fill')?.id||labels;
-  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':.6,'fill-antialias':false}},below);
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':['interpolate',['linear'],['zoom'],8,.6,13,.15],'fill-antialias':false}},below);  // streets stay readable zoomed in
   const water=geoMap.getStyle().layers.find(layer=>layer.id==='water');
   if(water)geoMap.addLayer({...water,id:'atlas-water'},below);
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':2,'line-opacity':['interpolate',['linear'],['zoom'],4,1,6,0]}},below);  // a 16 km page is under a pixel zoomed out
