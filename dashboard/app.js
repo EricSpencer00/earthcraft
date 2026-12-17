@@ -300,7 +300,7 @@ function previewAtlasTile(result,lng,lat){
   $('cell-view').hidden=false;$('cell-view').dataset.state='loading';$('cell-view-status').textContent='Loading blocks…';
   setPanel(true,'cell');
   const base=resolveUrl(repo,`${located.root}/${located.tile.id}/region/`);
-  cellPreview??=import('./cell-preview.mjs?v=lake-1');
+  cellPreview??=import('./cell-preview.mjs?v=fit-1');
   cellPreview.then(module=>module.showCell($('cell-canvas'),{x:Math.floor(located.x),z:Math.floor(located.z),radius:2,base,layout:'flat-auto'})).then(preview=>{
     if(token!==cellToken||preview.status==='aborted')return;
     $('cell-view').dataset.state=preview.status;
@@ -641,7 +641,7 @@ $('build-start').onclick=async()=>{
     const pr=/datasets[/](.+)[/]discussions[/]([0-9]+)/.exec(sent.pull_request||'');
     if(pr){
       const base=`https://huggingface.co/datasets/${pr[1]}/resolve/refs%2Fpr%2F${pr[2]}/${located.root}/${located.tile.id}/region/`;
-      cellPreview??=import('./cell-preview.mjs?v=lake-1');
+      cellPreview??=import('./cell-preview.mjs?v=fit-1');
       cellPreview.then(module=>module.showCell($('build-preview'),{x:located.tile.tx*512+256,z:located.tile.tz*512+256,radius:2,base,layout:'flat-auto'})).catch(()=>{});
     }
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
@@ -1210,7 +1210,7 @@ function renderSelection(){
   $('cell-blocks').href=`./blocks.html?block=${cx},${cz}&radius=${radius}${tile}`;$('cell-actions').hidden=false;
   document.querySelector('.viewer-link').href=$('cell-blocks').href;
   $('cell-view').hidden=false;$('cell-view').dataset.state='loading';$('cell-view-status').textContent='Loading blocks…';
-  cellPreview??=import('./cell-preview.mjs?v=lake-1');
+  cellPreview??=import('./cell-preview.mjs?v=fit-1');
   cellPreview.then(module=>module.showCell($('cell-canvas'),{x:cx,z:cz,radius:2,...(source||{})})).then(result=>{
     if(token!==cellToken||result.status==='aborted')return;
     $('cell-view').dataset.state=result.status;
