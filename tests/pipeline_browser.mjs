@@ -32,6 +32,8 @@ try{
     else throw Error('Unexpected network request: '+url);
     return route.fulfill({status:200,body:JSON.stringify(value),contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'}});
   });
+  // The site's shard list, as the Hub above: the base dataset only.
+  await context.route('**/progress/shards.json',route=>route.fulfill({status:200,contentType:'application/json',body:'["EricSpencer00/earthcraft"]'}));
   const page=await context.newPage();page.on('pageerror',e=>problems.push(e.message));
   for(const [name,width,height] of [['desktop',1440,1000],['phone',390,844]]){
     await page.setViewportSize({width,height});await page.goto(origin+'/pipeline.html');
