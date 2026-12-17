@@ -166,6 +166,23 @@ def palette():
     return {block: [float(v) for v in value] for block, value in sorted(texture_colors().items())}
 
 
+def fetch_way_index(hub, page, root, indexes):
+    """Write the page's way index files into indexes/, each from the newest repo that has it.
+
+    The plan and the index need not share a repo: a plan written later goes to the newest shard, while
+    the index stays where it was first published (ec1/b0619/c1928 in Dec 2026: plan on shard-3, index
+    on the base dataset). Looking only where the plan was found missed the index."""
+    indexes.mkdir(parents=True, exist_ok=True)
+    for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+        target = indexes / name
+        if target.exists():
+            continue
+        _, data = hub.find(f'{root}/indexes/{name}')
+        if data is None:
+            raise LookupError(f'{page} has no published way index yet')
+        target.write_bytes(data)
+
+
 def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', palette_path=None, log=print):
     """Build one tile of a planned atlas page exactly as the runner's LQ lane does; returns the Package.
 
@@ -187,17 +204,11 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
         if plan['tile_prefix'] != root:
             raise ValueError(f'{local[0]} plans {plan["tile_prefix"]}, not {root}')
     else:
-        plan_repo, raw = hub.find(f'{root}/plan.json')
+        _, raw = hub.find(f'{root}/plan.json')
         if raw is None:
             raise LookupError(f'{page} is not planned yet')
         plan = json.loads(raw)
-        for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
-            target = indexes / name
-            if not target.exists():
-                data = hub.fetch(plan_repo, f'{root}/indexes/{name}')
-                if data is None:
-                    raise LookupError(f'{page} has no published way index yet')
-                target.write_bytes(data)
+        fetch_way_index(hub, page, root, indexes)
         (control / 'plan.json').write_text(json.dumps(plan))
     tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
     if tile is None:
