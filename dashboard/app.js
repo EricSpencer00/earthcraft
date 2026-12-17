@@ -3,9 +3,9 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-5';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-6';
 import {pageInverse} from './atlas.mjs?v=atlas-2';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-3';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-4';
 import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-4';
 
 const $=id=>document.getElementById(id);
@@ -285,7 +285,7 @@ function previewAtlasTile(result,lng,lat){
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=local-1');
+  cellPreview??=import('./cell-preview.mjs?v=whole-1');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){

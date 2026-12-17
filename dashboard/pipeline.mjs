@@ -1,6 +1,6 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-5';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-6';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
@@ -126,7 +126,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=local-1');
+        preview??=await import('./cell-preview.mjs?v=whole-1');
         if(generation!==drawGeneration)return;
         const result=await preview.showCell($('tile-canvas'),{...source,radius:2});
         if(generation!==drawGeneration)return;
