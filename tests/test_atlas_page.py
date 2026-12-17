@@ -397,6 +397,32 @@ class OvertureTagTests(unittest.TestCase):
                                     'building:material': 'brick'})
         self.assertIsNone(overture_ways.tags_for('buildings/type=building', {'is_underground': True}))
 
+    def test_overture_roof_and_facade_attributes_are_off_by_default(self):
+        row = {'class': 'house', 'height': 9.0, 'min_height': None, 'num_floors': None,
+               'facade_material': None, 'is_underground': False, 'roof_color': '#AABBCC',
+               'roof_material': 'tiles', 'roof_shape': 'gabled', 'roof_height': 2.5, 'facade_color': '#112233'}
+        with mock.patch.dict(overture_ways.os.environ, {}, clear=False):
+            overture_ways.os.environ.pop(overture_ways.ATTRIBUTE_ENV, None)
+            self.assertEqual(overture_ways.tags_for('buildings/type=building', row),
+                             {'building': 'house', 'height': '9'})
+            self.assertEqual(overture_ways.columns_for('building'), overture_ways.COLUMNS['building'])
+            self.assertEqual(overture_ways.columns_for('building_part'), overture_ways.COLUMNS['building_part'])
+
+    def test_overture_roof_and_facade_attributes_map_to_osm_tags_when_switched_on(self):
+        row = {'class': 'house', 'height': 9.0, 'min_height': None, 'num_floors': None,
+               'facade_material': None, 'is_underground': False, 'roof_color': '#AABBCC',
+               'roof_material': 'tiles', 'roof_shape': 'gabled', 'roof_height': 2.5, 'facade_color': '112233'}
+        with mock.patch.dict(overture_ways.os.environ, {overture_ways.ATTRIBUTE_ENV: '1'}):
+            self.assertEqual(overture_ways.tags_for('buildings/type=building', row), {
+                'building': 'house', 'height': '9', 'roof:colour': '#aabbcc', 'building:colour': '#112233',
+                'roof:material': 'tiles', 'roof:shape': 'gabled', 'roof:height': '2.5'})
+            unknown = {**row, 'roof_color': 'blue', 'roof_shape': 'unknown', 'roof_height': 0,
+                       'roof_material': None, 'facade_color': None}
+            self.assertEqual(overture_ways.tags_for('buildings/type=building', unknown),
+                             {'building': 'house', 'height': '9'})
+            self.assertIn('roof_shape', overture_ways.columns_for('building'))
+            self.assertEqual(overture_ways.columns_for('building_part'), overture_ways.COLUMNS['building_part'])
+
     def test_overture_parts_split_multi_geometries(self):
         from shapely.geometry import MultiPolygon, Polygon
         shape = MultiPolygon([Polygon([(0, 0), (1, 0), (1, 1)]), Polygon([(2, 2), (3, 2), (3, 3)])])

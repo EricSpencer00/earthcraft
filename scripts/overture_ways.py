@@ -23,6 +23,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import time
@@ -87,6 +88,34 @@ def _number(value):
     return value is not None and isinstance(value, (int, float)) and math.isfinite(value)
 
 
+# Roof and facade attributes of Overture buildings (columns verified on release 2026-11-18.0). They are
+# off unless EARTHCRAFT_OVERTURE_ATTRIBUTES=1: turning them on changes finished pages' look, so the
+# switch goes on together with the page model version bump that rebuilds those pages.
+ATTRIBUTE_ENV = 'EARTHCRAFT_OVERTURE_ATTRIBUTES'
+ATTRIBUTE_COLUMNS = 'roof_color, roof_material, roof_shape, roof_height, facade_color'
+HEX_COLOUR = re.compile(r'^#?([0-9a-fA-F]{6})$')
+
+
+def attributes_enabled():
+    return os.environ.get(ATTRIBUTE_ENV) == '1'
+
+
+def _attribute_tags(row):
+    """OSM roof and facade tags from Overture attributes; a value that is not a known one is left out."""
+    tags = {}
+    for key, column in (('roof:colour', 'roof_color'), ('building:colour', 'facade_color')):
+        match = HEX_COLOUR.match(str(row.get(column) or '').strip())
+        if match:
+            tags[key] = f'#{match.group(1).lower()}'
+    for key, column in (('roof:material', 'roof_material'), ('roof:shape', 'roof_shape')):
+        value = row.get(column)
+        if value and str(value) != 'unknown':
+            tags[key] = str(value)
+    if _number(row.get('roof_height')) and row['roof_height'] > 0:
+        tags['roof:height'] = f"{row['roof_height']:g}"
+    return tags
+
+
 def tags_for(theme, row):
     """OSM-style tags for one Overture feature (a dict of its selected columns), or None to skip it."""
     kind = theme.rsplit('=', 1)[1]
@@ -137,6 +166,8 @@ def tags_for(theme, row):
         tags['building:levels'] = str(int(row['num_floors']))
     if row.get('facade_material'):
         tags['building:material'] = str(row['facade_material'])
+    if kind == 'building' and attributes_enabled():
+        tags.update(_attribute_tags(row))
     return tags
 
 
@@ -148,6 +179,13 @@ COLUMNS = {
     'building': 'id, geometry, class, height, min_height, num_floors, facade_material, is_underground',
     'building_part': 'id, geometry, height, min_height, num_floors, facade_material, is_underground',
 }
+
+
+def columns_for(kind):
+    """The SELECT list for one theme kind: attribute columns join the buildings only when switched on."""
+    if kind == 'building' and attributes_enabled():
+        return f'{COLUMNS[kind]}, {ATTRIBUTE_COLUMNS}'
+    return COLUMNS[kind]
 
 
 def holes(geometry):
@@ -204,7 +242,7 @@ def build_index(window, destination, crs, *, release=RELEASE, query=None, max_by
         db.execute('CREATE VIRTUAL TABLE bounds USING rtree(seq,minx,maxx,miny,maxy)')
         for theme in THEMES:
             kind = theme.rsplit('=', 1)[1]
-            columns = COLUMNS[kind]
+            columns = columns_for(kind)
             names = [c.strip() for c in columns.split(',')]
             query.execute(f'''SELECT {columns} FROM read_parquet(?, hive_partitioning=true)
                 WHERE bbox.xmin<=? AND bbox.xmax>=? AND bbox.ymin<=? AND bbox.ymax>=? ORDER BY id''',
