@@ -1,6 +1,6 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-4';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-5';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;

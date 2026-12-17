@@ -76,7 +76,7 @@ async function ready(view='published',target=page){
   await expect(target.locator('body')).toHaveAttribute('data-basemap','ready',{timeout:45000});
 }
 async function capture(name,target=page){
-  await target.locator('#page-title').click();
+  await target.evaluate(()=>document.activeElement?.blur());  // no focus ring in the capture
   await target.screenshot({path:resolve(root,`test-results/${name}.png`),fullPage:true});
 }
 async function mapPixels(clip,target=page,png=null){
@@ -100,7 +100,7 @@ try{
       await page.setViewportSize({width,height});
       await ready('world');
       await expect(page.locator('#map-title')).toHaveText('What’s built');
-      await expect(page.locator('#coverage-note')).toHaveText('Built so far');
+      await expect(page.locator('#coverage-note')).toBeHidden();
       await expect(page.locator('#record-note')).toContainText('256 m square');
       await expect(page.locator('#grid-size')).toHaveText(snapshot.generated_world.unique_cells.toLocaleString()+' cells');
       await page.locator('#places-menu').evaluate(el=>el.open=true);

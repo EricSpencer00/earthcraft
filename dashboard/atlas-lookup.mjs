@@ -25,12 +25,20 @@ export function locateInFrame(lon,lat){
 export const shardRepo=number=>number===1?BASE_REPO:`${BASE_REPO}-shard-${number}`;
 export const resolveUrl=(repo,path)=>`${HUB}/datasets/${repo}/resolve/main/${path}`;
 
-export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeout=20000}={}){
+// The site publishes the shard list (progress/shards.json) so pages need not probe the Hub, which logs
+// a 401 for the first shard that does not exist.
+const SHARD_LIST=globalThis.location?new URL('progress/shards.json',globalThis.location.href).href:null;
+
+export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeout=20000,shardList=SHARD_LIST}={}){
   const get=(url,init={})=>fetcher(url,{credentials:'omit',...init,signal:AbortSignal.timeout(timeout)});
   let shards=null;
   // [newest, ..., EricSpencer00/earthcraft]: shard N exists while the Hub answers for it.
   function repos(){
     shards??=(async()=>{
+      if(shardList)try{
+        const response=await get(shardList,{cache:'no-cache'}),list=response.ok?await response.json():null;
+        if(Array.isArray(list)&&list.at(-1)===BASE_REPO&&list.every(r=>typeof r==='string'&&r.startsWith(BASE_REPO)))return list;
+      }catch{/* probe instead */}
       const found=[BASE_REPO];
       for(let number=2;number<=MAX_SHARDS;number++){
         const response=await get(`${HUB}/api/datasets/${shardRepo(number)}`);
