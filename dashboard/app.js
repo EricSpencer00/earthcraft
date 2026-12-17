@@ -254,7 +254,8 @@ function clipRing(ring,{west,east,south,north}){
 }
 function drawPageTiles(){
   if(tileDrawPending||!geoMap||!atlasProgress||!geoMap.getSource('atlas-tiles'))return;
-  if(geoMap.getZoom()<TILE_ZOOM){geoMap.setFilter('atlas-pages-fill',null);return;}  // whole pages until tiles show
+  // During a basemap swap MapLibre throws "Style is not done loading"; style.load draws again.
+  if(geoMap.getZoom()<TILE_ZOOM){try{geoMap.setFilter('atlas-pages-fill',null);}catch{}return;}  // whole pages until tiles show
   tileDrawPending=true;
   requestAnimationFrame(async()=>{
     const view=geoMap.getBounds(),inView=atlasProgress.pages.features.filter(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];
@@ -262,10 +263,12 @@ function drawPageTiles(){
     const c=view.getCenter(),near=f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return ((w+e)/2-c.lng)**2+((s+n)/2-c.lat)**2;};
     inView.sort((a,b)=>near(a)-near(b));inView.length=Math.min(inView.length,40);  // nearest pages first
     const pages=await Promise.all(inView.map(f=>pageTiles(f.properties.id,f.properties.state)));
-    geoMap.getSource('atlas-tiles')?.setData({type:'FeatureCollection',features:pages.filter(Boolean).flat()});
-    const drawn=inView.filter((f,i)=>pages[i]).map(f=>f.properties.id);
-    if(geoMap.getZoom()>=TILE_ZOOM)geoMap.setFilter('atlas-pages-fill',['!',['in',['get','id'],['literal',drawn]]]);
     tileDrawPending=false;
+    try{
+      geoMap.getSource('atlas-tiles')?.setData({type:'FeatureCollection',features:pages.filter(Boolean).flat()});
+      const drawn=inView.filter((f,i)=>pages[i]).map(f=>f.properties.id);
+      if(geoMap.getZoom()>=TILE_ZOOM)geoMap.setFilter('atlas-pages-fill',['!',['in',['get','id'],['literal',drawn]]]);
+    }catch{/* the basemap swapped in meanwhile: style.load draws again */}
   });
 }
 // The map opens on everything built (Chicago and the whole-Earth pages) until the visitor moves it.
