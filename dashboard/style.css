@@ -73,6 +73,7 @@ select { height: 44px; width: 164px; padding: 8px 26px 8px 10px; border: 1px sol
 .basemap-note { position: absolute; z-index: 3; right: 12px; bottom: 4px; max-width: calc(100% - 24px); padding: 4px 8px; color: var(--muted); background: var(--paper); font-size: 12px; }
 .details-panel { position: absolute; z-index: 5; top: 53px; bottom: 0; left: 0; width: var(--panel-width); display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--paper); }
 body[data-panel='closed'] .details-panel { display: none; }
+@media (min-width: 1280px) { body[data-section='cell'] { --panel-width: min(460px, 34vw); } }  /* room for the cell's 3D view */
 body[data-panel='open'] .map-bottom { left: calc(var(--panel-width) + 20px); max-width: calc(100% - var(--panel-width) - 104px); }
 .panel-tabs { display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--line); }
 .panel-tabs button { padding: 8px 12px; border: 0; border-radius: 0; color: var(--muted); background: transparent; font-size: 13px; }

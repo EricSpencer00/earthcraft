@@ -68,6 +68,7 @@ export class ChunkViewer{
     this.target=new THREE.Vector3(8,64,8);this.eye=new THREE.Vector3(8,66,8);
     this.bounds=new THREE.Box3(new THREE.Vector3(0,60,0),new THREE.Vector3(16,80,16));
     this.width=canvas.clientWidth||960;this.height=canvas.clientHeight||640;this.pending=false;this.onRender=null;
+    this.inset=()=>({left:0,top:0,right:0,bottom:0});  // canvas pixels covered by page controls
   }
   setSize(w,h){this.width=Math.max(1,w);this.height=Math.max(1,h);this.renderer.setSize(this.width,this.height,false);this.requestRender();}
   camera(){return this.view==='iso'||this.view==='top'?this.ortho:this.perspective;}
@@ -81,11 +82,14 @@ export class ChunkViewer{
   // Fit the camera to the loaded content for the current view and heading. points: optional
   // [x,y,z,…] samples of visible content in scene coordinates (falls back to the bounds corners).
   frame(street=null,points=null){
-    const b=this.bounds,center=b.getCenter(new THREE.Vector3()),size=b.getSize(new THREE.Vector3()),aspect=this.width/this.height;
+    // Fit into the part of the canvas no toolbar, panel or readout covers.
+    const inset=this.inset(),w=Math.max(80,this.width-inset.left-inset.right),h=Math.max(80,this.height-inset.top-inset.bottom);
+    const b=this.bounds,center=b.getCenter(new THREE.Vector3()),size=b.getSize(new THREE.Vector3());
     if(this.view==='street'){if(street)this.eye.copy(street);return;}
     if(this.view==='orbit'){
       // Bounding-sphere fit; very tall towers count up to 1.2× the horizontal half-extent.
-      const horizontal=Math.hypot(size.x,size.z)/2,height=Math.min(size.y,horizontal*1.2),vfov=this.perspective.fov*D2R,fov=Math.min(vfov,2*Math.atan(Math.tan(vfov/2)*aspect));
+      const horizontal=Math.hypot(size.x,size.z)/2,height=Math.min(size.y,horizontal*1.2),t=Math.tan(this.perspective.fov*D2R/2);
+      const fov=2*Math.atan(t*Math.min(h,w)/this.height);  // the open area's field of view
       this.target.set(center.x,b.min.y+height*.35,center.z);
       this.distance=Math.max(24,Math.hypot(horizontal,height/2)/Math.sin(fov/2)*.92);return;
     }
@@ -93,8 +97,11 @@ export class ChunkViewer{
     if(!points?.length){points=[];for(let i=0;i<8;i++)points.push(i&1?b.max.x:b.min.x,i&2?b.max.y:b.min.y,i&4?b.max.z:b.min.z);}
     let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;const p=new THREE.Vector3();
     for(let i=0;i<points.length;i+=3){p.set(points[i],points[i+1],points[i+2]).sub(center);const u=p.dot(right),v=p.dot(screenUp);x0=Math.min(x0,u);x1=Math.max(x1,u);y0=Math.min(y0,v);y1=Math.max(y1,v);}
-    this.target.copy(center).addScaledVector(right,(x0+x1)/2).addScaledVector(screenUp,(y0+y1)/2);
-    this.orthoHeight=Math.max(y1-y0,(x1-x0)/aspect)*1.06;
+    const perPixel=Math.max((y1-y0)/h,(x1-x0)/w)*1.03;  // world units per screen pixel
+    this.orthoHeight=perPixel*this.height;
+    // Centre the content in the open area: shift the camera by half the uneven insets.
+    this.target.copy(center).addScaledVector(right,(x0+x1)/2-(inset.left-inset.right)/2*perPixel)
+      .addScaledVector(screenUp,(y0+y1)/2+(inset.top-inset.bottom)/2*perPixel);
   }
   updateCamera(){
     const aspect=this.width/this.height,span=this.spanRadius();
@@ -217,6 +224,18 @@ export function installBlocksPage(doc=document){
   try{viewer=new ChunkViewer(canvas,{qa:params.qa});}
   catch(error){const message='WebGL is unavailable, so the 3D block view cannot be drawn.';$('viewer-status').textContent=message;wrap.setAttribute('aria-busy','false');report({status:'error',error:message,chunks_loaded:0,blocks:0,missing:0});return;}
   if(params.qa)viewer.setSize(params.width,params.height);
+  // Controls float over the canvas: measure what each covers so framing uses the open area.
+  if(!params.qa)viewer.inset=()=>{
+    const c=canvas.getBoundingClientRect(),out={left:0,top:0,right:0,bottom:0};
+    for(const el of doc.querySelectorAll('.viewer-tools,.viewer-readout,.details-panel')){
+      const r=el.getBoundingClientRect();
+      if(!r.width||!r.height||getComputedStyle(el).visibility==='hidden'||r.right<=c.left||r.left>=c.right||r.bottom<=c.top||r.top>=c.bottom)continue;
+      if(r.height>c.height*.6&&r.left<=c.left+1)out.left=Math.max(out.left,r.right-c.left);           // side panel
+      else if(r.top<=c.top+c.height/3)out.top=Math.max(out.top,r.bottom-c.top);                       // toolbar
+      else out.bottom=Math.max(out.bottom,c.bottom-r.top);                                              // readout or bottom sheet
+    }
+    return out;
+  };
   else{
     new ResizeObserver(()=>viewer.setSize(wrap.clientWidth,wrap.clientHeight)).observe(wrap);viewer.setSize(wrap.clientWidth,wrap.clientHeight);
     new ResizeObserver(entries=>doc.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px')).observe(doc.querySelector('.viewer-tools'));
@@ -291,10 +310,11 @@ export function installBlocksPage(doc=document){
     $('stat-blocks').textContent=fmt(blocks);$('stat-faces').textContent=fmt(faces);$('stat-requests').textContent=fmt(client.stats.requests);$('stat-bytes').textContent=bytes(client.stats.bytes);
     const unknown=[...registry.unknown];$('unknown-blocks').hidden=!unknown.length;$('unknown-blocks').textContent=unknown.length?'Drawn in a neutral color (no table entry): '+unknown.join(', ')+'.':'';
   }
-  async function mesh(signal){
+  async function mesh(signal,{reframe=false}={}){
     viewer.clearChunks();viewer.showHighlight(null);pinned=null;let blocks=0,faces=0,i=0;
     const r=state.radius;let top=state.floorY+8;for(const c of world.chunks.values())for(const t of c.tops)if(t+1>top)top=t+1;
     viewer.bounds.set(new THREE.Vector3(-r*16,state.floorY,-r*16),new THREE.Vector3((r+1)*16,top,(r+1)*16));
+    if(reframe)viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());  // chunks appear at their final size
     for(const [cx,cz] of spiral(state.center,r)){
       if(!world.get(cx,cz))continue;
       const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});blocks+=m.blocks;faces+=m.faces;viewer.setChunk(cx+','+cz,m);
@@ -322,8 +342,7 @@ export function installBlocksPage(doc=document){
       if(signal.aborted)return;
       state.floorY=state.floor??autoFloor(world);$('floor-y').value=String(state.floorY);
       const counts=drawCoverage();
-      const result=await mesh(signal);if(!result||signal.aborted)return;
-      if(reframe){viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());}
+      const result=await mesh(signal,{reframe});if(!result||signal.aborted)return;
       stats(result.blocks,result.faces,regions);
       const missing=counts.absent+counts['no-region'];
       let message=counts.loaded?`Showing ${fmt(counts.loaded)} of ${fmt(coords.length)} chunks around chunk ${center[0]}, ${center[1]} · ${fmt(result.blocks)} blocks above Y ${state.floorY}.`:counts['no-region']===coords.length?`No region file at this source covers chunk ${center[0]}, ${center[1]}.`:`No stored chunks around chunk ${center[0]}, ${center[1]}.`;
