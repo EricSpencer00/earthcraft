@@ -34,6 +34,8 @@ const server=createServer(async(req,res)=>{
       body=JSON.stringify(snapshot);filename='earth.json';
     }else if(pathname==='/progress/world.json'&&worldJson){
       body=worldJson;filename='world.json';
+    }else if(pathname==='/progress/shards.json'&&!siteRoot){  // the published shard list: isolated, the base dataset only
+      body='["EricSpencer00/earthcraft"]';filename='shards.json';
     }else if(pathname==='/progress/status.json'){  // isolated: no live pipeline status
       body='{}';filename='status.json';
     }else if(pathname==='/progress/detail.json'){  // the daily copy of the dataset's detail levels
