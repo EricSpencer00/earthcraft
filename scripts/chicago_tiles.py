@@ -357,10 +357,10 @@ class Journal:
                 for index in stages:
                     self.db.execute("UPDATE jobs SET state='running',token=?,owner=?,expires=?,not_before=0,attempts=attempts+1 WHERE tile=? AND stage=?",
                         (token,owner,now+lease_seconds,row['tile'],index))
-                rebuild=self.db.execute('SELECT MAX(rebuild) FROM jobs WHERE tile=? AND stage IN ('+','.join('?'*len(stages))+')',
-                                        (row['tile'],*stages)).fetchone()[0]
+                rebuild,deferrals=self.db.execute('SELECT MAX(rebuild),MAX(deferrals) FROM jobs WHERE tile=? AND stage IN ('+','.join('?'*len(stages))+')',
+                                        (row['tile'],*stages)).fetchone()
                 result={'tile':row['tile'],'lane':lane,'token':token,'stages':[STAGES[i] for i in stages],'prior':prior,
-                        'rebuild':bool(rebuild)}
+                        'rebuild':bool(rebuild),'deferrals':deferrals or 0}
             self.db.execute('COMMIT');return result
         except Exception:self.db.execute('ROLLBACK');raise
 
