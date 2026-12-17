@@ -12,6 +12,8 @@ export const MAX_RADIUS=8,VIEWS=['orbit','iso','top','street'];
 const ISO_PITCH=35.264,D2R=Math.PI/180,SKY=0xc9d9e3;
 const DEFAULT_PITCH={orbit:40,iso:ISO_PITCH,top:90,street:-10};
 const DEFAULT_YAW={orbit:45,iso:45,top:0,street:0};
+// The atlas dimension spans Y -2032..2031; high-ground pages drop sea level to Y -2048 to fit, so their ground lies far below -64.
+export const MIN_Y=-2032,MAX_Y=2031;
 // With no place in the URL the viewer opens on a full-detail tiles/v2 tile (scans, trees, facades,
 // ground cover) instead of the original Water Tower capture.
 export const FEATURED={tile:'-6_-23',block:[-2680,-11380],radius:5,view:'iso',yaw:200};
@@ -35,7 +37,7 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
   else if(region)center=[region[0]*32+16,region[1]*32+16];
   else center=[FEATURED.block[0]>>4,FEATURED.block[1]>>4];
   const qa=q.get('qa')==='1',viewName=q.get('view'),view=VIEWS.includes(viewName)?viewName:featured?FEATURED.view:qa?'iso':'orbit';
-  const radius=Math.round(number('radius',0,MAX_RADIUS)??(featured?FEATURED.radius:qa?2:3)),floor=number('floor',-64,960);
+  const radius=Math.round(number('radius',0,MAX_RADIUS)??(featured?FEATURED.radius:qa?2:3)),floor=number('floor',MIN_Y,MAX_Y);
   const yaw=number('yaw',-3600,3600)??(featured&&view===FEATURED.view?FEATURED.yaw:DEFAULT_YAW[view]);
   return {base,layout,custom:!!custom,revision,center,block,radius,view,yaw,pitch:number('pitch',-89,90),
     width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor)};
@@ -47,7 +49,7 @@ export function spiral([cx,cz],radius){
 // Cut-away floor: a few blocks below the low (2nd percentile) surface of loaded columns.
 export function autoFloor(world){
   const tops=[];for(const c of world.chunks.values())for(const t of c.tops)if(t!==-32768)tops.push(t);
-  if(!tops.length)return -64;tops.sort((a,b)=>a-b);return Math.max(-64,tops[Math.floor(tops.length*.02)]-4);
+  if(!tops.length)return -64;tops.sort((a,b)=>a-b);return Math.max(MIN_Y,tops[Math.floor(tops.length*.02)]-4);
 }
 
 export class ChunkViewer{
@@ -377,7 +379,7 @@ export function installBlocksPage(doc=document){
       $('goto-newest').href=`./blocks.html?base=${encodeURIComponent(tileBase(id))}&layout=flat-auto&region=${id.replace('_',',')}&radius=5&view=iso`;
       $('goto-newest').hidden=false;
     }).catch(()=>{});
-  $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<-64||y>960){setStatus('Enter a whole-number Y between -64 and 960.');return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(spiral(state.center,state.radius).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
+  $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<MIN_Y||y>MAX_Y){setStatus(`Enter a whole-number Y between ${MIN_Y} and ${MAX_Y}.`);return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(spiral(state.center,state.radius).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
   const setPanel=open=>{doc.body.dataset.panel=open?'open':'closed';$('panel-toggle').setAttribute('aria-expanded',String(open));};
   $('panel-toggle').onclick=()=>setPanel(doc.body.dataset.panel!=='open');$('panel-close').onclick=()=>{setPanel(false);$('panel-toggle').focus();};
   setPanel(!params.qa&&innerWidth>=1024);

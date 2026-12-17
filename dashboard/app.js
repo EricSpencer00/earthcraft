@@ -301,14 +301,15 @@ function atlasPageAt(point){
   return atlasProgress.pages.features.some(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return lng>=w&&lng<=e&&lat>=s&&lat<=n;});
 }
 // A click on a whole-Earth page answers like a search for that spot: the tile there, in 3D.
-async function openAtlasTile({lng,lat}){
-  const token=++searchToken;
-  const name=`${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+function openAtlasTile({lng,lat}){return answerAt(lng,lat,`${lat.toFixed(4)}, ${lng.toFixed(4)}`,++searchToken);}
+// Search and map clicks answer a whole-Earth spot the same way: what is there, and a built tile in 3D.
+async function answerAt(lng,lat,name,token){
   showResult(name+': checking the whole-Earth atlas…');
   try{
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name:'This spot',status:result.status,lonlat:[lng,lat]}:null);
+    if(geographic())clearSelection();
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
     if(result.status==='published')previewAtlasTile(result,lng,lat);
   }catch(error){if(token===searchToken)showResult(error.message);}
 }
@@ -324,15 +325,30 @@ function previewAtlasTile(result,lng,lat){
   }
   details.hidden=false;$('cell').hidden=true;$('clear-selection').hidden=false;
   $('cell-blocks').href=result.href;$('cell-actions').hidden=false;document.querySelector('.viewer-link').href=result.href;
-  $('cell-view').hidden=false;$('cell-view').dataset.state='loading';$('cell-view-status').textContent='Loading blocks…';
   setPanel(true,'cell');
-  const base=resolveUrl(repo,`${located.root}/${located.tile.id}/region/`);
-  cellPreview??=import('./cell-preview.mjs?v=fit-1');
-  cellPreview.then(module=>module.showCell($('cell-canvas'),{x:Math.floor(located.x),z:Math.floor(located.z),radius:2,base,layout:'flat-auto'})).then(preview=>{
-    if(token!==cellToken||preview.status==='aborted')return;
-    $('cell-view').dataset.state=preview.status;
-    $('cell-view-status').textContent=preview.status==='empty'?'No blocks stored here.':'Drag to turn · scroll or pinch to zoom.';
-  }).catch(()=>{if(token===cellToken){$('cell-view').dataset.state='error';$('cell-view-status').textContent='The 3D view could not be drawn here. Use Explore in Minecraft viewer.';}});
+  // The folder holds only this tile's 512 m: keep the 5 × 5 chunk excerpt inside it so a click near an edge is not cut off.
+  const inside=(v,t)=>Math.min(t*512+479,Math.max(t*512+32,Math.floor(v)));
+  drawCell(token,{x:inside(located.x,located.tile.tx),z:inside(located.z,located.tile.tz),base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto'});
+}
+// The details panel's 3D view of the blocks around x/z. window.__earthcraftPreview reports each outcome (as
+// blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
+let cellPreview=null,cellToken=0;
+function showCell(canvas,options){
+  cellPreview??=import('./cell-preview.mjs?v=floor-1');
+  return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
+}
+function drawCell(token,options,empty='No blocks stored here.'){
+  const view=$('cell-view'),status=$('cell-view-status'),report=result=>{window.__earthcraftPreview={...result,x:options.x,z:options.z,base:options.base||null};};
+  view.hidden=false;view.dataset.state='loading';status.textContent='Loading blocks…';report({status:'loading'});
+  showCell($('cell-canvas'),options).then(result=>{
+    if(token!==cellToken||result.status==='aborted')return;
+    view.dataset.state=result.status;report(result);
+    status.textContent=result.status==='empty'?empty:'Drag to turn · scroll or pinch to zoom.';
+  }).catch(error=>{
+    if(token!==cellToken)return;console.warn(error);
+    view.dataset.state='error';report({status:'error',error:String(error?.message||error)});
+    status.textContent='The 3D view could not be drawn here. Use Explore in Minecraft viewer.';
+  });
 }
 function showAtlasPages(){
   const box=atlasProgress&&extent(atlasProgress.pages);
@@ -365,7 +381,6 @@ async function initializeBasemap(){
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat);
       if(cell){selectIndex(cell.index);return;}
-      clearSelection();
       void openAtlasTile(event.lngLat);
     });
     geoMap.on('mousemove',event=>{
@@ -669,8 +684,7 @@ $('build-start').onclick=async()=>{
     const pr=/datasets[/](.+)[/]discussions[/]([0-9]+)/.exec(sent.pull_request||'');
     if(pr){
       const base=`https://huggingface.co/datasets/${pr[1]}/resolve/refs%2Fpr%2F${pr[2]}/${located.root}/${located.tile.id}/region/`;
-      cellPreview??=import('./cell-preview.mjs?v=fit-1');
-      cellPreview.then(module=>module.showCell($('build-preview'),{x:located.tile.tx*512+256,z:located.tile.tz*512+256,radius:2,base,layout:'flat-auto'})).catch(()=>{});
+      showCell($('build-preview'),{x:located.tile.tx*512+256,z:located.tile.tz*512+256,base,layout:'flat-auto'}).catch(()=>{});
     }
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
   finally{building=false;$('build-close').disabled=false;}
@@ -701,13 +715,8 @@ $('location-search').onsubmit=async event=>{
       showResult('');
       return;
     }
-    showResult(shortName(location.name)+': checking the whole-Earth atlas…');
     if(geoMap){mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),10),duration:0});}
-    const result=await lookupTile(lng,lat,atlasData);
-    if(token!==searchToken)return;
-    if(geographic())clearSelection();
-    const name=shortName(location.name);
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
+    await answerAt(lng,lat,shortName(location.name),token);
   }catch(error){if(token===searchToken)showResult(error.message);}
 };
 function setMapMessage(message){$('mapnote').textContent=message;}
@@ -1201,7 +1210,6 @@ function indexAtPointer(event){
   return row*mapMetrics.width+column;
 }
 
-let cellPreview=null,cellToken=0;
 function renderSelection(){
   const details=$('selection-details');details.replaceChildren();
   details.hidden=true;$('clear-selection').hidden=selectedIndex===null;$('cell-actions').hidden=true;$('cell-view').hidden=true;
@@ -1238,16 +1246,7 @@ function renderSelection(){
   const tile=source?`&base=${encodeURIComponent(source.base)}&layout=${source.layout}`:'';
   $('cell-blocks').href=`./blocks.html?block=${cx},${cz}&radius=${radius}${tile}`;$('cell-actions').hidden=false;
   document.querySelector('.viewer-link').href=$('cell-blocks').href;
-  $('cell-view').hidden=false;$('cell-view').dataset.state='loading';$('cell-view-status').textContent='Loading blocks…';
-  cellPreview??=import('./cell-preview.mjs?v=fit-1');
-  cellPreview.then(module=>module.showCell($('cell-canvas'),{x:cx,z:cz,radius:2,...(source||{})})).then(result=>{
-    if(token!==cellToken||result.status==='aborted')return;
-    $('cell-view').dataset.state=result.status;
-    $('cell-view-status').textContent=result.status==='empty'?'Not built yet.':'Drag to turn · scroll or pinch to zoom.';
-  }).catch(error=>{
-    if(token!==cellToken)return;console.warn(error);
-    $('cell-view').dataset.state='error';$('cell-view-status').textContent='The 3D view could not be drawn here. Use Explore in Minecraft viewer.';
-  });
+  drawCell(token,{x:cx,z:cz,...(source||{})},'Not built yet.');
 }
 
 function clearSelection(){
@@ -1256,7 +1255,7 @@ function clearSelection(){
   if(atlas)drawAtlas();
 }
 function selectIndex(index){
-  selectedIndex=index;renderSelection();setPanel(true,'cell');
+  searchToken++;selectedIndex=index;renderSelection();setPanel(true,'cell');
   document.querySelector('.panel-content').scrollTop=0;
   if(geographic()){
     const record=atlas.record?.(index);
