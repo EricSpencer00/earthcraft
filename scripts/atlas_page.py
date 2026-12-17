@@ -13,6 +13,8 @@ page into a regional plan the unchanged generator builds in its LQ lane:
   water     sea and lake volumes in built tiles from coastline polygons and bathymetry (atlas_water.py)
   indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
   root      tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
+  archive   off by default: with EARTHCRAFT_ATLAS_LAYOUT=v4 a finished page's tiles are also packed into
+            tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip (atlas_pack.py, issue #157); readers stay on v3
 
 Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v3/ec1/ledger.json on the
 dataset records each finished, empty or deferred page, so any runner resumes where the last
@@ -88,6 +90,15 @@ DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
 HEIGHT_DEFERRAL = 'building headroom'
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
 JOURNAL = 'journal/jobs.sqlite'  # a paused page's job journal, under its page root, for the next run
+# v4 page archive (issue #157): one stored zip per page holding every tile's files, written beside the v3
+# tiles when EARTHCRAFT_ATLAS_LAYOUT=v4. Off by default: v3 stays the published layout and readers read v3.
+LAYOUT_ENV = 'EARTHCRAFT_ATLAS_LAYOUT'
+LAYOUTS = ('v3', 'v4')
+ATLAS_V4_ROOT = 'tiles/atlas/v4/ec1'
+PAGE_ARCHIVE = 'page.zip'
+PAGE_ARCHIVE_CAP = 4 * 2**30       # bytes one page archive may hold (a page is up to ~1,000 tiles of ~1 MB)
+PAGE_ARCHIVE_MIN_FREE = 8 * 2**30  # free space that must remain after the archive is staged
+TILE_MANIFEST_LIMIT = 16 * 2**20
 
 
 def utc_now():
@@ -574,6 +585,134 @@ def restore_journal(address, control, plan, *, dataset, log=print):
 
 
 # --------------------------------------------------------------------------
+# v4 page archive (off by default)
+#
+# With EARTHCRAFT_ATLAS_LAYOUT=v4, a finished page's published v3 tiles are read back (each file checked
+# against its tile.json hash), streamed into one stored zip with atlas_pack, verified member by member,
+# and published as tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip. The v3 tiles stay where they are and remain
+# what readers use. Unset (or v3), nothing here runs and the published path is unchanged.
+
+
+def atlas_layout(environ=None):
+    """'v3' (default) or 'v4' from EARTHCRAFT_ATLAS_LAYOUT; anything else is refused."""
+    value = str((os.environ if environ is None else environ).get(LAYOUT_ENV, '')).strip().lower() or 'v3'
+    if value not in LAYOUTS:
+        raise ValueError(f'{LAYOUT_ENV} must be one of {", ".join(LAYOUTS)}, not {value!r}')
+    return value
+
+
+def page_archive_root(address):
+    return f'{ATLAS_V4_ROOT}/b{address.band:04d}/c{address.column:04d}'
+
+
+def page_archive_path(address):
+    return f'{page_archive_root(address)}/{PAGE_ARCHIVE}'
+
+
+def _sha256(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(2**20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def page_tile_files(address, plan, dataset, *, cap=PAGE_ARCHIVE_CAP, expected=None):
+    """Yield (tile, {file relative to the tile: bytes}) for the page's published v3 tiles, in tile order.
+
+    Each file comes from the tile's tile.json listing and must match its sha256; tile.json itself is
+    included. Tiles with no tile.json (all-sea, failed) are left out. The listed bytes are counted
+    against `cap` before each file is read. `expected`, if a dict, receives {member: sha256}."""
+    root = page_root(address)
+    total = 0
+    for tile in sorted(t['id'] for t in plan['tiles']):
+        base = f'{root}/{tile}'
+        try:
+            raw = dataset.read(f'{base}/tile.json', limit=TILE_MANIFEST_LIMIT)
+        except FileNotFoundError:
+            continue
+        files = {'tile.json': raw}
+        total += len(raw)
+        for entry in json.loads(raw).get('files', []):
+            path = entry['path']
+            if not path.startswith(base + '/'):
+                raise ValueError(f'{base}/tile.json lists a file outside its tile: {path}')
+            total += int(entry['bytes'])
+            if total > cap:
+                raise ValueError(f'Page archive for {address.id} exceeds its {cap} byte cap')
+            data = dataset.read(path, limit=cap)
+            if len(data) != int(entry['bytes']) or _sha256(data) != entry['sha256']:
+                raise ValueError(f'{path} does not match its tile.json entry')
+            files[path[len(base) + 1:]] = data
+        if expected is not None:
+            expected.update({f'{tile}/{name}': _sha256(data) for name, data in files.items()})
+        yield tile, files
+
+
+def build_page_archive(address, plan, dataset, target, *, cap=PAGE_ARCHIVE_CAP, min_free=PAGE_ARCHIVE_MIN_FREE):
+    """Write the page's v4 archive to `target` and verify every member against the v3 bytes.
+
+    Returns {'tiles': n, 'members': n, 'bytes': n, 'sha256': ...}."""
+    import zipfile
+    import atlas_pack
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(target.parent).free < cap + min_free:
+        raise RuntimeError(f'Not enough free space to stage a {cap} byte page archive with {min_free} bytes left')
+    expected = {}
+    try:
+        written = atlas_pack.write_archive(target, page_tile_files(address, plan, dataset, cap=cap,
+                                                                   expected=expected))
+        size = target.stat().st_size
+        if size > cap + 64 * 2**20:  # members within the cap, plus zip headers
+            raise ValueError(f'Page archive for {address.id} is {size} bytes, over its cap')
+        tiles = sorted({name.split('/', 1)[0] for name in written})
+        with zipfile.ZipFile(target) as archive:
+            if any(info.compress_type != zipfile.ZIP_STORED for info in archive.infolist()):
+                raise ValueError('Page archive holds a compressed member')
+        found = {}
+        for tile in tiles:
+            for name, data in atlas_pack.read_tile(target, tile).items():
+                found[f'{tile}/{name}'] = _sha256(data)
+        if found != expected:
+            raise ValueError(f'Page archive for {address.id} does not round-trip its tiles')
+        return {'tiles': len(tiles), 'members': len(written), 'bytes': size, 'sha256': _sha256_file(target)}
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+
+
+def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=print):
+    """Publish a finished page's v4 archive beside its v3 tiles. Never fails the run: v3 is still published.
+
+    Returns the archive summary, or None when it was not written."""
+    staging = Path(scratch) / 'page-archive'
+    try:
+        shutil.rmtree(staging, ignore_errors=True)
+        summary = build_page_archive(address, plan, dataset, staging / PAGE_ARCHIVE)
+        if not summary['tiles']:
+            log(json.dumps({'event': 'atlas_archive_skipped', 'page': address.id, 'reason': 'no published tiles'}),
+                flush=True)
+            return None
+        publish(staging, page_archive_root(address), repo=repo, scratch=Path(scratch) / 'hf', python=python)
+        summary = {'path': page_archive_path(address), **summary}
+        log(json.dumps({'event': 'atlas_archive_published', 'page': address.id, **summary}), flush=True)
+        return summary
+    except Exception as error:  # noqa: BLE001 - the v3 tiles are published either way
+        log(json.dumps({'event': 'atlas_archive_failed', 'page': address.id, 'error': str(error)[-500:]}),
+            flush=True)
+        return None
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
 # Run: pages until the time budget is spent
 
 
@@ -617,6 +756,7 @@ def run(args, log=print):
     cache = work / 'terrain-sample-cache'
     ledger = read_json(dataset, LEDGER) or {'schema': LEDGER_SCHEMA, 'pages': {}}
     python = args.hf_python or sys.executable
+    layout = atlas_layout()  # v3 unless EARTHCRAFT_ATLAS_LAYOUT=v4; a bad value stops the run before any page
     pages_seen = 0
     progress = {}  # page id -> open-stage counts after the last round that paused on it
     while time.time() < deadline - args.min_page_minutes * 60 and pages_seen < args.max_pages:
@@ -646,9 +786,14 @@ def run(args, log=print):
             break
         if states and unfinished == 0:
             failed = states.get('failed', 0)
-            record_page(ledger, address, {'state': 'complete', 'tiles': len(plan['tiles']),
-                                          'failed_stages': failed, 'water': plan.get('water'),
-                                          'terrain': plan.get('terrain')})
+            entry = {'state': 'complete', 'tiles': len(plan['tiles']), 'failed_stages': failed,
+                     'water': plan.get('water'), 'terrain': plan.get('terrain')}
+            if layout == 'v4':
+                archive = write_page_archive(address, plan, dataset=dataset, repo=args.repo, scratch=scratch,
+                                             python=python, log=log)
+                if archive:
+                    entry['archive'] = {key: archive[key] for key in ('path', 'sha256', 'tiles', 'bytes')}
+            record_page(ledger, address, entry)
             log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed}), flush=True)
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             shutil.rmtree(control, ignore_errors=True)
