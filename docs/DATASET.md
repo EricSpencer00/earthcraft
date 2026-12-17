@@ -53,6 +53,13 @@ viewer does this.
 how it was made. Scan upgrades also keep the lower-quality version under `lq/`.
 `tiles/v1/` holds older tiles as tar files.
 
+`tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/` holds the whole-Earth atlas tiles in
+the same per-tile layout. `tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip` is the
+planned one-file-per-page layout (issue #157): one zip with every tile's files
+stored uncompressed as `<tx>_<tz>/<file>`, so one tile is one Range read.
+`scripts/atlas_page.py` writes it only when `EARTHCRAFT_ATLAS_LAYOUT=v4` is
+set; it is off by default, and readers use v3.
+
 ## detail/
 
 `detail/<layer>/v1/` holds one layer: a `manifest.json` and one gzip JSON-lines
