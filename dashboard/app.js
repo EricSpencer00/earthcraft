@@ -334,7 +334,7 @@ function previewAtlasTile(result,lng,lat){
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=floor-1');
+  cellPreview??=import('./cell-preview.mjs?v=sharp-1');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){

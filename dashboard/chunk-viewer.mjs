@@ -238,7 +238,7 @@ export function installBlocksPage(doc=document){
     }
     return out;
   };
-  else{
+  if(!params.qa){// the canvas follows its box; without this it keeps the 300 × 150 default and looks blurred
     new ResizeObserver(()=>viewer.setSize(wrap.clientWidth,wrap.clientHeight)).observe(wrap);viewer.setSize(wrap.clientWidth,wrap.clientHeight);
     new ResizeObserver(entries=>doc.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px')).observe(doc.querySelector('.viewer-tools'));
   }

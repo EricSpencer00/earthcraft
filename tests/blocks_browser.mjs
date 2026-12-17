@@ -65,7 +65,10 @@ try{
     await expect(page.locator('#viewer-status')).toContainText('Showing 9 of 9 chunks');
     await expect(page.locator('#viewer-wrap')).toHaveAttribute('aria-busy','false');
     const layout=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth,small:[...document.querySelectorAll('button,select,input,summary,.site-header a')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().height<44).map(e=>e.id||e.textContent.trim())}));
-    assert.ok(layout.scroll<=layout.width,`${name}: horizontal overflow`);assert.deepEqual(layout.small,[],`${name}: small touch targets`);
+    assert.ok(layout.scroll<=layout.width,`${name}: horizontal overflow`);
+    // The drawing buffer matches the canvas on screen (times the pixel ratio), or the view is blurred.
+    const sharp=await page.evaluate(()=>{const c=document.getElementById('viewer'),r=Math.min(2,devicePixelRatio||1);return {w:c.width,h:c.height,want:[Math.round(c.clientWidth*r),Math.round(c.clientHeight*r)]};});
+    assert.ok(Math.abs(sharp.w-sharp.want[0])<=2&&Math.abs(sharp.h-sharp.want[1])<=2,`${name}: canvas buffer ${sharp.w}×${sharp.h}, shown at ${sharp.want}`);assert.deepEqual(layout.small,[],`${name}: small touch targets`);
     if(name==='desktop'){
       await expect(page.locator('#viewer-panel')).toBeVisible();
       await expect(page.locator('#coverage-summary')).toContainText('9 chunks requested: 9 loaded');
