@@ -6,7 +6,7 @@ import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
 import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-5';
 import {pageInverse} from './atlas.mjs?v=atlas-2';
 import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-3';
-import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
+import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-3';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -285,7 +285,7 @@ function previewAtlasTile(result,lng,lat){
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=sharp-1');
+  cellPreview??=import('./cell-preview.mjs?v=local-1');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){
@@ -572,8 +572,9 @@ function showResult(text,href=null,build=null){
   if(build)openBuildCard(build);else if(!building)closeBuildCard();
 }
 // A place nobody has built yet: a card over the map offers to build it here, in this browser, and
-// walks through mapping the area (new regions only), building the blocks and sending them for review.
-let pendingBuild=null,building=false;
+// walks through mapping the area (new regions only) and building the blocks for a preview only this visitor sees;
+// adding it to the world is a separate choice (requestBuild), which sends the tile's name, never its blocks.
+let pendingBuild=null,building=false,builtTile=null;
 function targetOutline(located){
   const inverse=pageInverse(located.page),w=located.envelope.west+located.tile.tx*512,n=located.envelope.north-located.tile.tz*512;
   return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[inverse(w,n),inverse(w+512,n),inverse(w+512,n-512),inverse(w,n-512),inverse(w,n)]]}};
@@ -594,7 +595,7 @@ function openBuildCard(build){
   $('build-lede').textContent=status==='unplanned'
     ?'Build this 512 m tile in your browser. Nobody has mapped this region yet, so that comes first (a few minutes); the blocks then take about a minute. Keep this tab open.'
     :'Build this 512 m tile in your browser. It takes about a minute; keep this tab open.';
-  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;
+  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent='Build this place';builtTile=null;
   $('build-card').hidden=false;
   showTarget(located);
   if(geoMap&&located){const [lng,lat]=build.lonlat;mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
@@ -608,8 +609,8 @@ $('build-close').onclick=closeBuildCard;
 $('build-start').onclick=async()=>{
   if(!pendingBuild||building)return;
   let {located,name,status,lonlat}=pendingBuild;
-  building=true;$('build-start').hidden=true;$('build-close').disabled=true;
-  const names=status==='unplanned'?['Map the area','Build the blocks','Send it for review']:['Build the blocks','Send it for review'];
+  building=true;builtTile=null;$('build-start').hidden=true;$('build-close').disabled=true;$('build-result').hidden=true;
+  const names=status==='unplanned'?['Map the area','Build the blocks']:['Build the blocks'];
   const step=buildSteps(names);let at=0;
   try{
     if(status==='unplanned'){
@@ -624,20 +625,28 @@ $('build-start').onclick=async()=>{
     }
     step(at,'active','Starting…');
     const built=await buildTile({page:located.id,tile:located.tile.id},text=>step(at,'active',text));
-    step(at,'done',`${number(built.summary.chunks)} chunks`);at+=1;
-    step(at,'active','Uploading…');
-    const sent=await contributeTile({page:located.id,tile:located.tile.id,files:built.files});
-    if(sent.status!=='sent')throw Error(sent.status==='not-configured'?'Uploads are not open yet.':`The tile was not accepted: ${sent.error}`);
-    step(at,'done','A check rebuilds it and adds it to the map.');
-    $('build-title').textContent=`You built ${name}`;
-    $('build-lede').textContent='It joins the map once the check passes.';
-    $('build-review').href=sent.pull_request;$('build-result').hidden=false;
-    const pr=/datasets[/](.+)[/]discussions[/]([0-9]+)/.exec(sent.pull_request||'');
-    if(pr){
-      const base=`https://huggingface.co/datasets/${pr[1]}/resolve/refs%2Fpr%2F${pr[2]}/${located.root}/${located.tile.id}/region/`;
-      showCell($('build-preview'),{x:located.tile.tx*512+256,z:located.tile.tz*512+256,base,layout:'flat-auto'}).catch(()=>{});
-    }
+    step(at,'done',`${number(built.summary.chunks)} chunks`);
+    builtTile={located,name,simple:isSimple(built.files)};
+    $('build-title').textContent=name;
+    $('build-lede').textContent='Only you can see this.';
+    $('build-privacy').textContent=`Adding it publishes it with ${builtTile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
+    $('build-send').hidden=false;$('build-send').disabled=false;$('build-result').hidden=false;
+    const [x,z]=[located.tile.tx*512+256,located.tile.tz*512+256];
+    showCell($('build-preview'),{x,z,...localSource(built.files)}).catch(error=>console.warn(error));
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
+  finally{building=false;$('build-close').disabled=false;}
+};
+$('build-send').onclick=async()=>{
+  if(!builtTile||building)return;
+  const {located,simple}=builtTile;
+  building=true;$('build-send').disabled=true;$('build-close').disabled=true;
+  try{
+    const sent=await requestBuild({page:located.id,tile:located.tile.id,simple});
+    if(sent.status!=='building')throw Error(sent.status==='not-configured'?'Adding tiles is not open yet.':sent.error);
+    $('build-send').hidden=true;
+    $('build-lede').textContent='Being added. It joins the map within the hour.';
+    $('build-privacy').textContent=sent.tiles?`Built with ${sent.tiles-1} other tiles of this area.`:'';
+  }catch(error){$('build-privacy').textContent=error.message;$('build-send').disabled=false;}
   finally{building=false;$('build-close').disabled=false;}
 };
 let suggestToken=0;

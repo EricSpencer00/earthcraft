@@ -4,10 +4,9 @@ name: Deploy contribution gateway
 # Repository secrets it needs:
 #   CLOUDFLARE_API_TOKEN   Cloudflare token from the "Edit Cloudflare Workers" template
 #   CLOUDFLARE_ACCOUNT_ID  the Cloudflare account that runs the Worker
-#   GATEWAY_HF_TOKEN       Hugging Face fine-grained token that may open pull requests on
-#                          EricSpencer00/earthcraft and its shards, nothing else
 #   GATEWAY_GH_TOKEN       GitHub fine-grained token for this repository with Actions: read and write
-#                          (the Worker starts the Plan atlas page workflow with it)
+#                          (the Worker starts the Plan atlas page and Build contributed tiles workflows)
+# The Worker holds no Hugging Face token: those workflows publish with GATEWAY_HF_TOKEN themselves.
 # IP_SALT is made fresh on each deploy; it only hashes visitors' addresses for the hourly limits.
 
 on:
@@ -37,13 +36,11 @@ jobs:
       - name: Check the secrets
         id: ready
         env:
-          HF: ${{ secrets.GATEWAY_HF_TOKEN }}
           GH: ${{ secrets.GATEWAY_GH_TOKEN }}
         run: |
           missing=""
           [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
           [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
-          [ -n "$HF" ] || missing="$missing GATEWAY_HF_TOKEN"
           [ -n "$GH" ] || missing="$missing GATEWAY_GH_TOKEN"
           if [ -n "$missing" ]; then
             echo "::warning::Not deployed. Missing repository secrets:$missing"
@@ -73,11 +70,11 @@ jobs:
         if: steps.ready.outputs.ok == 'true'
         working-directory: gateway
         env:
-          HF: ${{ secrets.GATEWAY_HF_TOKEN }}
           GH: ${{ secrets.GATEWAY_GH_TOKEN }}
         run: |
           umask 077
-          node -e 'process.stdout.write(JSON.stringify({HF_TOKEN:process.env.HF,GH_TOKEN:process.env.GH,
+          npx --yes wrangler@4 secret delete HF_TOKEN --force >/dev/null 2>&1 || true  # no longer used
+          node -e 'process.stdout.write(JSON.stringify({GH_TOKEN:process.env.GH,
             IP_SALT:require("crypto").randomBytes(32).toString("hex")}))' > "$RUNNER_TEMP/secrets.json"
           npx --yes wrangler@4 secret bulk "$RUNNER_TEMP/secrets.json"
           rm -f "$RUNNER_TEMP/secrets.json"

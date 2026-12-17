@@ -126,7 +126,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=sharp-1');
+        preview??=await import('./cell-preview.mjs?v=local-1');
         if(generation!==drawGeneration)return;
         const result=await preview.showCell($('tile-canvas'),{...source,radius:2});
         if(generation!==drawGeneration)return;

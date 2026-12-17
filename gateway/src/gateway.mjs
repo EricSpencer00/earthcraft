@@ -1,18 +1,18 @@
 // Earthcraft contribution gateway: request handling (the Worker entry is worker.mjs).
 //
-// A visitor's browser builds a missing atlas tile and POSTs it here. The Worker holds the
-// Hugging Face token (secret HF_TOKEN), so browsers never do. It refuses malformed or misplaced
-// uploads, tiles already published or already proposed, and floods; then it opens one dataset
-// pull request on the newest shard, which waits for the owner's review.
+// A visitor's browser builds a missing atlas tile for a private preview; POST /v1/tiles then asks
+// GitHub Actions (workflow build-tiles.yml, secret GH_TOKEN) to rebuild it from public inputs among random
+// decoys of its page and publish them together. No blocks are uploaded, so none need trusting or review.
 //
 // For a page the runner has not reached, POST /v1/pages asks GitHub Actions to plan it (workflow
 // plan-page.yml, with the secret GH_TOKEN); the plan and way index then appear on the dataset.
-import {checkTile,parsePage,parseTile,expectedFiles,sha256,UploadError,MAX_UPLOAD_BYTES} from './checks.mjs';
+import {parsePage,parseTile,sha256,UploadError} from './checks.mjs';
+import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from './decoys.mjs';
 import {hub,HubError} from './hub.mjs';
 
-export const VERSION='gateway-3';
+export const VERSION='gateway-4';
 export const API_PREFIX='/earthcraft/api';
-const HOUR=3600e3,LOCK_MS=7*24*HOUR,PLAN_LOCK_MS=2*HOUR;
+const HOUR=3600e3,BUILD_LOCK_MS=3*HOUR,PLAN_LOCK_MS=2*HOUR;
 const LEDGER='tiles/atlas/v3/ec1/ledger.json';
 
 function cors(request,env){
@@ -38,48 +38,54 @@ export async function handle(request,env,{fetch:fetcher=(...a)=>fetch(...a),now=
   if(url.pathname==='/v1/health')return json(200,{ok:true,version:VERSION},headers);
   if(url.pathname==='/v1/pages')return planPage(request,env,{allowed,headers,fetcher,now});
   if(url.pathname!=='/v1/tiles')return json(404,{error:'Not found.'},headers);
+  return requestTile(request,env,{allowed,headers,fetcher,now});
+}
+
+// Ask GitHub Actions to build a tile a visitor previewed: {page, tile, simple?} -> 202 building.
+// No blocks come from the browser. The workflow rebuilds the tile from public inputs together with random
+// decoys of the same page and publishes them in one commit, so nothing needs review and the published set
+// does not say which tile was asked for.
+async function requestTile(request,env,{allowed,headers,fetcher,now}){
   if(request.method!=='POST')return json(405,{error:'POST a tile here.'},headers);
-  if(!allowed)return json(403,{error:'Uploads come from the Earthcraft site.'},headers);
-  if(!env.HF_TOKEN)return json(503,{error:'The gateway is not configured.'},headers);
-  const length=Number(request.headers.get('Content-Length')||NaN);
-  if(!(length<=MAX_UPLOAD_BYTES+65536))return json(413,{error:'The upload is too large or has no length.'},headers);
+  if(!allowed)return json(403,{error:'Requests come from the Earthcraft site.'},headers);
+  if(!env.GH_TOKEN)return json(503,{error:'The gateway is not configured.'},headers);
   let key=null,reserved=false;
   try{
-    const form=await request.formData();
-    const page=parsePage(form.get('page')),tile=parseTile(form.get('tile'));
+    if(!(Number(request.headers.get('Content-Length')||NaN)<=4096))throw new UploadError('Send a small JSON body.',413);
+    const body=await request.json().catch(()=>{throw new UploadError('Send JSON.',400);});
+    const page=parsePage(body?.page),tile=parseTile(body?.tile);
     key=`${page.id}/${tile.id}`;
-    const files=new Map();
-    for(const name of expectedFiles(tile)){
-      const part=form.get(name);
-      if(part&&typeof part==='object')files.set(name,new Uint8Array(await part.arrayBuffer()));
+    const grant=await quota(env,'reserve',{scope:'build',visitor:await visitorOf(request,env),key,now:now(),
+      perVisitor:Number(env.PER_VISITOR_PER_HOUR||4),global:Number(env.GLOBAL_PER_HOUR||20),lockMs:BUILD_LOCK_MS});
+    if(!grant.ok){
+      if(grant.status===409)return json(202,{status:'building',page:page.id},headers);  // already on its way
+      return json(grant.status||429,{error:grant.error},{...headers,...(grant.retryAfter?{'Retry-After':String(grant.retryAfter)}:{})});
     }
-    const client=String(form.get('client')||'').slice(0,80);
-    // Hourly limits per visitor and for the Worker; one upload per tile until its pull request is settled.
-    const ip=request.headers.get('CF-Connecting-IP')||'unknown';
-    const visitor=(await sha256(new TextEncoder().encode(`${env.IP_SALT||''}|${ip}`))).slice(0,24);
-    const grant=await quota(env,'reserve',{visitor,key,now:now(),perVisitor:Number(env.PER_VISITOR_PER_HOUR||4),
-      global:Number(env.GLOBAL_PER_HOUR||20),lockMs:LOCK_MS});
-    if(!grant.ok)return json(grant.status||429,{error:grant.error},{...headers,...(grant.retryAfter?{'Retry-After':String(grant.retryAfter)}:{})});
     reserved=true;
-    const hf=hub({token:env.HF_TOKEN,fetch:fetcher}),repos=await hf.repos(),newest=repos.at(-1);
-    const tileJson=`${page.root}/${tile.id}/tile.json`;
-    for(const repo of repos)if((await hf.exists(repo,[tileJson])).has(tileJson))throw new UploadError('That tile is already built.',409);
+    const hf=hub({fetch:fetcher}),repos=await hf.repos();
+    const built=async ids=>{
+      const paths=ids.map(id=>`${page.root}/${id}/tile.json`),found=new Set();
+      for(const repo of repos)for(const path of await hf.exists(repo,paths))found.add(path.split('/').at(-2));
+      return found;
+    };
+    if((await built([tile.id])).size)throw new UploadError('That tile is already built.',409);
     const plan=await hf.readJson(repos,`${page.root}/plan.json`);
-    if(!plan)throw new UploadError('That page is not planned yet, so its tiles cannot be checked.',409);
-    if((await hf.openPullRequestTitles(newest)).some(title=>title.includes(key)))throw new UploadError('That tile is already proposed.',409);
-    const checked=await checkTile({page,tile,files,plan:plan.data});
-    const manifest={schema:'earthcraft.browser-contribution.v1',page:page.id,tile:tile.id,client,gateway:VERSION,
-      chunks:checked.chunks,plan_sha256:checked.plan_sha256||null,received_at:new Date(now()).toISOString(),
-      files:checked.files.map(f=>({path:f.path,bytes:f.bytes.length,sha256:f.sha256}))};
-    const pr=await hf.openPullRequest(newest,checked.files,{title:`Atlas tile ${key} (browser contribution)`,
-      description:'Built in a visitor\'s browser and checked for shape by the Earthcraft gateway. '+
-        'Rebuild it with scripts/browser_build.py and compare chunks before merging.\n\n```json\n'+JSON.stringify(manifest,null,1)+'\n```'});
-    await quota(env,'settle',{key,pr:pr.url,now:now(),lockMs:LOCK_MS});
-    return json(201,{pull_request:pr.url,repo:newest,tile:key},headers);
+    if(!plan)throw new UploadError('That page is not planned yet.',409);
+    if(!plan.data?.tiles?.some(t=>t.id===tile.id))throw new UploadError('That tile is open sea.',409);
+    const count=body?.simple===true?SIMPLE_DECOYS:DECOYS;
+    const candidates=pickDecoys(plan.data,tile.id,{count:count*3}),done=await built(candidates);
+    const tiles=buildSet(tile.id,candidates.filter(id=>!done.has(id)).slice(0,count));
+    const repo=env.GITHUB_REPO||'EricSpencer00/earthcraft';
+    const response=await fetcher(`https://api.github.com/repos/${repo}/actions/workflows/build-tiles.yml/dispatches`,{method:'POST',
+      headers:{Authorization:`Bearer ${env.GH_TOKEN}`,Accept:'application/vnd.github+json','User-Agent':'earthcraft-gateway',
+        'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
+      body:JSON.stringify({ref:env.GITHUB_REF||'main',inputs:{page:page.id,tiles:tiles.join(',')}})});
+    if(response.status!==204)throw new HubError(`GitHub answered ${response.status} when asked to build the tile.`);
+    await quota(env,'settle',{scope:'build',key,now:now(),lockMs:BUILD_LOCK_MS});
+    return json(202,{status:'building',page:page.id,tiles:tiles.length},headers);
   }catch(error){
-    if(reserved&&key)await quota(env,'release',{key}).catch(()=>{});
+    if(reserved&&key)await quota(env,'release',{scope:'build',key}).catch(()=>{});
     if(error instanceof UploadError||error instanceof HubError)return json(error.status,{error:error.message},headers);
-    if(error instanceof TypeError&&/form/i.test(error.message))return json(400,{error:'Send the tile as multipart form data.'},headers);
     return json(500,{error:'The gateway failed. Try again later.'},headers);
   }
 }
@@ -104,7 +110,7 @@ async function planPage(request,env,{allowed,headers,fetcher,now}){
       lonlat=`${lon.toFixed(6)} ${lat.toFixed(6)}`;
     }
     key=page.id;
-    const hf=hub({token:'',fetch:fetcher}),repos=await hf.repos();
+    const hf=hub({fetch:fetcher}),repos=await hf.repos();
     const ledger=await hf.readJson(repos,LEDGER);
     if(ledger?.data?.pages?.[page.id])return json(200,{status:'known',page:page.id},headers);
     for(const name of ['plan.json','skip.json']){
