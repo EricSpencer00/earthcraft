@@ -115,4 +115,12 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   assert.equal(locateInFrame(2.3522,48.8566),null);
   assert.equal(locateInFrame(-87.6,88),null);
 }
+{
+  // A published shard list replaces probing the Hub; a missing or malformed one falls back to probing.
+  const list=[shardRepo(3),shardRepo(2),BASE_REPO],calls=[];
+  const site=answer=>async url=>{calls.push(url);return url==='https://site/shards.json'?answer:{ok:false,status:404};};
+  assert.deepEqual(await atlasReader({fetch:site({ok:true,status:200,json:async()=>list}),shardList:'https://site/shards.json'}).repos(),list);
+  assert.deepEqual(calls,['https://site/shards.json']);
+  assert.deepEqual(await atlasReader({fetch:site({ok:true,status:200,json:async()=>['evil/repo']}),shardList:'https://site/shards.json'}).repos(),[BASE_REPO]);
+}
 console.log('atlas lookup passed');

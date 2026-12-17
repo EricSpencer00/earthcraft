@@ -3,10 +3,10 @@ import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.m
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-4';
-import {pageInverse,pageRoot} from './atlas.mjs?v=atlas-2';
-import {address as pageAddress} from './atlas-progress.mjs?v=progress-2';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-2';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-5';
+import {pageInverse,pageRoot,pageBounds} from './atlas.mjs?v=atlas-2';
+import {address as pageAddress} from './atlas-progress.mjs?v=progress-3';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-3';
 import {buildable,buildTile,contributeTile,requestPlan,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-2';
 
 const $=id=>document.getElementById(id);
@@ -88,7 +88,7 @@ function renderDetailCount(){
       else if(flags&T_CELL)value.original++;
       else if(flags&T_PLAN)value.queued++;
     }
-    const parts=[document.createTextNode('Tiles:')];
+    const parts=[];
     for(const [level,label] of LIVE_LEVELS){
       if(!value[level])continue;  // an empty category is noise
       const item=document.createElement('span'),swatch=document.createElement('i');
@@ -214,9 +214,10 @@ function drawAtlasPages(){
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=['match',['get','state'],'building',color('amber'),color('green')];
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
-  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',maxzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.55}},labels);
+  // Like Chicago's cells: one flat tint, no outlines, no antialiased seams between neighbours.
+  geoMap.addLayer({id:'atlas-pages-fill',type:'fill',source:'atlas-pages',paint:{'fill-color':fill,'fill-opacity':.6,'fill-antialias':false}},labels);
   geoMap.addSource('atlas-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
-  geoMap.addLayer({id:'atlas-tiles-fill',type:'fill',source:'atlas-tiles',minzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.45,'fill-outline-color':'#ffffff'}},labels);
+  geoMap.addLayer({id:'atlas-tiles-fill',type:'fill',source:'atlas-tiles',minzoom:TILE_ZOOM,paint:{'fill-color':fill,'fill-opacity':.6,'fill-antialias':false}},labels);
   geoMap.on('moveend',drawPageTiles);drawPageTiles();
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':2,'line-opacity':['interpolate',['linear'],['zoom'],4,1,6,0]}},labels);  // a 16 km page is under a pixel zoomed out
 }
@@ -225,22 +226,45 @@ const TILE_ZOOM=10,planTiles=new Map();let tileDrawPending=false;
 async function pageTiles(id,state){
   if(planTiles.has(id))return planTiles.get(id);
   const job=(async()=>{
-    const address=pageAddress(id),plan=(await atlasData.json(`${pageRoot(address)}/plan.json`)).data,inverse=pageInverse(address);
-    return (plan.tiles||[]).map(t=>({type:'Feature',properties:{state,tile:t.id},geometry:{type:'Polygon',coordinates:[[
-      inverse(t.west,t.north),inverse(t.west+512,t.north),inverse(t.west+512,t.north-512),inverse(t.west,t.north-512),inverse(t.west,t.north)]]}}));
-  })().catch(()=>{planTiles.delete(id);return [];});
+    const address=pageAddress(id),plan=(await atlasData.json(`${pageRoot(address)}/plan.json`)).data,inverse=pageInverse(address),b=pageBounds(address);
+    // A plan's tiles reach into the halo its neighbours own: clip each to the page so pages meet without overlap.
+    // Lake surface is left to the basemap's water, as in Chicago (all-sea tiles are not planned at all): a tile
+    // sampled flat to 25 cm at a level that at least 8 flat tiles of the page share. A lone flat tile is land.
+    const level=t=>{const e=t.sampled_elevation_m;return e&&e[1]-e[0]<.25?Math.round(e[0]):null;},count=new Map();
+    for(const t of plan.tiles||[]){const l=level(t);if(l!==null)count.set(l,(count.get(l)||0)+1);}
+    return (plan.tiles||[]).filter(t=>!((count.get(level(t))||0)>=8)).map(t=>{
+      const ring=clipRing([inverse(t.west,t.north),inverse(t.west+512,t.north),inverse(t.west+512,t.north-512),inverse(t.west,t.north-512)],b);
+      return ring&&{type:'Feature',properties:{state,tile:t.id},geometry:{type:'Polygon',coordinates:[[...ring,ring[0]]]}};
+    }).filter(Boolean);
+  })().catch(()=>{planTiles.delete(id);return null;});  // null: plan unreadable, the page fill stays
   planTiles.set(id,job);return job;
 }
+// Sutherland-Hodgman: a convex lon/lat ring clipped to a page's west/east/south/north box, or null when nothing is left.
+function clipRing(ring,{west,east,south,north}){
+  for(const [axis,limit,keep] of [[0,west,1],[0,east,-1],[1,south,1],[1,north,-1]]){
+    const out=[];
+    for(let i=0;i<ring.length;i++){
+      const a=ring[i],c=ring[(i+1)%ring.length],ina=(a[axis]-limit)*keep>=0,inc=(c[axis]-limit)*keep>=0;
+      if(ina)out.push(a);
+      if(ina!==inc){const t=(limit-a[axis])/(c[axis]-a[axis]);out.push([a[0]+(c[0]-a[0])*t,a[1]+(c[1]-a[1])*t]);}
+    }
+    if(out.length<3)return null;ring=out;
+  }
+  return ring;
+}
 function drawPageTiles(){
-  if(tileDrawPending||!geoMap||!atlasProgress||geoMap.getZoom()<TILE_ZOOM||!geoMap.getSource('atlas-tiles'))return;
+  if(tileDrawPending||!geoMap||!atlasProgress||!geoMap.getSource('atlas-tiles'))return;
+  if(geoMap.getZoom()<TILE_ZOOM){geoMap.setFilter('atlas-pages-fill',null);return;}  // whole pages until tiles show
   tileDrawPending=true;
   requestAnimationFrame(async()=>{
     const view=geoMap.getBounds(),inView=atlasProgress.pages.features.filter(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];
       return e>=view.getWest()&&w<=view.getEast()&&n>=view.getSouth()&&s<=view.getNorth();});
     const c=view.getCenter(),near=f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return ((w+e)/2-c.lng)**2+((s+n)/2-c.lat)**2;};
-    inView.sort((a,b)=>near(a)-near(b));inView.length=Math.min(inView.length,16);  // nearest pages first
-    const tiles=(await Promise.all(inView.map(f=>pageTiles(f.properties.id,f.properties.state)))).flat();
-    geoMap.getSource('atlas-tiles')?.setData({type:'FeatureCollection',features:tiles});
+    inView.sort((a,b)=>near(a)-near(b));inView.length=Math.min(inView.length,40);  // nearest pages first
+    const pages=await Promise.all(inView.map(f=>pageTiles(f.properties.id,f.properties.state)));
+    geoMap.getSource('atlas-tiles')?.setData({type:'FeatureCollection',features:pages.filter(Boolean).flat()});
+    const drawn=inView.filter((f,i)=>pages[i]).map(f=>f.properties.id);
+    if(geoMap.getZoom()>=TILE_ZOOM)geoMap.setFilter('atlas-pages-fill',['!',['in',['get','id'],['literal',drawn]]]);
     tileDrawPending=false;
   });
 }
@@ -365,7 +389,8 @@ async function initializeBasemap(){
         layer.paint={...layer.paint,'text-color':layer.id.startsWith('place_')?'#414d47':'#617069','text-halo-color':'#f6f3eb','text-halo-width':1};
       }
     }
-    geoMap.setStyle(style);
+    // A full swap, never a diff: a diff drops the build layers without firing style.load, which re-adds them.
+    geoMap.setStyle(style,{diff:false});
     geoMap.once('idle',()=>{
       document.body.dataset.basemap='ready';$('basemap-state').hidden=true;
       $('map-attribution').hidden=!geographic();scheduleDraw();
@@ -978,7 +1003,8 @@ function renderLegend(isPublished,counts,live){
 function renderAtlas(){
   cellBrowser?.setData(atlas,snapshot);
   $('browse-open').disabled=!atlas;
-  $('coverage-note').textContent=!atlas?'Map unavailable':atlas.area.id==='world'?'Built so far':'Build progress';
+  // The layer's own line (mapnote) heads the legend; this line only speaks when there is something to add.
+  $('coverage-note').textContent=!atlas?'Map unavailable':atlas.area.id==='world'?'':'Build progress';$('coverage-note').hidden=!$('coverage-note').textContent;
   if(!atlas){
     geoSignature='';geoCells=[];document.body.dataset.map='grid';$('map-attribution').hidden=true;
     for(const id of ['place-chicago','place-elmhurst','place-loyola','layer-appearance','layer-detail'])$(id).disabled=true;

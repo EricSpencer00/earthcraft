@@ -119,6 +119,8 @@ def main(argv=None):
             continue
         (args.out / name).write_text(json.dumps(data, separators=(',', ':')))
         print(name, (args.out / name).stat().st_size, 'bytes')
+    if datasets:  # pages read this instead of probing the Hub for shards
+        (args.out / 'shards.json').write_text(json.dumps([d.split('/datasets/')[1].split('/resolve/')[0] for d in datasets]))
     return 0
 
 
