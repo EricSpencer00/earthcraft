@@ -317,7 +317,10 @@ try{
   await capture('search-built',search);
   await search.locator('#location-query').fill('Lagos Island');
   await search.locator('#location-query').press('Enter');
-  await expect(search.locator('#search-status')).toHaveText(/^Lagos Island, Lagos is not built yet: its atlas page ec1\/b\d{4}\/c\d{4} has not been reached\.$/);
+  // A region nobody has mapped: the build card offers to map it and build here.
+  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos isn’t built yet');
+  await expect(search.locator('#build-lede')).toContainText('Nobody has mapped this region yet');
+  await expect(search.locator('#search-status')).toHaveText('');
   await expect(search.locator('#search-open')).toBeHidden();
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
   // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
@@ -339,15 +342,19 @@ try{
   });
   await search.locator('#location-query').fill('Lagos Island');
   await search.locator('#location-query').press('Enter');
-  await expect(search.locator('#search-build')).toBeVisible();
-  await search.locator('#search-build').click();
-  await expect(search.locator('#search-status')).toHaveText('Thank you. Your tile is waiting for its check: '+PR);
-  await expect(search.locator('#search-build')).toBeHidden();
+  // The builder card: the place, one action, then the steps and a link to the review.
+  await expect(search.locator('#build-card')).toBeVisible();
+  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos isn’t built yet');
+  await search.locator('#build-start').click();
+  await expect(search.locator('#build-title')).toHaveText('You built Lagos Island, Lagos');
+  await expect(search.locator('#build-review')).toHaveAttribute('href',PR);
+  await expect(search.locator('#build-steps li[data-state=done]')).toHaveCount(2);
+  await expect(search.locator('#build-start')).toBeHidden();
   const builds=await search.evaluate(()=>window.builds);
   assert.match(builds[0],/tile-worker\.mjs\?v=/);
   assert.deepEqual(builds[1],{page:lagos.id,tile:lagos.tile,revision:'site'});
   assert.deepEqual(uploads,['https://ericspencer.us/earthcraft/api/v1/tiles'],'one upload to the gateway');
-  const a11y=await new AxeBuilder({page:search}).include('.location-search').analyze();
+  const a11y=await new AxeBuilder({page:search}).include('.location-search').include('#build-card').analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
   await search.close();
   console.log('Address search, atlas lookup and Nominatim credit passed');

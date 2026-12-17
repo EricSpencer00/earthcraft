@@ -282,7 +282,7 @@ async function openAtlasTile({lng,lat}){
   try{
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name:'This spot',status:result.status,lonlat:[lng,lat]}:null);
     if(result.status==='published')previewAtlasTile(result,lng,lat);
   }catch(error){if(token===searchToken)showResult(error.message);}
 }
@@ -340,7 +340,7 @@ async function initializeBasemap(){
       const cell=cellAtLocation(event.lngLat);
       if(cell){selectIndex(cell.index);return;}
       clearSelection();
-      if(atlasPageAt(event.point))void openAtlasTile(event.lngLat);
+      void openAtlasTile(event.lngLat);
     });
     geoMap.on('mousemove',event=>{
       if(!geographic())return;
@@ -572,44 +572,81 @@ async function findLocation(query){
 }
 const shortName=name=>String(name).split(',').slice(0,2).join(',').trim();
 function showResult(text,href=null,build=null){
-  $('search-status').textContent=text;
+  $('search-status').textContent=build?'':text;  // the build card says it in plain words
   const link=$('search-open');
   link.hidden=!href;
   if(href)link.href=href;
-  pendingBuild=build;
-  $('search-build').hidden=!build;
+  if(build)openBuildCard(build);else if(!building)closeBuildCard();
 }
-// A planned tile that is not on the dataset yet can be built here and sent to the gateway.
+// A place nobody has built yet: a card over the map offers to build it here, in this browser, and
+// walks through mapping the area (new regions only), building the blocks and sending them for review.
 let pendingBuild=null,building=false;
-$('search-build').onclick=async()=>{
+function targetOutline(located){
+  const inverse=pageInverse(located.page),w=located.envelope.west+located.tile.tx*512,n=located.envelope.north-located.tile.tz*512;
+  return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[inverse(w,n),inverse(w+512,n),inverse(w+512,n-512),inverse(w,n-512),inverse(w,n)]]}};
+}
+function showTarget(located){
+  if(!geoMap?.isStyleLoaded())return;
+  const data={type:'FeatureCollection',features:located?[targetOutline(located)]:[]};
+  if(geoMap.getSource('build-target')){geoMap.getSource('build-target').setData(data);return;}
+  geoMap.addSource('build-target',{type:'geojson',data});
+  geoMap.addLayer({id:'build-target-fill',type:'fill',source:'build-target',paint:{'fill-color':color('amber'),'fill-opacity':.18}});
+  geoMap.addLayer({id:'build-target-line',type:'line',source:'build-target',paint:{'line-color':color('amber'),'line-width':2.5,'line-dasharray':[2,1]}});
+}
+function openBuildCard(build){
+  if(building)return;
+  pendingBuild=build;
+  const {name,status,located}=build;
+  $('build-title').textContent=`${name} isn’t built yet`;
+  $('build-lede').textContent=status==='unplanned'
+    ?'Build this 512 m tile in your browser. Nobody has mapped this region yet, so that comes first (a few minutes); the blocks then take about a minute. Keep this tab open.'
+    :'Build this 512 m tile in your browser. It takes about a minute; keep this tab open.';
+  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;
+  $('build-card').hidden=false;
+  showTarget(located);
+  if(geoMap&&located){const [lng,lat]=build.lonlat;mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
+}
+function closeBuildCard(){if(building)return;pendingBuild=null;$('build-card').hidden=true;showTarget(null);}
+function buildSteps(names){
+  const list=$('build-steps');list.replaceChildren(...names.map(name=>{const li=document.createElement('li');li.textContent=name;li.append(document.createElement('small'));return li;}));
+  return (index,state,note='')=>{const li=list.children[index];if(!li)return;li.dataset.state=state;li.querySelector('small').textContent=note;};
+}
+$('build-close').onclick=closeBuildCard;
+$('build-start').onclick=async()=>{
   if(!pendingBuild||building)return;
-  let {located,name,status,lonlat}=pendingBuild;const token=searchToken;
-  building=true;$('search-build').hidden=true;
-  const say=text=>{if(token===searchToken)$('search-status').textContent=text;};
+  let {located,name,status,lonlat}=pendingBuild;
+  building=true;$('build-start').hidden=true;$('build-close').disabled=true;
+  const names=status==='unplanned'?['Map the area','Build the blocks','Send it for review']:['Build the blocks','Send it for review'];
+  const step=buildSteps(names);let at=0;
   try{
     if(status==='unplanned'){
-      // Nobody has mapped this area yet: the contribution service plans it on GitHub Actions first.
+      step(0,'active','Mapping roads, buildings and terrain for this region…');
       await requestPlan({page:located.id,lonlat});
-      say(`Mapping the area around ${name} first. This takes a few minutes; keep this page open.`);
-      const until=Date.now()+PLAN_WAIT_MS;
-      let result;
-      do{
-        await new Promise(resolve=>setTimeout(resolve,PLAN_POLL_MS));
-        if(token!==searchToken)return;
-        result=await lookupTile(lonlat[0],lonlat[1],atlasData);
-      }while(result.status==='unplanned'&&Date.now()<until);
-      if(result.status==='unplanned'){say(`Mapping the area around ${name} is taking longer than usual. Search again later.`);return;}
-      if(!buildable(result)||result.status==='unplanned'){showResult(describe(result,name),result.href||null);return;}
-      located=result.located;
+      const until=Date.now()+PLAN_WAIT_MS;let result;
+      do{await new Promise(resolve=>setTimeout(resolve,PLAN_POLL_MS));result=await lookupTile(lonlat[0],lonlat[1],atlasData);}
+      while(result.status==='unplanned'&&Date.now()<until);
+      if(result.status==='unplanned')throw Error('Mapping this region is taking longer than usual. Try again later.');
+      if(!buildable(result))throw Error(describe(result,name));
+      located=result.located;step(0,'done');at=1;
     }
-    const built=await buildTile({page:located.id,tile:located.tile.id},say);
-    say(`Built ${name}: ${built.summary.chunks} chunks. Sending it to be checked…`);
+    step(at,'active','Starting…');
+    const built=await buildTile({page:located.id,tile:located.tile.id},text=>step(at,'active',text));
+    step(at,'done',`${number(built.summary.chunks)} chunks`);at+=1;
+    step(at,'active','Uploading…');
     const sent=await contributeTile({page:located.id,tile:located.tile.id,files:built.files});
-    if(sent.status==='sent')say(`Thank you. Your tile is waiting for its check: ${sent.pull_request}`);
-    else if(sent.status==='not-configured')say(`Built ${name} in your browser (${built.summary.chunks} chunks). Uploads open once the contribution service is running.`);
-    else say(`The tile was built but not accepted: ${sent.error}`);
-  }catch(error){say(`The build stopped: ${error.message}`);}
-  finally{building=false;}
+    if(sent.status!=='sent')throw Error(sent.status==='not-configured'?'Uploads are not open yet.':`The tile was not accepted: ${sent.error}`);
+    step(at,'done','A check rebuilds it and adds it to the map.');
+    $('build-title').textContent=`You built ${name}`;
+    $('build-lede').textContent='It joins the map once the check passes.';
+    $('build-review').href=sent.pull_request;$('build-result').hidden=false;
+    const pr=/datasets[/](.+)[/]discussions[/]([0-9]+)/.exec(sent.pull_request||'');
+    if(pr){
+      const base=`https://huggingface.co/datasets/${pr[1]}/resolve/refs%2Fpr%2F${pr[2]}/${located.root}/${located.tile.id}/region/`;
+      cellPreview??=import('./cell-preview.mjs?v=lake-1');
+      cellPreview.then(module=>module.showCell($('build-preview'),{x:located.tile.tx*512+256,z:located.tile.tz*512+256,radius:2,base,layout:'flat-auto'})).catch(()=>{});
+    }
+  }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
+  finally{building=false;$('build-close').disabled=false;}
 };
 let suggestToken=0;
 $('location-query').addEventListener('focus',()=>{loadPlaces().catch(()=>{});},{once:true});
