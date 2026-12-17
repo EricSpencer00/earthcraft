@@ -327,15 +327,14 @@ try{
   await expect(search.locator('#search-open')).toBeHidden();
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
   // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
-  // tests/tile_worker_browser.mjs runs the real one. The gateway is faked: it answers with a pull request.
+  // tests/tile_worker_browser.mjs runs the real one. The gateway is faked: it starts a build.
   const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-2');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
-  const uploads=[];
-  const PR='https://huggingface.co/datasets/EricSpencer00/earthcraft/discussions/1';
-  await search.route('**/v1/tiles',route=>{uploads.push(route.request().url());
-    return route.fulfill({status:201,headers:cors,body:JSON.stringify({pull_request:PR})});});
+  const requests=[];
+  await search.route('**/v1/tiles',route=>{requests.push({url:route.request().url(),body:JSON.parse(route.request().postData())});
+    return route.fulfill({status:202,headers:cors,body:JSON.stringify({status:'building',tiles:17})});});
   await search.evaluate(()=>{
     window.builds=[];
     window.Worker=class{constructor(url){window.builds.push(String(url));}
@@ -345,18 +344,26 @@ try{
   });
   await search.locator('#location-query').fill('Lagos Island');
   await search.locator('#location-query').press('Enter');
-  // The builder card: the place, one action, then the steps and a link to the review.
+  // The builder card: the place, one action, then a preview only this visitor sees. Nothing is sent until
+  // they add it, and then only the tile's name.
   await expect(search.locator('#build-card')).toBeVisible();
   await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos isn’t built yet');
   await search.locator('#build-start').click();
-  await expect(search.locator('#build-title')).toHaveText('You built Lagos Island, Lagos');
-  await expect(search.locator('#build-review')).toHaveAttribute('href',PR);
-  await expect(search.locator('#build-steps li[data-state=done]')).toHaveCount(2);
+  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
+  await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');
+  await expect(search.locator('#build-privacy')).toContainText('48 random tiles');
+  await expect(search.locator('#build-steps li[data-state=done]')).toHaveCount(1);
   await expect(search.locator('#build-start')).toBeHidden();
   const builds=await search.evaluate(()=>window.builds);
   assert.match(builds[0],/tile-worker\.mjs\?v=/);
   assert.deepEqual(builds[1],{page:lagos.id,tile:lagos.tile,revision:'site'});
-  assert.deepEqual(uploads,['https://ericspencer.us/earthcraft/api/v1/tiles'],'one upload to the gateway');
+  assert.deepEqual(requests,[],'nothing sent before the visitor adds it');
+  await search.locator('#build-send').click();
+  await expect(search.locator('#build-privacy')).toHaveText('Built with 16 other tiles of this area.');
+  await search.locator('#build-more').click();
+  await expect(search.locator('#build-privacy')).toHaveText('17 more tiles of this area on their way.');
+  assert.deepEqual(requests.map(r=>r.body),[{page:lagos.id,tile:lagos.tile,simple:true},{page:lagos.id,more:true}],'only names, never blocks');
+  assert.ok(requests.every(r=>r.url==='https://ericspencer.us/earthcraft/api/v1/tiles'));
   const a11y=await new AxeBuilder({page:search}).include('.location-search').include('#build-card').analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
   await search.close();
