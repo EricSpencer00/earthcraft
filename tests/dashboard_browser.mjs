@@ -129,7 +129,7 @@ try{
     await ready();
     const layout=await page.evaluate(()=>({
       width:innerWidth,scroll:document.documentElement.scrollWidth,
-      headingOverflow:document.querySelector('h1').scrollWidth>document.querySelector('h1').clientWidth,
+      headingOverflow:(h=>h.clientWidth>1&&h.scrollWidth>h.clientWidth)(document.querySelector('h1')),  // a visually hidden title clips by design
       fonts:[...document.fonts].map(font=>({family:font.family,status:font.status})),
       buttons:[...document.querySelectorAll('.map-controls button,#refresh,.place-switch button,.layer-switch button,#browse-open,#places-menu summary,.location-search button')].filter(button=>button.getClientRects().length>0).map(button=>button.getBoundingClientRect().height),
       canvasWidth:document.querySelector('#map').width,
