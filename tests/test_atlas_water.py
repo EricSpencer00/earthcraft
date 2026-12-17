@@ -13,6 +13,7 @@ from pyproj import Transformer
 import rasterio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
 import aws_terrain  # noqa: E402
 
@@ -164,41 +165,52 @@ class AtlasWaterTests(unittest.TestCase):
         self.assertTrue(np.all(np.isnan(surface[58, 2:4])))
         self.assertEqual(receipt['cover_water_cells'], 110)
 
-    def test_cover_stays_unmeasured_and_no_network_read_without_the_switch(self):
+    def cover_index(self, grid, *, version=atlas_cover.VERSION, west=WEST, north=NORTH, res=1.0):
+        """A page land cover file (atlas_cover's format) holding grid at res metres from (west, north)."""
+        path = Path(self.tmp.name) / 'worldcover.npz'
+        np.savez_compressed(path, classes=grid, west=np.float64(west), north=np.float64(north),
+                            res=np.float64(res), version=np.array(version))
+        return path
+
+    def test_plans_without_land_cover_keep_the_zero_raster(self):
         cover = np.zeros((SIZE, SIZE), np.uint8)
-        with mock.patch.dict(os.environ, {}, clear=False), \
-                mock.patch('regional_ground.worldcover') as worldcover:
-            os.environ.pop(atlas_water.COVER_SWITCH, None)
-            out, label = atlas_water.atlas_cover({'size': SIZE}, cover)
+        out, label = atlas_water.atlas_cover({'size': SIZE}, cover)
         self.assertIs(out, cover)
         self.assertEqual(label, 'not measured')
-        worldcover.assert_not_called()
-        _, receipt, _, _ = self.run_apply()           # default path: receipt says so, cover unchanged
+        _, receipt, _, _ = self.run_apply()
         self.assertEqual(receipt['cover_source'], 'not measured')
 
-    def test_worldcover_switch_feeds_classes_and_water_stays_in_the_patch_logic(self):
+    def test_page_land_cover_feeds_classes_and_water_stays_in_the_patch_logic(self):
         grid = np.zeros((SIZE, SIZE), np.uint8)
-        grid[:, :16] = 50                                # built-up west edge
+        grid[:, :16] = 10                                # tree cover west edge
         grid[44:55, 22:32] = atlas_water.COVER_WATER     # the unmapped 110-cell pond
         grid[58, 2:4] = atlas_water.COVER_WATER          # a 2-cell speck on land
-        with mock.patch.dict(os.environ, {atlas_water.COVER_SWITCH: 'worldcover'}), \
-                mock.patch('regional_ground.worldcover', return_value=grid):
-            _, receipt, bed, surface = self.run_apply()
-        self.assertEqual(receipt['cover_water_cells'], 110)
-        self.assertTrue(receipt['cover_source'].startswith('ESA WorldCover 2021 v200'))
-        self.assertTrue(np.all(surface[44:55, 22:32] == 6.0))
+        index = self.cover_index(grid)
+        with mock.patch.object(atlas_water, 'lake_surface', return_value=5.5), \
+                mock.patch.object(atlas_water, 'zoom_samples', self.coarse):
+            _, receipt = atlas_water.apply(self.source, self.ways, FRAME, self.tmp.name, cover_index=index)
         with np.load(self.source / 'rasters.npz') as data:
-            stored = data['cover']
-        self.assertEqual(int(stored[0, 0]), 50)          # built-up class reaches the surface raster
+            stored, surface = data['cover'], data['water_surface']
+        self.assertEqual(receipt['cover_water_cells'], 110)
+        self.assertEqual(receipt['cover_source'], atlas_cover.SOURCE)
+        self.assertTrue(np.all(surface[44:55, 22:32] == 6.0))
+        self.assertEqual(int(stored[0, 0]), 10)          # tree cover reaches the surface raster
         self.assertFalse((stored == atlas_water.COVER_WATER).any())  # water is the surface raster's job
 
-    def test_unreachable_worldcover_keeps_the_zero_raster_and_says_so(self):
-        cover = np.zeros((SIZE, SIZE), np.uint8)
-        with mock.patch.dict(os.environ, {atlas_water.COVER_SWITCH: 'worldcover'}), \
-                mock.patch('regional_ground.worldcover', return_value=None):
-            out, label = atlas_water.atlas_cover({'size': SIZE}, cover)
-        self.assertIs(out, cover)
-        self.assertEqual(label, 'ESA WorldCover 2021 unreachable; not measured')
+    def test_coarse_page_cover_is_sampled_nearest_on_the_tile_grid(self):
+        grid = np.array([[10, 40], [30, 60]], np.uint8)  # 32 m cells: four quadrants of the tile
+        out = atlas_cover.tile_classes(self.cover_index(grid, res=32.0), {'west': WEST, 'north': NORTH, 'size': SIZE})
+        self.assertEqual([int(out[0, 0]), int(out[0, 63]), int(out[63, 0]), int(out[63, 63])], [10, 40, 30, 60])
+        self.assertEqual(int(out[31, 31]), 10)
+        self.assertEqual(int(out[32, 32]), 60)
+
+    def test_wrong_version_or_a_tile_outside_the_page_is_an_error_not_grass(self):
+        grid = np.zeros((SIZE, SIZE), np.uint8)
+        meta = {'west': WEST, 'north': NORTH, 'size': SIZE}
+        with self.assertRaisesRegex(ValueError, 'not ' + atlas_cover.VERSION):
+            atlas_cover.tile_classes(self.cover_index(grid, version='worldcover-old'), meta)
+        with self.assertRaisesRegex(ValueError, 'outside the page land cover'):
+            atlas_cover.tile_classes(self.cover_index(grid, west=WEST + 8), meta)
 
     def test_beds_below_the_dimension_floor_are_held_and_counted(self):
         _, receipt, bed, _ = self.run_apply()

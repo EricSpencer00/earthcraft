@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PALETTE = ['air', 'bedrock', 'stone', 'dirt', 'grass_block', 'sand', 'water',
            'snow_block', 'gray_concrete', 'stone_bricks', 'bricks', 'sandstone', 'clay']
 PALETTE += [block for block in APPEARANCE_BLOCKS if block not in PALETTE]
+PALETTE += ['moss_block', 'podzol', 'rooted_dirt']  # land cover; appended so earlier indices keep their blocks
 BLOCK = {name: i for i, name in enumerate(PALETTE)}
 OUTPUT_FREE_SPACE_RESERVE = 20 * 1024**3
 
@@ -234,8 +235,10 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         offset,ground,_,world_offset=tile_layout(meta,elevation,world_frame)
     presentation = meta.get('building_source_kind') == 'osm-presentation'
     surface = np.full((size,size), BLOCK['grass_block'] if presentation else BLOCK['stone'], np.uint8)
-    for code, material in {10:'grass_block',20:'grass_block',30:'grass_block',40:'grass_block',
-            50:'gray_concrete',60:'sand',70:'snow_block',80:'water',90:'clay',95:'clay',100:'grass_block'}.items():
+    # ESA WorldCover classes. Ground blocks only: tree cover reads as dark forest floor, no trees are invented.
+    # Built-up (50) spans yards as well as paving at 10 m, so it keeps the grass fallback; roads stay distinct.
+    for code, material in {10:'moss_block',20:'podzol',30:'grass_block',40:'rooted_dirt',
+            50:'grass_block',60:'sand',70:'snow_block',80:'water',90:'clay',95:'moss_block',100:'grass_block'}.items():
         surface[cover==code] = BLOCK[material]
     transformer = Transformer.from_crs(4326, meta['crs'], always_xy=True)
     buildings, skipped = [], []
