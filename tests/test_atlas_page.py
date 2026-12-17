@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import atlas_page  # noqa: E402
+import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
 import global_projection as atlas  # noqa: E402
 import overture_ways  # noqa: E402
@@ -68,7 +69,7 @@ class AtlasPageTests(unittest.TestCase):
     def test_next_pages_skip_finished_ones(self):
         seeds = [('sf', *SF)]
         first = atlas.address_for(*SF)
-        ledger = {'pages': {first.id: {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION}}}
+        ledger = {'pages': {first.id: {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION}}}
         self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
@@ -79,13 +80,20 @@ class AtlasPageTests(unittest.TestCase):
         for entry in ({'state': 'complete', 'water': atlas_water.VERSION},
                       {'state': 'complete', 'water': 'sea-level-v1', 'terrain': 'old'}):
             self.assertEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
-        entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION}
+        entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION}
         self.assertNotEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
+
+    def test_pages_built_before_land_cover_are_reselected_for_rebuild(self):
+        seeds = [('sf', *SF)]
+        first = atlas.address_for(*SF)
+        entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION}
+        self.assertEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
+        self.assertFalse(atlas_page.done(entry))
 
     def test_finished_pages_are_not_reselected_for_a_newer_water_model(self):
         seeds = [('sf', *SF)]
         first = atlas.address_for(*SF)
-        ledger = {'pages': {first.id: {'state': 'complete', 'water': 'sea-level-v1', 'terrain': atlas_page.TERRAIN_VERSION}}}
+        ledger = {'pages': {first.id: {'state': 'complete', 'water': 'sea-level-v1', 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION}}}
         self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
         ledger['pages'][first.id]['state'] = 'active'                     # an unfinished page is still taken
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
@@ -165,7 +173,7 @@ class AtlasPageTests(unittest.TestCase):
                                               '1 block = 1 m with 200 m building headroom'}
         self.assertFalse(atlas_page.done(old))
         self.assertTrue(atlas_page.done({'state': 'deferred', 'reason': 'polar page: the terrain source stops'}))
-        self.assertTrue(atlas_page.done({'state': 'complete', 'terrain': atlas_page.TERRAIN_VERSION}))
+        self.assertTrue(atlas_page.done({'state': 'complete', 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION}))
         first = atlas_page.next_pages({}, atlas_page.load_seeds(atlas_page.SEEDS), 1)[0]
         self.assertEqual(atlas_page.next_pages({'pages': {first.id: old}}, atlas_page.load_seeds(atlas_page.SEEDS), 1),
                          [first])

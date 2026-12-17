@@ -175,7 +175,7 @@ class RunLoopLayoutTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         args = SimpleNamespace(budget_minutes=600, min_page_minutes=10, max_pages=1, seeds=atlas_page.SEEDS,
                                repo='test/repo', work=work.name, hf_python=None)
-        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'water': 'w', 'terrain': 't'}
+        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'water': 'w', 'terrain': 't', 'cover': 'c'}
         ledgers = []
         archive = {'path': 'tiles/atlas/v4/ec1/x/page.zip', 'sha256': 'f' * 64, 'tiles': 1, 'bytes': 9,
                    'members': 5}
@@ -202,7 +202,7 @@ class RunLoopLayoutTests(unittest.TestCase):
         write.assert_not_called()
         publish.assert_not_called()
         self.assertEqual(entry['state'], 'complete')
-        self.assertEqual(set(entry), {'state', 'tiles', 'failed_stages', 'water', 'terrain', 'updated_utc'})
+        self.assertEqual(set(entry), {'state', 'tiles', 'failed_stages', 'water', 'terrain', 'cover', 'updated_utc'})
 
     def test_v4_run_writes_the_archive_and_records_it(self):
         entry, write, _ = self.run_one_page({atlas_page.LAYOUT_ENV: 'v4'})

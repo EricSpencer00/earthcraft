@@ -110,7 +110,8 @@ def verify(world):
     rgb={'air':(10,10,10),'stone':(115,115,115),'grass_block':(85,133,57),
          'sand':(210,198,146),'water':(52,103,164),'snow_block':(240,245,250),
          'gray_concrete':(92,96,99),'stone_bricks':(146,146,142),'bricks':(153,91,75),
-         'sandstone':(209,188,142),'dirt':(132,99,65),'clay':(150,155,165),'bedrock':(60,60,60)}
+         'sandstone':(209,188,142),'dirt':(132,99,65),'clay':(150,155,165),'bedrock':(60,60,60),
+         'moss_block':(89,109,45),'podzol':(91,63,24),'rooted_dirt':(144,103,76)}
     rgb.update({block:tuple(map(int,color)) for block,color in texture_colors().items()})
     names=list(rgb); ids={name:i for i,name in enumerate(names)}
     color_table=np.array([rgb[name] for name in names],np.uint8)

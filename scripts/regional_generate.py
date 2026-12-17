@@ -186,7 +186,7 @@ def building_provenance(ways, estimates, inputs):
     return record
 
 
-def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None):
+def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None, cover_index=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
         return validate_sources(root, tile)
@@ -205,7 +205,7 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
     if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
         import atlas_water
         atlas_water.check_model(water)
-        ways, _ = atlas_water.apply(source, ways, frame, cache)
+        ways, _ = atlas_water.apply(source, ways, frame, cache, cover_index=cover_index)
     ways, estimates = presentation_ways(ways)
     atomic(source/'osm-ways.json', json.dumps(ways).encode())
     atomic(source/'presentation-estimates.json', json.dumps(estimates).encode())
@@ -802,6 +802,19 @@ def index_coverage(control, plan, frame, indexes):
 # One pass, one tile
 
 
+def page_cover_index(ctx):
+    """indexes/worldcover.npz for an atlas plan with land cover, else None; missing when required is an error."""
+    if not ctx.get('cover'):
+        return None
+    import atlas_cover
+    if ctx['cover'] != atlas_cover.VERSION:
+        raise ValueError(f"Plan land cover {ctx['cover']} is not {atlas_cover.VERSION}")
+    path = Path(ctx['indexes'].index_dir or Path(ctx['control']) / 'indexes') / atlas_cover.NAME
+    if not path.exists():
+        raise FileNotFoundError(f'{path} is missing; the page plan requires land cover')
+    return path
+
+
 def generate_tile(tile, job, root, ctx, phase=None):
     """Run every stage of one tile in root; returns (receipts, failures, delivered world, LQ world)."""
     frame = ctx['frame']
@@ -811,7 +824,7 @@ def generate_tile(tile, job, root, ctx, phase=None):
     phase.lap('indexes')
     make_source(tile, frame, root, readers, ctx['cache_root'] / 'terrain',
                 footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None,
-                water=ctx.get('water'))
+                water=ctx.get('water'), cover_index=page_cover_index(ctx))
     validate_sources(root, tile)
     receipts['sources'] = json.loads((root / 'sources-receipt.json').read_text())
     phase.lap('sources')
@@ -1395,7 +1408,7 @@ class Worker:
                        'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'ground': a.ground,
                        'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
-                       'water': self.plan.get('water'),
+                       'water': self.plan.get('water'), 'cover': self.plan.get('cover'), 'control': self.control,
                        **self.catalogs()}
                 if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
                     self.prefetcher = Prefetcher(self, ctx)

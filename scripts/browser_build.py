@@ -166,14 +166,23 @@ def palette():
     return {block: [float(v) for v in value] for block, value in sorted(texture_colors().items())}
 
 
-def fetch_way_index(hub, page, root, indexes):
+def index_names(plan):
+    """The page index files a plan's tiles read: the way index, and its land cover when the plan has it."""
+    names = [f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json']
+    if plan.get('cover'):
+        import atlas_cover
+        names.append(atlas_cover.NAME)
+    return names
+
+
+def fetch_way_index(hub, page, root, indexes, plan=None):
     """Write the page's way index files into indexes/, each from the newest repo that has it.
 
     The plan and the index need not share a repo: a plan written later goes to the newest shard, while
     the index stays where it was first published (ec1/b0619/c1928 in Dec 2026: plan on shard-3, index
     on the base dataset). Looking only where the plan was found missed the index."""
     indexes.mkdir(parents=True, exist_ok=True)
-    for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+    for name in index_names(plan or {}):
         target = indexes / name
         if target.exists():
             continue
@@ -208,7 +217,7 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
         if raw is None:
             raise LookupError(f'{page} is not planned yet')
         plan = json.loads(raw)
-        fetch_way_index(hub, page, root, indexes)
+        fetch_way_index(hub, page, root, indexes, plan)
         (control / 'plan.json').write_text(json.dumps(plan))
     tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
     if tile is None:
@@ -245,7 +254,14 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
         phases[name] = round(now - lap, 1)
         lap = now
         log(json.dumps({'event': 'phase', 'name': name, 'seconds': phases[name]}), flush=True)
-    rg.make_source(tile, frame, tile_root, [reader], cache / 'terrain', water=plan.get('water'))
+    cover_index = None
+    if plan.get('cover'):
+        import atlas_cover
+        if plan['cover'] != atlas_cover.VERSION:
+            raise ValueError(f"Plan land cover {plan['cover']} is not {atlas_cover.VERSION}")
+        cover_index = indexes / atlas_cover.NAME
+    rg.make_source(tile, frame, tile_root, [reader], cache / 'terrain', water=plan.get('water'),
+                   cover_index=cover_index)
     rg.validate_sources(tile_root, tile)
     receipts = {'sources': json.loads((tile_root / 'sources-receipt.json').read_text())}
     phase('sources')

@@ -51,6 +51,7 @@ from shapely.geometry import box
 from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
@@ -181,8 +182,9 @@ def done(entry):
     """A page that needs no more work; a page deferred only for height is retried in a raised layer."""
     if entry.get('state') == 'deferred' and HEIGHT_DEFERRAL in str(entry.get('reason', '')):
         return False
-    if entry.get('state') == 'complete' and entry.get('terrain') != TERRAIN_VERSION:
-        return False  # built before the current terrain model: rebuilt in place, newest shard wins
+    if entry.get('state') == 'complete' and (entry.get('terrain') != TERRAIN_VERSION
+                                             or entry.get('cover') != atlas_cover.VERSION):
+        return False  # built before the current terrain or land cover: rebuilt in place, newest shard wins
     return entry.get('state') in DONE_STATES
 
 
@@ -328,7 +330,7 @@ def plan_page(address, cache, *, seed=None):
             # No footprint index: the way index already holds Overture's buildings theme with its heights
             # (regional_generate.building_provenance); the LQ footprint supplement would duplicate them.
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
-            'water': atlas_water.VERSION, 'terrain': TERRAIN_VERSION, 'sea_level_y': frame['vertical_offset_m'],
+            'water': atlas_water.VERSION, 'terrain': TERRAIN_VERSION, 'cover': atlas_cover.VERSION, 'sea_level_y': frame['vertical_offset_m'],
             'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),
                       'step_m': LAYER_STEP_M},
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
@@ -406,28 +408,35 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
     control = Path(control)
     root = page_root(address)
     indexes = control / 'indexes'
-    if (control / 'plan.json').exists() and (indexes / f'{WAY_INDEX}.sqlite').exists():
+    if (control / 'plan.json').exists() and (indexes / f'{WAY_INDEX}.sqlite').exists() \
+            and (indexes / atlas_cover.NAME).exists():
         return json.loads((control / 'plan.json').read_text()), None
     control.mkdir(parents=True, exist_ok=True)
     published = read_json(dataset, f'{root}/plan.json')
     if published is not None:
         plan = published
-        if plan.get('terrain') != TERRAIN_VERSION or plan.get('water') != atlas_water.VERSION:
+        if (plan.get('terrain') != TERRAIN_VERSION or plan.get('water') != atlas_water.VERSION
+                or plan.get('cover') != atlas_cover.VERSION):
             # An older page being rebuilt: the new plan hash makes its published tiles ineligible for
-            # adoption, so every tile is built again with the current terrain and water models.
-            plan = {**plan, 'terrain': TERRAIN_VERSION, 'water': atlas_water.VERSION}
+            # adoption, so every tile is built again with the current terrain, water and land cover.
+            plan = {**plan, 'terrain': TERRAIN_VERSION, 'water': atlas_water.VERSION, 'cover': atlas_cover.VERSION}
             upgrade = Path(scratch) / 'plan-upgrade'
             shutil.rmtree(upgrade, ignore_errors=True)
-            upgrade.mkdir(parents=True)
+            (upgrade / 'indexes').mkdir(parents=True)
             (upgrade / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+            indexes.mkdir(parents=True, exist_ok=True)
+            (indexes / atlas_cover.NAME).write_bytes(atlas_cover.build(plan))
+            os.link(indexes / atlas_cover.NAME, upgrade / 'indexes' / atlas_cover.NAME)
             publish(upgrade, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
             shutil.rmtree(upgrade, ignore_errors=True)
             log(json.dumps({'event': 'atlas_page_plan_upgraded', 'page': address.id, 'terrain': TERRAIN_VERSION}),
                 flush=True)
-        remote = dataset.info([f'{root}/indexes/{WAY_INDEX}.sqlite', f'{root}/indexes/{WAY_INDEX}.json'])
-        if len(remote) == 2:
-            for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+        names = [f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json', atlas_cover.NAME]
+        remote = dataset.info([f'{root}/indexes/{name}' for name in names])
+        for name in names:
+            if f'{root}/indexes/{name}' in remote and not (indexes / name).exists():
                 dataset.download(f'{root}/indexes/{name}', indexes / name, expected=remote[f'{root}/indexes/{name}'])
+        if (indexes / f'{WAY_INDEX}.sqlite').exists():
             log(json.dumps({'event': 'atlas_page_fetched', 'page': address.id, 'tiles': len(plan['tiles'])}), flush=True)
     else:
         started = time.time()
@@ -448,7 +457,9 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
         shutil.rmtree(staging, ignore_errors=True)
         (staging / 'indexes').mkdir(parents=True)
         (staging / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
-        for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json'):
+        if not (indexes / atlas_cover.NAME).exists():
+            (indexes / atlas_cover.NAME).write_bytes(atlas_cover.build(plan))
+        for name in (f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json', atlas_cover.NAME):
             os.link(indexes / name, staging / 'indexes' / name)
         publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
         shutil.rmtree(staging, ignore_errors=True)
@@ -787,7 +798,7 @@ def run(args, log=print):
         if states and unfinished == 0:
             failed = states.get('failed', 0)
             entry = {'state': 'complete', 'tiles': len(plan['tiles']), 'failed_stages': failed,
-                     'water': plan.get('water'), 'terrain': plan.get('terrain')}
+                     'water': plan.get('water'), 'terrain': plan.get('terrain'), 'cover': plan.get('cover')}
             if layout == 'v4':
                 archive = write_page_archive(address, plan, dataset=dataset, repo=args.repo, scratch=scratch,
                                              python=python, log=log)

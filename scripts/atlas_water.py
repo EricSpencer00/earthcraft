@@ -20,7 +20,6 @@ without `water_surface` (all of Chicago) build exactly as before.
 """
 import json
 import math
-import os
 from pathlib import Path
 
 import numpy as np
@@ -218,23 +217,16 @@ def repair_terrain(elevation, coarser):
     return np.where(bad, median, elevation), int(bad.sum())
 
 
-COVER_SWITCH = 'EARTHCRAFT_ATLAS_COVER'  # off by default: atlas surfaces keep the grass fallback
-
-
-def atlas_cover(meta, cover):
-    """(cover classes, label) for an atlas tile. ESA WorldCover 2021 classes when COVER_SWITCH is
-    'worldcover'; otherwise the zero raster the terrain step wrote, so published tiles do not change.
-    Keyless, 10 m, read on the tile's 1 m grid. Unreachable WorldCover keeps the zero raster and says so."""
-    if os.environ.get(COVER_SWITCH) != 'worldcover':
+def atlas_cover(meta, cover, cover_index=None):
+    """(cover classes, label) for an atlas tile: the page's WorldCover classes (atlas_cover) when its plan
+    has them, else the zero raster the terrain step wrote (plans from before land cover)."""
+    if cover_index is None:
         return cover, 'not measured'
-    import regional_ground
-    classes = regional_ground.worldcover(meta)
-    if classes is None:
-        return cover, 'ESA WorldCover 2021 unreachable; not measured'
-    return classes, f'ESA WorldCover 2021 v200 (10 m); {regional_ground.WORLDCOVER_LICENSE}'
+    import atlas_cover as page_cover
+    return page_cover.tile_classes(cover_index, meta), page_cover.SOURCE
 
 
-def apply(source, ways, frame, cache):
+def apply(source, ways, frame, cache, cover_index=None):
     """Carve sea and lake beds into source/rasters.npz; returns (drawable ways, receipt)."""
     import aws_terrain
     source = Path(source)
@@ -243,7 +235,7 @@ def apply(source, ways, frame, cache):
     drawn, land_ways, hole_ways = split_ways(ways)
     with np.load(source / 'rasters.npz') as data:
         elevation, cover = data['elevation'].astype(np.float64), data['cover']
-    cover, cover_source = atlas_cover(meta, cover)
+    cover, cover_source = atlas_cover(meta, cover, cover_index)
     elevation, repaired = repair_terrain(elevation, [zoom_samples(meta, z, cache) for z in REPAIR_ZOOMS])
     observed = elevation.copy()
     project = Transformer.from_crs(4326, meta['crs'], always_xy=True)
