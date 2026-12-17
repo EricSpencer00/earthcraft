@@ -18,7 +18,7 @@ fonts are vendored under `dashboard/assets/`.
   metadata every two minutes while visible. The preview and receipts pin the
   publication commit; it does not confuse the installed save with a new tile.
   Host telemetry has its own timestamp and is labelled old after 90 minutes.
-  Published v2 tile folders are counted separately at the preview's pinned
+  Published Chicago tile folders are counted separately at the preview's pinned
   commit, with a ten-page cap. Journal work history includes inherited stage
   completions and is not a published-tile count. The map is a saved-world
   footprint snapshot, not a live AWS publication index; its publication date
@@ -82,7 +82,7 @@ A visit reads about 35 KB of map data, all from GitHub Pages:
 
 | File | What | Made by |
 | --- | --- | --- |
-| `progress/world.json` | The snapshot with cells, tiles/v2, lake and planned tiles as bitmaps | `scripts/site_cache.py` from `progress/earth.json` and the dataset's plan |
+| `progress/world.json` | The snapshot with cells, Chicago, Lake and planned tiles as bitmaps | `scripts/site_cache.py` from `progress/earth.json` and the dataset's plan |
 | `progress/status.json` | The pipeline's `status/pipeline.json` (published and detailed tiles) | `scripts/site_cache.py`, copied from the dataset |
 | `progress/detail.json` | `world/index/detail-levels.json` | `scripts/site_cache.py`, copied from the dataset |
 

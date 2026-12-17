@@ -1,14 +1,15 @@
 // Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
-import {locate} from './atlas.mjs?v=atlas-2';
+import {locate} from './atlas.mjs?v=atlas-3';
 import {frameForward} from './frame.mjs';
+import {CHICAGO,EARTH_LEDGER} from './layers.mjs?v=layers-1';
 
-export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER='tiles/atlas/v3/ec1/ledger.json';
+export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
 const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
 // The Chicago metric world (configs/world-frame.json) publishes 512 m tiles at tiles/v2/<tx>_<tz>,
 // with block X = tx*512 and block Z = tz*512 at the tile's corner. Search checks these first.
-export const FRAME={lat_0:41.8972,lon_0:-87.62443,k:1,west:-32,north:33},FRAME_ROOT='tiles/v2',FRAME_TILE_M=512;
+export const FRAME={lat_0:41.8972,lon_0:-87.62443,k:1,west:-32,north:33},FRAME_ROOT=CHICAGO,FRAME_TILE_M=512;
 const FRAME_REACH_M=150000;   // the frame holds to a few centimetres across the published tiles (about 130 km)
 const frameTo=frameForward(FRAME);
 

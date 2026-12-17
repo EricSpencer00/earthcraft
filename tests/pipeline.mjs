@@ -69,3 +69,9 @@ assert.equal(autoFloor(world(Array(256).fill(70))),66);
 assert.equal(autoFloor(world(Array(256).fill(-32768))),-64);
 assert.equal(parseViewerParams('?floor=-400').floor,-400);
 assert.equal(parseViewerParams('?floor=-9999').floor,MIN_Y);
+
+// Earth commits name their page root, so the tile folder needs no ledger guess.
+const earth=publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 3 tile(s) 1_2, 3_4, 5_6: batch 1 (15 files) [hf_store]'}])[0];
+assert.equal(earth.root,'tiles/atlas/v3/ec1/b0885/c0544');assert.equal(earth.count,3);
+assert.deepEqual(tileFolders('1_2',null,6,earth.root),['tiles/atlas/v3/ec1/b0885/c0544/1_2']);
+assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/../x: 1 tile(s) 1_2'}]),[]);

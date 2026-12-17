@@ -130,7 +130,8 @@ and [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 1. Install Minecraft Java Edition 1.21.10.
 2. Download the regions you want. The whole Chicago world is in `world/`, and
-   each newer tile is under `tiles/v2/<tile>/`. See [docs/DATASET.md](docs/DATASET.md).
+   newer Chicago tiles are under `tiles/v2/<tile>/` and Earth tiles under
+   `tiles/atlas/v3/ec1/`. See [docs/DATASET.md](docs/DATASET.md).
 3. Put the region files in `saves/Earthcraft/region/` (flat, without the
    `<bx>/` subfolders) with the `level.dat` from `world/meta/`, and open the world.
 

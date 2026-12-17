@@ -11,6 +11,8 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, List, Dict, Any
 
+import layers
+
 
 class MonitorReport:
     """Tracks health check results and generates issue reports."""
@@ -83,7 +85,7 @@ HF_DATASET = "EricSpencer00/earthcraft"
 HF_API = f"https://huggingface.co/api/datasets/{HF_DATASET}"
 HF_RESOLVE = f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main"
 SHARD_SUFFIX = "-shard-"  # hf_store.py opens <dataset>-shard-2, -3, ... when one reaches 1,000,000 files
-TILE_DIR_RE = re.compile(r"tiles/atlas/v3/ec1/b\d+/c\d+/-?\d+_-?\d+")
+TILE_DIR_RE = re.compile(rf"(?:{re.escape(layers.EARTH)}/b\d+/c\d+|{re.escape(layers.CHICAGO)})/-?\d+_-?\d+")
 
 
 def dataset_repos() -> List[str]:
@@ -106,7 +108,7 @@ def newest_tile_commit() -> Tuple[Optional[str], Optional[Dict[str, Any]], Optio
         if not commits:
             return None, None, f"Cannot fetch HF commits for {repo}"
         for commit in commits:
-            if commit.get("title", "").startswith("Generate tiles/v2"):
+            if commit.get("title", "").startswith("Generate tiles/"):
                 return repo, commit, None
     return None, None, "No tile-generation commits found"
 

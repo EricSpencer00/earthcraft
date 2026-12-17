@@ -6,6 +6,7 @@ import * as THREE from './assets/vendor/three/three.module.min.js';
 import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-1';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
 import {LakeClient} from './lake.mjs?v=lake-1';
+import {CHICAGO} from './layers.mjs?v=layers-1';
 
 export const WATER_TOWER_BLOCK=[32,33];// Inherited frame: easting 0, northing 0 → X 32, Z 33.
 export const MAX_RADIUS=16,VIEWS=['orbit','iso','top','street'];
@@ -17,7 +18,7 @@ export const MIN_Y=-2032,MAX_Y=2031;
 // With no place in the URL the viewer opens on a full-detail tiles/v2 tile (scans, trees, facades,
 // ground cover) instead of the original Water Tower capture.
 export const FEATURED={tile:'-6_-23',block:[-2680,-11380],radius:5,view:'iso',yaw:200};
-export const tileBase=id=>`https://huggingface.co/datasets/${HF_REPO}/resolve/main/tiles/v2/${id}/region/`;
+export const tileBase=id=>`https://huggingface.co/datasets/${HF_REPO}/resolve/main/${CHICAGO}/${id}/region/`;
 
 export function parseViewerParams(search,href=globalThis.location?.href||'http://localhost/'){
   const q=new URLSearchParams(search),pair=name=>{const v=q.get(name);if(v===null||v==='')return null;const parts=v.split(',').map(s=>s.trim());if(parts.length!==2||!parts.every(s=>/^-?\d{1,8}$/.test(s)))throw Error(`${name} must be two integers, such as ${name}=2,2.`);return parts.map(Number);};

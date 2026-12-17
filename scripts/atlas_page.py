@@ -53,11 +53,12 @@ from shapely.ops import transform
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
+import layers  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-ATLAS_ROOT = 'tiles/atlas/v3/ec1'   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
-LEDGER = f'{ATLAS_ROOT}/ledger.json'
+ATLAS_ROOT = layers.EARTH   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
+LEDGER = layers.EARTH_LEDGER
 # A page that `prepare` found nothing to build on (sea or deferred). The ledger stays the runner's alone;
 # this file only tells the site's address search, which otherwise would ask for the page again.
 PAGE_SKIP = 'skip.json'
