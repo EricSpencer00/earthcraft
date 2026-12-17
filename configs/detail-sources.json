@@ -1,0 +1,71 @@
+{
+  "schema": "earthcraft-detail-sources-v1",
+  "note": "Open data sources for the atlas detail roadmap (#158, #148, #149). Each entry records where the data comes from, its licence and terms, and how far the pipeline uses it. status: 'in_use' means code reads it today; 'planned' means no code reads it yet. 'verified' is true only when the access path was read back from the provider in this repository's work; otherwise it is false and must be checked before a step relies on it.",
+  "sources": [
+    {
+      "id": "overture-buildings-attributes",
+      "name": "Overture Maps buildings (roof and facade attributes)",
+      "access": "Overture Maps GeoParquet on AWS (keyless, public bucket)",
+      "licence": "ODbL 1.0 for OpenStreetMap-derived data; CDLA Permissive 2.0 for other Overture data",
+      "status": "in_use",
+      "switch": "EARTHCRAFT_OVERTURE_ATTRIBUTES=1 (off by default)",
+      "code": "scripts/overture_ways.py",
+      "verified": true
+    },
+    {
+      "id": "esa-worldcover-2021",
+      "name": "ESA WorldCover 2021 (10 m land cover)",
+      "access": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ (keyless)",
+      "licence": "CC BY 4.0, ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)",
+      "status": "in_use",
+      "code": "scripts/regional_ground.py, scripts/atlas_water.py",
+      "note": "regional_ground reads it for the Chicago regional path only; atlas pages read it for water only.",
+      "verified": true
+    },
+    {
+      "id": "meta-wri-canopy-height",
+      "name": "Meta/WRI global canopy height (1 m)",
+      "access": "AWS bucket dataforgood-fb-data, prefix forests/v1 (keyless)",
+      "licence": "CC BY 4.0",
+      "status": "planned",
+      "for": "Trees where canopy height is over 2 m (#158 step 3)",
+      "verified": false
+    },
+    {
+      "id": "sentinel-2-l2a",
+      "name": "Sentinel-2 L2A cloud-free median (10 m)",
+      "access": "AWS bucket sentinel-cogs (keyless)",
+      "licence": "Copernicus Sentinel data, free and open under the Copernicus licence",
+      "status": "planned",
+      "for": "Roof and ground colour (#158 step 4)",
+      "verified": false
+    },
+    {
+      "id": "copernicus-glo-30",
+      "name": "Copernicus GLO-30 DEM (30 m)",
+      "access": "AWS bucket copernicus-dem-30m (keyless)",
+      "licence": "Copernicus DEM, free and open under the Copernicus licence",
+      "status": "planned",
+      "for": "Terrain where it beats Terrarium (#158 step 5)",
+      "verified": false
+    },
+    {
+      "id": "usgs-3dep-lidar",
+      "name": "USGS 3DEP LiDAR (US)",
+      "access": "USGS 3DEP point cloud archive (keyless)",
+      "licence": "Public domain (USGS)",
+      "status": "planned",
+      "for": "US atlas pages (#148)",
+      "verified": false
+    },
+    {
+      "id": "geosampa-mds-mdt",
+      "name": "GeoSampa MDS and MDT (Sao Paulo LiDAR-derived surface models)",
+      "access": "Municipal open data portal of the City of Sao Paulo (keyless)",
+      "licence": "Municipal open data licence of the City of Sao Paulo; check the portal terms before use",
+      "status": "planned",
+      "for": "Sao Paulo buildings and terrain (#158 step 6)",
+      "verified": false
+    }
+  ]
+}
