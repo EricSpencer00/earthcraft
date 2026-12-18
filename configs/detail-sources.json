@@ -37,10 +37,11 @@
       "name": "Sentinel-2 L2A cloud-free median (10 m)",
       "access": "AWS bucket sentinel-cogs (keyless)",
       "licence": "Copernicus Sentinel data, free and open under the Copernicus licence",
-      "status": "planned",
+      "status": "in_use",
       "for": "Roof and ground colour (#158 step 4)",
       "verified": true,
-      "note": "Access read back 2026-12-18: a ranged GET of sentinel-s2-l2a-cogs/23/K/KQ/2026/1/S2B_23KKQ_20260103_0_L2A/B04.tif (Sao Paulo) answers 206. The bucket listing answers 200. No code reads it yet; the colour layer is the next step."
+      "code": "scripts/atlas_colour.py, scripts/atlas_page.py, scripts/metric_world.py",
+      "note": "Access read back 2026-12-18: a ranged GET of sentinel-s2-l2a-cogs/23/K/KQ/2026/1/S2B_23KKQ_20260103_0_L2A/B04.tif (Sao Paulo) answers 206. The bucket listing answers 200. Scenes are found through the keyless Earth Search STAC catalogue (earth-search.aws.element84.com). Atlas pages add the colour layer by default (PAGE_LAYERS in atlas_page.py): a median of clear B04/B03/B02 over the page colours roof caps and paves built-up ground that is not green. A page without the layer is rebuilt in place."
     },
     {
       "id": "copernicus-glo-30",

@@ -232,6 +232,8 @@ def verify(world):
         'classified_road_ground_cells':road_checks,
         'top_y_range':[int(tops.min()),int(tops.max())],
         'game_load_verified':False,'appearance_verified':False}
+    if 'sentinel_colour' in report:  # atlas pages: the roof and ground colour layer this world used
+        result['colour_source']=report['sentinel_colour']['source']
     (world/'block-verification.json').write_text(json.dumps(result,indent=2))
     print(json.dumps(result,indent=2))
     return result

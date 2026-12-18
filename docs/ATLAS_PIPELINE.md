@@ -26,6 +26,7 @@ atlas_runner.sh ─► atlas_page.py run ─► next page from ledger.json
 | Bathymetry | The same Terrarium tiles | ETOPO1, GEBCO and NOAA beneath the sea; coarse (about 1 km offshore) |
 | Ground cover | ESA WorldCover 2021 v200 (10 m) | Per page in `indexes/worldcover.npz`; ground blocks only |
 | Trees | Meta/WRI High Resolution Canopy Height Maps v6 (1 m, CC BY 4.0) | Per page in `indexes/canopy-trees.npz`: each tree's position, height, crown radius and crown shape (`atlas_canopy.py`) |
+| Roof and ground colour | Sentinel-2 L2A (10 m, Copernicus licence; AWS `sentinel-cogs`, scenes found through Earth Search) | Per page in `indexes/sentinel-colour.npz`: the median red, green and blue of up to 6 clear scenes (`atlas_colour.py`) |
 
 The Overture release is pinned in `overture_ways.RELEASE`. Overture keeps only recent releases on
 S3. When the pinned one disappears, new pages fail, so move the pin forward. Pages already built
@@ -93,6 +94,13 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   (a cone for narrow conical crowns) of its height and radius, and a trunk on open ground within 3 m of its top.
   Crowns stay out of building columns and fill air only. Where the detail lane plants LiDAR trees, they replace
   these. Pages planned before trees are rebuilt in place, as for a terrain change.
+- Colour: when a page is planned, `atlas_colour` finds the clearest Sentinel-2 L2A scenes of the last two years
+  (cloud cover under 20%), reads B04/B03/B02 over the page where each scene's classification is clear, and keeps
+  the per-cell median reflectance on a 10 m grid. `metric_world.build` gives each building's roof cap the concrete
+  block nearest the median colour of its footprint (white, light grey, grey, black, brown, red or orange), and
+  paves built-up WorldCover cells whose colour is not green with stone. A 10 m cell mixes a roof with what is
+  around it, so the colour is a presentation, not a roof material. `receipts/geometry.json` names the colour
+  source (`checks.colour_source`). Pages planned before colour are rebuilt in place.
 - Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
   a water surface block instead of stone.
 
@@ -130,6 +138,7 @@ tiles/atlas/v3/ec1/bBBBB/cCCCC/plan.json                 page plan, frame and pl
 tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/overture-ways.sqlite and .json
 tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/worldcover.npz        land cover classes, 10 m
 tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/canopy-trees.npz      trees from the canopy height map
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/sentinel-colour.npz   Sentinel-2 median colour, 10 m
 tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/...             same tile layout as tiles/v2
 ```
 
