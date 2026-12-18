@@ -77,6 +77,8 @@ def worker_command(args, owner):
         command.append('--trees')
     if args.facades:
         command.append('--facades')
+    if args.street_photos:
+        command.append('--street-photos')
     if args.ground:
         command.append('--ground')
     if args.shard:
@@ -160,6 +162,8 @@ def ensure(args):
             command.append('--trees')
         if args.facades:
             command.append('--facades')
+        if args.street_photos:
+            command.append('--street-photos')
         if args.ground:
             command.append('--ground')
         if args.shard:
@@ -277,6 +281,7 @@ def build_parser():
     parser.add_argument('--footprints', action='store_true')
     parser.add_argument('--trees', action='store_true', help='plant LiDAR trees into every delivered tile')
     parser.add_argument('--facades', action='store_true', help='keyless facade detail in every delivered tile')
+    parser.add_argument('--street-photos', action='store_true', help='with --facades: measured wall colours from street photos')
     parser.add_argument('--ground', action='store_true', help='keyless ground cover in every delivered tile')
     parser.add_argument('--cache-cap', type=parse_size, default=12 * GiB)
     parser.add_argument('--footprint-cap', type=parse_size, default=25 * GiB)
