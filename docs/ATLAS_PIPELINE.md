@@ -137,6 +137,17 @@ EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh
 .venv/bin/python scripts/atlas_page.py plan --page ec1/b0865/c0309 --out /tmp/page
 ```
 
+`atlas_page.py detail` rebuilds finished pages at full quality where USGS 3DEP LiDAR covers them:
+LiDAR ground, building shapes and trees, NAIP roof and ground colour, facades, and WorldCover ground.
+A tile takes about 65 s instead of 4 s. Each page records `detail.json` beside its `plan.json` (state
+`complete` or `no-lidar`, with the plan's SHA-256); the ledger stays the base lane's. A page is taken
+only after its base build is current, and again whenever its plan changes.
+
+```sh
+.venv/bin/python scripts/atlas_page.py detail --budget-minutes 240 --workers 3
+.venv/bin/python scripts/atlas_page.py detail --page ec1/b0865/c0309
+```
+
 Caps: the scratch footprint passed to the generator is computed from the worker count
 (`cache + workers × (tile 1 GiB + batch 1 GiB + hf 1 GiB) + 0.5 GiB`), so one worker per CPU always
 fits. A fixed 24 GiB with 4 GiB per tile refused to start 4 workers.

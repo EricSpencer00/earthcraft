@@ -728,17 +728,17 @@ def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=pri
 # Run: pages until the time budget is spent
 
 
-def run_generator(control, scratch, args, deadline, log=print):
-    """The regional supervisor on one page until its lq lane finishes or the deadline passes."""
+def run_generator(control, scratch, args, deadline, log=print, lane='lq', extra=()):
+    """The regional supervisor on one page until its lane finishes or the deadline passes."""
     env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'))
     env.setdefault('HF_TOKEN', 'proxy-injected')
     command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_supervisor.py'),
                '--control', str(control), '--frame', str(Path(control) / 'frame.json'),
-               '--scratch', str(scratch), '--lane', 'lq', '--workers', str(args.workers),
+               '--scratch', str(scratch), '--lane', lane, '--workers', str(args.workers),
                '--index-dir', str(Path(control) / 'indexes'), '--hf-python', str(args.hf_python or sys.executable),
                '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap or footprint_for(args),
                '--min-free', args.min_free,
-               '--tile-cap', args.tile_cap, '--batch-tiles', str(args.batch_tiles), '--min-memory', '1GiB']
+               '--tile-cap', args.tile_cap, '--batch-tiles', str(args.batch_tiles), '--min-memory', '1GiB', *extra]
     logs = Path(control) / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / 'atlas-run.log').open('a') as out:
@@ -826,6 +826,90 @@ def run(args, log=print):
     return 0
 
 
+# --------------------------------------------------------------------------
+# Detail: finished pages again at full quality where USGS 3DEP LiDAR covers them
+
+DETAIL_VERSION = 'detail-v1'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades
+DETAIL = 'detail.json'        # beside plan.json: {version, plan_sha256, state, ...}; the ledger is the base lane's
+DETAIL_FLAGS = ('--trees', '--facades', '--ground')
+
+
+def plan_sha(plan):
+    return _sha256(json.dumps(plan, sort_keys=True).encode())
+
+
+def detail_due(entry, record, plan_sha256):
+    """A page whose base build is current and whose detail is missing or made from another plan."""
+    if entry.get('state') != 'complete' or not done(entry):
+        return False  # the base lane rebuilds it first; detail made now would be overwritten
+    return not record or record.get('version') != DETAIL_VERSION or record.get('plan_sha256') != plan_sha256
+
+
+def detail_pages(ledger, dataset):
+    """Finished pages in ledger order, most recently finished first, with their published detail record."""
+    pages = sorted(((pid, e) for pid, e in ledger.get('pages', {}).items() if e.get('state') == 'complete'),
+                   key=lambda item: str(item[1].get('updated_utc')), reverse=True)
+    for pid, entry in pages:
+        address = parse_page(pid)
+        yield address, entry, read_json(dataset, f'{page_root(address)}/{DETAIL}')
+
+
+def detail(args, log=print):
+    """Upgrade finished pages to full quality until the budget is spent. Never writes the ledger."""
+    started = time.time()
+    deadline = started + args.budget_minutes * 60
+    dataset = reader(args.repo)
+    work = Path(args.work).resolve()
+    scratch, cache = work / 'scratch', work / 'terrain-sample-cache'
+    python = args.hf_python or sys.executable
+    ledger = read_json(dataset, LEDGER) or {'pages': {}}
+    pages = [parse_page(p) for p in args.page] if args.page else None
+    visited = 0
+    for address, entry, record in detail_pages(ledger, dataset):
+        if time.time() >= deadline - args.min_page_minutes * 60 or visited >= args.max_pages:
+            break
+        if pages is not None and address not in pages:
+            continue
+        control = work / 'detail' / address.id.replace('/', '-')
+        plan, skip = prepare_page(address, control, cache, dataset=dataset, repo=args.repo, scratch=scratch,
+                                  python=python, log=log)
+        if skip is not None or not detail_due(entry, record, plan_sha(plan)):
+            continue
+        visited += 1
+        result = {'version': DETAIL_VERSION, 'plan_sha256': plan_sha(plan), 'updated_utc': utc_now()}
+        summary = survey_hook(plan, control, address, log)
+        if not summary or not summary.get('surveys'):
+            result['state'] = 'no-lidar'
+        else:
+            restore_journal(address, control, plan, dataset=dataset, log=log)
+            code = run_generator(control, scratch, args, deadline, log=log, lane='scans', extra=DETAIL_FLAGS)
+            states = detail_stages(control)
+            open_ = sum(n for state, n in states.items() if state not in ('complete', 'failed', 'blocked'))
+            if open_:
+                log(json.dumps({'event': 'atlas_detail_paused', 'page': address.id, 'supervisor_exit': code,
+                                'stages': states}), flush=True)
+                break
+            result.update(state='complete', tiles=len(plan['tiles']), stages=states,
+                          lidar_tiles=summary.get('lidar_candidate_tiles'))
+        staging = scratch / 'detail-record'
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        (staging / DETAIL).write_text(json.dumps(result, indent=1, sort_keys=True))
+        publish(staging, page_root(address), repo=args.repo, scratch=scratch / 'hf', python=python)
+        shutil.rmtree(staging, ignore_errors=True)
+        log(json.dumps({'event': 'atlas_detail_done', 'page': address.id, 'state': result['state']}), flush=True)
+        shutil.rmtree(control, ignore_errors=True)
+    log(json.dumps({'event': 'atlas_detail_run_done', 'pages': visited,
+                    'minutes': round((time.time() - started) / 60, 1)}), flush=True)
+    return 0
+
+
+def detail_stages(control):
+    """{state: count} of the page's appearance stage (stage 2)."""
+    with closing(sqlite3.connect(f'file:{Path(control) / "jobs.sqlite"}?mode=ro', uri=True)) as db:
+        return dict(db.execute('SELECT state, count(*) FROM jobs WHERE stage = 2 GROUP BY state'))
+
+
 WORKER_BATCH_HF = 2 * 2**30     # regional_generate's per-worker batch_cap + hf_cap defaults (1 GiB each)
 CONTROL_ALLOWANCE = 512 * 2**20  # regional_generate.CONTROL_ALLOWANCE
 
@@ -863,23 +947,27 @@ def build_parser():
     prep.add_argument('--point-surveys', action='store_true',
                       help='with --dry-run: also write point-surveys/catalog.json and coverage.json into OUT/control '
                            '(control plane only; the publishing path never runs it)')
-    go = sub.add_parser('run', help='build pages until the time budget is spent')
-    go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
-    go.add_argument('--budget-minutes', type=float, default=50)
-    go.add_argument('--min-page-minutes', type=float, default=10,
-                    help='do not start another page with less time than this left')
-    go.add_argument('--max-pages', type=int, default=50, help='pages visited per run, skipped pages included')
-    go.add_argument('--workers', type=int, default=default_workers(),
-                    help='tile workers (default: one per CPU, at most 6)')
-    go.add_argument('--hf-python', type=Path, default=None)
-    go.add_argument('--cache-cap', default='6GiB')
-    go.add_argument('--footprint-cap', default=None,
-                    help='scratch footprint (default: exactly what the caps need for --workers)')
-    go.add_argument('--min-free', default='8GiB')
-    go.add_argument('--tile-cap', default='1GiB', help='scratch per tile in flight (an atlas tile is ~1 MB)')
-    go.add_argument('--batch-tiles', type=int, default=24,
-                    help='tiles per Hugging Face commit: commits, not tile builds, were the bottleneck')
-    go.add_argument('--stop-grace', type=float, default=600, help='seconds workers get to finish a tile and commit')
+    deep = sub.add_parser('detail', help='rebuild finished pages at full quality where 3DEP LiDAR covers them')
+    deep.add_argument('--page', action='append', help='only this page (repeatable)')
+    run_parser = sub.add_parser('run', help='build pages until the time budget is spent')
+    for go in (run_parser, deep):
+        go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
+        go.add_argument('--budget-minutes', type=float, default=50)
+        go.add_argument('--min-page-minutes', type=float, default=10,
+                        help='do not start another page with less time than this left')
+        go.add_argument('--max-pages', type=int, default=50, help='pages visited per run, skipped pages included')
+        go.add_argument('--workers', type=int, default=default_workers(),
+                        help='tile workers (default: one per CPU, at most 6)')
+        go.add_argument('--hf-python', type=Path, default=None)
+        go.add_argument('--cache-cap', default='6GiB')
+        go.add_argument('--footprint-cap', default=None,
+                        help='scratch footprint (default: exactly what the caps need for --workers)')
+        go.add_argument('--min-free', default='8GiB')
+        go.add_argument('--tile-cap', default='1GiB', help='scratch per tile in flight (an atlas tile is ~1 MB)')
+        go.add_argument('--batch-tiles', type=int, default=24,
+                        help='tiles per Hugging Face commit: commits, not tile builds, were the bottleneck')
+        go.add_argument('--stop-grace', type=float, default=600, help='seconds workers get to finish a tile and commit')
+    deep.set_defaults(tile_cap='2GiB')  # a LiDAR tile peaks near 1 GiB of scratch
     return parser
 
 
@@ -912,6 +1000,8 @@ def main(argv=None):
         return 0
     if args.command == 'prepare':
         return prepare(args)
+    if args.command == 'detail':
+        return detail(args)
     return run(args)
 
 

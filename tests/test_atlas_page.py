@@ -1,6 +1,7 @@
 """Atlas pages: addressing, placement, page order, planning and Overture tag mapping (offline)."""
 from pathlib import Path
 import sys
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
@@ -448,3 +449,40 @@ class OvertureTagTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DetailLaneTests(unittest.TestCase):
+    """The full-quality lane takes current finished pages only, and redoes them when the plan changes."""
+    CURRENT = {'state': 'complete', 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION}
+
+    def test_due_without_a_record(self):
+        self.assertTrue(atlas_page.detail_due(self.CURRENT, None, 'p1'))
+
+    def test_not_due_when_recorded_for_this_plan(self):
+        record = {'version': atlas_page.DETAIL_VERSION, 'plan_sha256': 'p1', 'state': 'complete'}
+        self.assertFalse(atlas_page.detail_due(self.CURRENT, record, 'p1'))
+        self.assertTrue(atlas_page.detail_due(self.CURRENT, record, 'p2'))
+        self.assertTrue(atlas_page.detail_due(self.CURRENT, {**record, 'version': 'detail-v0'}, 'p1'))
+
+    def test_waits_for_the_base_rebuild(self):
+        self.assertFalse(atlas_page.detail_due({**self.CURRENT, 'cover': None}, None, 'p1'))
+        self.assertFalse(atlas_page.detail_due({'state': 'active'}, None, 'p1'))
+
+    def test_pages_newest_first_with_their_record(self):
+        ledger = {'pages': {'ec1/b0865/c0309': {**self.CURRENT, 'updated_utc': '2026-12-18T01:00:00Z'},
+                            'ec1/b0885/c0544': {**self.CURRENT, 'updated_utc': '2026-12-18T02:00:00Z'},
+                            'ec1/b0885/c0547': {'state': 'active', 'updated_utc': '2026-12-18T03:00:00Z'}}}
+        with mock.patch.object(atlas_page, 'read_json', side_effect=lambda ds, path: {'path': path}):
+            pages = list(atlas_page.detail_pages(ledger, object()))
+        self.assertEqual([a.id for a, _, _ in pages], ['ec1/b0885/c0544', 'ec1/b0865/c0309'])
+        self.assertEqual(pages[0][2], {'path': 'tiles/atlas/v3/ec1/b0885/c0544/detail.json'})
+
+    def test_detail_stages_counts_appearance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = sqlite3.connect(Path(tmp) / 'jobs.sqlite')
+            db.execute('CREATE TABLE jobs (tile TEXT, stage INT, state TEXT)')
+            db.executemany('INSERT INTO jobs VALUES (?,?,?)', [('a', 1, 'complete'), ('a', 2, 'complete'),
+                                                               ('b', 2, 'pending'), ('c', 2, 'complete')])
+            db.commit()
+            db.close()
+            self.assertEqual(atlas_page.detail_stages(tmp), {'complete': 2, 'pending': 1})
