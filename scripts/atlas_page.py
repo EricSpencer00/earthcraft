@@ -750,7 +750,7 @@ def run_generator(control, scratch, args, deadline, log=print, lane='lq', extra=
                '--control', str(control), '--frame', str(Path(control) / 'frame.json'),
                '--scratch', str(scratch), '--lane', lane, '--workers', str(args.workers),
                '--index-dir', str(Path(control) / 'indexes'), '--hf-python', str(args.hf_python or sys.executable),
-               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap or footprint_for(args),
+               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap or footprint_for(args, extra),
                '--min-free', args.min_free,
                '--tile-cap', args.tile_cap, '--batch-tiles', str(args.batch_tiles), '--min-memory', '1GiB', *extra]
     logs = Path(control) / 'logs'
@@ -951,10 +951,20 @@ WORKER_BATCH_HF = 2 * 2**30     # regional_generate's per-worker batch_cap + hf_
 CONTROL_ALLOWANCE = 512 * 2**20  # regional_generate.CONTROL_ALLOWANCE
 
 
-def footprint_for(args):
-    """The footprint cap regional_generate.Worker.budget needs for these caps and workers."""
+def effective_tile_cap(args, extra=()):
+    """The per-tile scratch the supervisor receives: a lane's --tile-cap in extra overrides the run's (last one wins)."""
+    cap = args.tile_cap
+    for flag, value in zip(extra, extra[1:]):
+        if flag == '--tile-cap':
+            cap = value
+    return cap
+
+
+def footprint_for(args, extra=()):
+    """The footprint cap regional_generate.Worker.budget needs for these caps and workers, lane extras included."""
     from hf_store import parse_size
-    need = parse_size(args.cache_cap) + args.workers * (parse_size(args.tile_cap) + WORKER_BATCH_HF) + CONTROL_ALLOWANCE
+    tile = parse_size(effective_tile_cap(args, extra))
+    need = parse_size(args.cache_cap) + args.workers * (tile + WORKER_BATCH_HF) + CONTROL_ALLOWANCE
     return f'{math.ceil(need / 2**30)}GiB'
 
 

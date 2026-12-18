@@ -210,6 +210,21 @@ class RunCapsTests(unittest.TestCase):
                 hf_cap=defaults.hf_cap, footprint_cap=footprint))
             regional_generate.Worker.budget(worker)   # raises SystemExit if the caps do not fit
 
+    def test_detail_lane_tile_cap_is_what_the_footprint_covers(self):
+        # DETAIL_EXTRA passes --tile-cap 2GiB after the run's 1GiB; the footprint must cover the 2GiB tile.
+        import regional_generate
+        defaults = regional_generate.build_parser().parse_args(['--control', 'c', '--frame', 'f', '--scratch', 's'])
+        for workers in range(1, 7):
+            args = atlas_page.build_parser().parse_args(['run', '--workers', str(workers)])
+            footprint = regional_generate.parse_size(atlas_page.footprint_for(args, atlas_page.DETAIL_EXTRA))
+            self.assertEqual(atlas_page.effective_tile_cap(args, atlas_page.DETAIL_EXTRA), '2GiB')
+            worker = mock.Mock(args=mock.Mock(
+                cache_cap=regional_generate.parse_size(args.cache_cap), workers=workers,
+                tile_cap=regional_generate.parse_size('2GiB'), batch_cap=defaults.batch_cap,
+                hf_cap=defaults.hf_cap, footprint_cap=footprint))
+            regional_generate.Worker.budget(worker)   # raises SystemExit if the caps do not fit
+            self.assertEqual(atlas_page.effective_tile_cap(args, atlas_page.DETAIL_FLAGS), '1GiB')
+
 
 class CompletionEvidenceTests(unittest.TestCase):
     def test_only_tiles_published_under_the_page_count_as_done(self):
