@@ -435,6 +435,18 @@ def scan_tile(tile, frame, root, pair, point_catalog=None, point_cache=None, coo
         naip.join()  # never leave it writing into a tile scratch that is about to be removed
 
 
+def keep_water(rasters, elevation):
+    """(elevation, extra arrays) for a measured surface over an atlas tile with sea or lakes.
+
+    LiDAR over water is sparse, noisy returns: keep the carved bed and the flat water surface atlas_water made,
+    or the lake drops out and its gaps open into pits. Tiles without water (all of Chicago) are unchanged."""
+    if 'water_surface' not in rasters.files:
+        return elevation, {}
+    surface = rasters['water_surface']
+    wet = np.isfinite(surface)
+    return np.where(wet, rasters['elevation'], elevation).astype(np.float32), {'water_surface': surface}
+
+
 def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_catalog, will_catalog,
                   footprint_index, phase, county_pair, naip):
     """scan_tile's measured pass (surfaces, points, build, roof colour) once a pair is chosen."""
@@ -458,8 +470,9 @@ def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_cata
             if pair.get('kind') != 'ept':
                 elevation, record = acquire(pair, grid, surfaces, rasters['elevation'])
             cover = rasters['cover'].copy()
+            elevation, water = keep_water(rasters, elevation)
         shutil.copytree(source, scan_source, ignore=shutil.ignore_patterns('._*'))
-        np.savez(scan_source/'rasters.npz', elevation=elevation, cover=cover)
+        np.savez(scan_source/'rasters.npz', elevation=elevation, cover=cover, **water)
         update_elevation(scan_source/'elevation.tif', elevation)
         meta = json.loads((scan_source/'sources.json').read_text())
         meta.update(elevation_source=f"{pair['county']} {pair['year']} LiDAR DTM; explicit LQ coverage gaps",
@@ -1281,6 +1294,14 @@ class Worker:
         shutil.rmtree(root, ignore_errors=True)
         self.log(event=event, tile=job['tile'], reason=str(error)[:300])
 
+    def published_quality(self, tile_id):
+        """The quality of the tile as published, or None when it is not published."""
+        path = f'{tile_prefix(tile_id)}/tile.json'
+        info = self.reader.info([path])
+        if not info:
+            return None
+        return json.loads(self.reader.read(path, limit=4 * MiB, expected=info[path])).get('quality')
+
     def adopt(self, journal, keeper, job):
         """Finish a tile whose package is already verified on the Hub (e.g. after a crash)."""
         base = tile_prefix(job['tile'])
@@ -1360,6 +1381,12 @@ class Worker:
                                        prefixes={self.cache_root: 'cache:', self.control: 'control:', ROOT: 'repo:'},
                                        notes=notes)
                 phase.lap('package')
+            if 'appearance' in failures and package.manifest['quality'] == 'LQ':
+                published = self.published_quality(job['tile'])
+                if published not in (None, 'LQ'):  # never replace a measured tile with its LQ fallback
+                    self.fail_tile(journal, keeper, job, root, RuntimeError(
+                        f"appearance failed; kept the published {published} tile: {notes[0][:200]}"))
+                    return 'failed'
             for path in sorted(root.iterdir()):  # keep only the package while the batch waits
                 if path.name != 'package':
                     shutil.rmtree(path) if path.is_dir() else path.unlink()

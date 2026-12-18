@@ -171,7 +171,9 @@ def verify(world):
                 # footprints. Those cells belong to topology, not to this
                 # independently checked above-ground structure volume.
                 expected_structure &= above_ground
-                np.testing.assert_array_equal((volume!=ids['air'])&above_ground,expected_structure)
+                # Standing water (atlas sea and lakes) is topology, not structure.
+                solid=(volume!=ids['air'])&(volume!=ids['water'])
+                np.testing.assert_array_equal(solid&above_ground,expected_structure)
                 point_checks+=len(local)
             elif building_layer is not None:
                 # Decode the corresponding base chunk so this check counts
