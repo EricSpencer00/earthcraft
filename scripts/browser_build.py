@@ -167,11 +167,14 @@ def palette():
 
 
 def index_names(plan):
-    """The page index files a plan's tiles read: the way index, and its land cover when the plan has it."""
+    """The page index files a plan's tiles read: the way index, and its land cover and trees when the plan has them."""
     names = [f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json']
     if plan.get('cover'):
         import atlas_cover
         names.append(atlas_cover.NAME)
+    if plan.get('canopy'):
+        import atlas_canopy
+        names.append(atlas_canopy.NAME)
     return names
 
 
@@ -260,8 +263,14 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
         if plan['cover'] != atlas_cover.VERSION:
             raise ValueError(f"Plan land cover {plan['cover']} is not {atlas_cover.VERSION}")
         cover_index = indexes / atlas_cover.NAME
+    canopy_index = None
+    if plan.get('canopy'):
+        import atlas_canopy
+        if plan['canopy'] != atlas_canopy.VERSION:
+            raise ValueError(f"Plan canopy {plan['canopy']} is not {atlas_canopy.VERSION}")
+        canopy_index = indexes / atlas_canopy.NAME
     rg.make_source(tile, frame, tile_root, [reader], cache / 'terrain', water=plan.get('water'),
-                   cover_index=cover_index)
+                   cover_index=cover_index, canopy_index=canopy_index)
     rg.validate_sources(tile_root, tile)
     receipts = {'sources': json.loads((tile_root / 'sources-receipt.json').read_text())}
     phase('sources')

@@ -72,9 +72,12 @@ ATTRIBUTION = [
      'url': 'https://naip-usdaonline.hub.arcgis.com/'}]
 WORLDCOVER = {'source': 'ESA WorldCover 2021 v200 (land cover)', 'url': 'https://esa-worldcover.org/',
               'license': 'CC BY 4.0, ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)'}
+CANOPY = {'source': 'Meta and WRI High Resolution Canopy Height Maps v6 (trees)',
+          'url': 'https://registry.opendata.aws/dataforgood-fb-forests/',
+          'license': 'CC BY 4.0, Meta and World Resources Institute (WRI) 2024; source imagery (c) 2016 Maxar'}
 # Earth tiles credit a source only when one of the tile's receipts names it.
 USED_IF = {'USGS 3D Elevation Program': ('3DEP',), 'Illinois Height Modernization': ('ISGS', 'clearinghouse.isgs'),
-           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',)}
+           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',), 'Meta and WRI': ('Canopy Height Map',)}
 
 
 def used_sources(root):
@@ -85,9 +88,10 @@ def used_sources(root):
 
 def attribution(receipts_text):
     """Sources this tile used. Chicago tiles keep the full list; Earth tiles list what their receipts name."""
-    entries = ATTRIBUTION + [WORLDCOVER]
+    entries = ATTRIBUTION + [WORLDCOVER, CANOPY]
     if PREFIX == layers.CHICAGO:
-        return [e for e in entries if e is not WORLDCOVER or 'WorldCover' in receipts_text]
+        return [e for e in entries if (e is not WORLDCOVER or 'WorldCover' in receipts_text)
+                and (e is not CANOPY or 'Canopy Height Map' in receipts_text)]
     keep = []
     for entry in entries:
         needles = next((v for k, v in USED_IF.items() if entry['source'].startswith(k)), None)

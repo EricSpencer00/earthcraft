@@ -2452,6 +2452,9 @@ ATTRIBUTION = [
      'url': 'https://naip-usdaonline.hub.arcgis.com/'},
     {'source': 'ESA WorldCover 2021 v200 (land cover classes)', 'license': 'CC-BY-4.0',
      'url': 'https://esa-worldcover.org/'},
+    {'source': 'Meta and WRI High Resolution Canopy Height Maps v6 (tree positions and heights); '
+               'source imagery (c) 2016 Maxar', 'license': 'CC-BY-4.0',
+     'url': 'https://registry.opendata.aws/dataforgood-fb-forests/'},
     {'source': 'Chicago Water Tower photo skin: "Chicago Water Tower view from west" by Dough4872, '
                'Wikimedia Commons (resized, reprojected, masked)', 'license': 'CC-BY-SA-4.0',
      'url': 'https://commons.wikimedia.org/wiki/File:Chicago_Water_Tower_view_from_west.jpeg'},
