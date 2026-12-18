@@ -246,8 +246,9 @@ try{
 
   await page.locator('#place-elmhurst').click();
   // Elmhurst entered the published record with the 2026-11-11 recovery; before that it was absent.
-  await expect(page.locator('#mapnote')).toContainText(/Elmhurst (is not on this map yet|· cell -?\d+_-?\d+)/);
-  if((await page.locator('#mapnote').textContent()).includes('not on this map'))await expect(page.locator('#clear-selection')).toBeHidden();
+  // A place off the Chicago map is answered like a search for it.
+  await expect(page.locator('#mapnote, #search-status').filter({hasText:/Elmhurst/}).first()).toBeVisible();
+  if(!(await page.locator('#mapnote').textContent()).includes('Elmhurst · cell'))await expect(page.locator('#clear-selection')).toBeHidden();
   else await expect(page.locator('#clear-selection')).toBeVisible();
   await page.locator('#places-menu').evaluate(el=>el.open=true);
   await page.locator('#place-chicago').click();

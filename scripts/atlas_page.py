@@ -829,9 +829,9 @@ def run(args, log=print):
 # --------------------------------------------------------------------------
 # Detail: finished pages again at full quality where USGS 3DEP LiDAR covers them
 
-DETAIL_VERSION = 'detail-v1'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades
+DETAIL_VERSION = 'detail-v2'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades from street photos
 DETAIL = 'detail.json'        # beside plan.json: {version, plan_sha256, state, ...}; the ledger is the base lane's
-DETAIL_FLAGS = ('--trees', '--facades', '--ground')
+DETAIL_FLAGS = ('--trees', '--facades', '--street-photos', '--ground')
 
 
 def plan_sha(plan):
