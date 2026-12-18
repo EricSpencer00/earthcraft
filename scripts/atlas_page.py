@@ -881,8 +881,10 @@ def detail(args, log=print):
         if not summary or not summary.get('surveys'):
             result['state'] = 'no-lidar'
         else:
+            # A finished page keeps no journal: the base lane rebuilds each tile's LQ (~4 s) with its
+            # appearance in one job, and keeps the LQ under lq/ as the baseline.
             restore_journal(address, control, plan, dataset=dataset, log=log)
-            code = run_generator(control, scratch, args, deadline, log=log, lane='scans', extra=DETAIL_FLAGS)
+            code = run_generator(control, scratch, args, deadline, log=log, lane='base', extra=DETAIL_FLAGS)
             states = detail_stages(control)
             open_ = sum(n for state, n in states.items() if state not in ('complete', 'failed', 'blocked'))
             if open_:
