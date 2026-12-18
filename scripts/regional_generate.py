@@ -911,8 +911,7 @@ def decorate(tile, frame, delivered, root, ctx, receipts, failures, phase):
         reports['trees'] = plant_trees(tile, frame, delivered, root, ctx, failures, surface)
         phase.lap('trees')
     if ctx.get('facades'):
-        reports['facades'] = paint_facades(tile, frame, delivered, root, failures, ctx.get('indexes'), surface,
-                                           street=ctx.get('street_photos', False))
+        reports['facades'] = paint_facades(tile, frame, delivered, root, failures, ctx.get('indexes'), surface)
         phase.lap('facades')
     if ctx.get('ground'):
         reports['ground'] = cover_ground(tile, frame, delivered, root, failures, surface)
@@ -970,28 +969,10 @@ def cover_ground(tile, frame, delivered, root, failures, surface):
         return None
 
 
-def street_photos_for(tile, root):
-    """Street photos within reach of the tile (street_photos.gather) and the search receipt; a failed
-    search leaves the tile with estimated facades."""
-    import street_photos
-    from detail_guard import WriteGuard
-    meta = json.loads((root / 'sources' / 'sources.json').read_text())
-    work = root / 'street-photos'
-    try:
-        return street_photos.gather(meta, tile['size'], work, WriteGuard(work, 256 * MiB, 4 * GiB),
-                                    token=os.environ.get('MAPILLARY_TOKEN') or None)
-    except DiskGuardError:
-        raise
-    except Exception as error:  # noqa: BLE001
-        return [], {'error': f'{type(error).__name__}: {str(error)[:200]}'}
-
-
-def paint_facades(tile, frame, delivered, root, failures, indexes=None, surface=None, street=False):
-    """Facade layer (floors, windows, door, wall material; measured wall colour where street photos see a
-    building) for the delivered world; None on failure."""
+def paint_facades(tile, frame, delivered, root, failures, indexes=None, surface=None):
+    """Keyless facade layer (floors, windows, door, wall material) for the delivered world; None on failure."""
     import regional_facades
     try:
-        photos, search = street_photos_for(tile, root) if street else (None, None)
         assessor = None
         if indexes is not None:
             try:  # Cook County only; the index is published under sources/indexes/
@@ -999,7 +980,7 @@ def paint_facades(tile, frame, delivered, root, failures, indexes=None, surface=
             except IndexUnavailable:
                 pass
         return regional_facades.paint(tile, frame, delivered, root / 'sources', root / 'facades', assessor=assessor,
-                                      surface=surface, defer=True, photos=photos, photo_search=search)
+                                      surface=surface, defer=True)
     except DiskGuardError:
         raise
     except Exception as error:  # noqa: BLE001 - the tile still delivers without facade detail
@@ -1425,7 +1406,7 @@ class Worker:
                     self.reopen_empty_scans(journal)
                 self.sweep(journal)
                 ctx = {'frame': self.frame, 'cache_root': self.cache_root, 'indexes': indexes,
-                       'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'street_photos': a.street_photos, 'ground': a.ground,
+                       'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'ground': a.ground,
                        'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
                        'water': self.plan.get('water'), 'cover': self.plan.get('cover'), 'control': self.control,
@@ -1698,8 +1679,6 @@ def build_parser():
     parser.add_argument('--footprints', action='store_true', help='associate scans with Overture footprints')
     parser.add_argument('--trees', action='store_true', help='plant LiDAR trees into every delivered tile')
     parser.add_argument('--facades', action='store_true', help='keyless facade detail in every delivered tile')
-    parser.add_argument('--street-photos', action='store_true',
-                        help='with --facades: wall colours measured from Panoramax (and Mapillary, if MAPILLARY_TOKEN) photos')
     parser.add_argument('--ground', action='store_true', help='keyless ground cover in every delivered tile')
     parser.add_argument('--sparse-buildings', type=int, default=SPARSE_BUILDINGS,
                         help='tiles with at most this many mapped footprints skip the scan (default %(default)s)')

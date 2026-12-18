@@ -70,16 +70,11 @@ ATTRIBUTION = [
      'url': 'https://docs.overturemaps.org/attribution/'},
     {'source': 'USDA NAIP aerial imagery (roof colour only)', 'license': 'U.S. Government public domain',
      'url': 'https://naip-usdaonline.hub.arcgis.com/'}]
-PHOTOS = [{'source': 'Panoramax street-level photos (facade colour only)', 'license': 'CC BY-SA 4.0; authors in receipts',
-           'url': 'https://panoramax.fr/'},
-          {'source': 'Mapillary street-level photos (facade colour only)', 'license': 'CC BY-SA 4.0; authors in receipts',
-           'url': 'https://www.mapillary.com/'}]
 WORLDCOVER = {'source': 'ESA WorldCover 2021 v200 (land cover)', 'url': 'https://esa-worldcover.org/',
               'license': 'CC BY 4.0, ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)'}
 # Earth tiles credit a source only when one of the tile's receipts names it.
 USED_IF = {'USGS 3D Elevation Program': ('3DEP',), 'Illinois Height Modernization': ('ISGS', 'clearinghouse.isgs'),
-           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',),
-           'Panoramax': ('"photo_source": "Panoramax"',), 'Mapillary': ('"photo_source": "Mapillary"',)}
+           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',)}
 
 
 def used_sources(root):
@@ -89,14 +84,16 @@ def used_sources(root):
 
 
 def attribution(receipts_text):
-    """Sources this tile used. Chicago tiles keep the full base list; Earth tiles list what their receipts name."""
-    def used(entry):
-        needles = next((v for k, v in USED_IF.items() if entry['source'].startswith(k)), None)
-        return needles is None or any(n in receipts_text for n in needles)
-    entries = ATTRIBUTION + [WORLDCOVER] + PHOTOS
+    """Sources this tile used. Chicago tiles keep the full list; Earth tiles list what their receipts name."""
+    entries = ATTRIBUTION + [WORLDCOVER]
     if PREFIX == layers.CHICAGO:
-        return [e for e in entries if e in ATTRIBUTION or used(e)]
-    return [e for e in entries if used(e)]
+        return [e for e in entries if e is not WORLDCOVER or 'WorldCover' in receipts_text]
+    keep = []
+    for entry in entries:
+        needles = next((v for k, v in USED_IF.items() if entry['source'].startswith(k)), None)
+        if needles is None or any(n in receipts_text for n in needles):
+            keep.append(entry)
+    return keep
 
 
 def tile_coords(tile):

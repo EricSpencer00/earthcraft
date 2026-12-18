@@ -15,8 +15,7 @@ column is left as the roof edge. Per building, with evidence:
 * door: one per building, on the ground-floor face nearest a road ('estimated').
 
 Only existing exterior wall blocks change, and each edit requires the block it replaces, so
-occupancy, roofs, roof colour and trees are untouched. Given street photos (street_photos.py), a building
-seen in them takes its measured wall colour ('measured', facade_measured: True).
+occupancy, roofs, roof colour and trees are untouched. No imagery is used (facade_measured: False).
 """
 import hashlib
 import json
@@ -60,7 +59,6 @@ GLASS = {'house': 'minecraft:gray_stained_glass', 'mid': 'minecraft:gray_stained
          'tall': 'minecraft:light_blue_stained_glass'}
 ASSESSOR_LICENSE = "Cook County Open Data terms of use; Cook County Assessor's Office"
 ASSESSOR_INDEX = 'cook-assessor-res-2024'
-PHOTO_LICENSE = 'CC BY-SA 4.0; photo authors in the facade receipt'
 CAP = 400 * 2**20
 FLOOR = 4 * 2**30
 
@@ -207,11 +205,9 @@ def curtain(block):
     return block, 'minecraft:light_gray_concrete'
 
 
-def plan(cells, shapes, ground, top, surface_key, grid_x0, grid_z0, palette, recorded=None, part_shapes=(),
-         measured=None):
-    """Per-cell edits (x, y, z, state, role, building) and a per-building evidence record. A wall colour
-    measured from street photos wins; else a colour or material tagged on the OSM building:part a cell lies
-    in wins over the building's own wall."""
+def plan(cells, shapes, ground, top, surface_key, grid_x0, grid_z0, palette, recorded=None, part_shapes=()):
+    """Per-cell edits (x, y, z, state, role, building) and a per-building evidence record. A colour or
+    material tagged on the OSM building:part a cell lies in wins over the building's own wall."""
     from material_router import choose_with_evidence
     base = np.vectorize(lambda key: key.split('[', 1)[0])(surface_key)
     road_distance = ndimage.distance_transform_edt(~np.isin(base, list(ROADS)))
@@ -237,10 +233,7 @@ def plan(cells, shapes, ground, top, surface_key, grid_x0, grid_z0, palette, rec
                   else max(1, round(height / FLOOR_M)))
         floor_h = float(np.clip(height / levels, 2.6, 5.0))
         block, why = choose_with_evidence(info['tags'], 'facade', palette)
-        seen = (measured or {}).get(label)
-        if seen:
-            wall, wall_role, why = seen['block'], 'measured', seen
-        elif block:
+        if block:
             wall, wall_role = f'minecraft:{block}', 'tagged'
         elif record and record[0] in RECORDED:
             options = RECORDED[record[0]]
@@ -270,7 +263,7 @@ def plan(cells, shapes, ground, top, surface_key, grid_x0, grid_z0, palette, rec
         window &= ~door
         walls = np.full(len(z), wall, dtype=object)
         parts_tagged = 0
-        for pid in np.unique(part[part > 0]) if not seen else ():
+        for pid in np.unique(part[part > 0]):
             block_p, _ = choose_with_evidence(part_shapes[pid - 1][1]['tags'], 'facade', palette)
             if block_p:
                 walls[part == pid] = f'minecraft:{block_p}'
@@ -309,38 +302,8 @@ def recorded_walls(index, meta, lab):
             for label, v in votes.items()}
 
 
-def measure_walls(photos, cells, surface, solid):
-    """{building label: measured wall record} from street photos, and the per-photo receipts."""
-    import street_photos
-    vol, ylo = surface['vol'], surface['ylo']
-    Z, X, H = vol.shape
-
-    def solid_at(x, y, z):
-        inside = (x >= 0) & (x < X) & (z >= 0) & (z < Z) & (y >= ylo) & (y < ylo + H)
-        out = np.zeros(len(x), bool)
-        out[inside] = solid[vol[z[inside], x[inside], y[inside] - ylo]]
-        return out
-    samples, records = street_photos.measure(photos, cells, surface['ground_y'], surface['top_y'], solid_at)
-    colours = street_photos.block_colours()
-    by_id = {f"{p['source']}:{p['id']}": p for p in photos}
-    measured = {}
-    for label, entry in samples.items():
-        colour = street_photos.wall_colour(entry)
-        if colour is None:
-            continue
-        rgb, n = colour
-        block, distance = street_photos.nearest_block(rgb, colours)
-        measured[label] = {'role': 'measured', 'block': block, 'rgb': rgb, 'lab_distance': distance, 'samples': n,
-                           'cells': len(entry['cells']),
-                           'photos': [{'photo_source': by_id[k]['source'], 'id': by_id[k]['id'],
-                                       'author': by_id[k].get('author'), 'licence': by_id[k].get('licence'),
-                                       'captured': by_id[k].get('captured')} for k in sorted(entry['photos'])]}
-    return measured, records
-
-
-def paint(tile, frame, world, sources, work, assessor=None, surface=None, defer=False, photos=None, photo_search=None):
-    """Facade detail into world/region in place. Returns the facade receipt. With photos (street_photos.gather),
-    walls seen in them take their measured colour."""
+def paint(tile, frame, world, sources, work, assessor=None, surface=None, defer=False):
+    """Facade detail into world/region in place. Returns the facade receipt."""
     from detail_apply import apply
     from material_router import texture_colors
     from regional_trees import tile_grid, tile_surface
@@ -368,24 +331,18 @@ def paint(tile, frame, world, sources, work, assessor=None, surface=None, defer=
     cells['part'] = labels(part_shapes, grid.size)[cells['z'], cells['x']]
     current = np.asarray(names, dtype=object)[vol[cells['z'], cells['x'], cells['y'] - ylo]]
     recorded = recorded_walls(assessor, meta, lab) if assessor is not None else {}
-    measured, photo_records = measure_walls(photos, cells, surface, solid) if photos else ({}, [])
     edits, buildings = plan(cells, shapes, surface['ground_y'], surface['top_y'], surface['surface_key'],
-                            grid.x0, grid.z0, texture_colors(), recorded, part_shapes, measured)
+                            grid.x0, grid.z0, texture_colors(), recorded, part_shapes)
     layer = LayerBuilder('facades', frame, 'Keyless facade detail: floors, windows, door, wall material')
     sources_by = {}
 
     def source(role, evidence):
         key = (role, evidence)
         if key not in sources_by:
-            if evidence == 'measured':
-                dataset, licence = 'Street-level photos (Panoramax, Mapillary)', PHOTO_LICENSE
-            elif evidence == 'recorded':
-                dataset, licence = 'Cook County Assessor residential characteristics', ASSESSOR_LICENSE
-            else:
-                dataset, licence = ('OpenStreetMap, Overture footprints, generated geometry',
-                                    'ODbL 1.0 (c) OpenStreetMap contributors; Overture Maps Foundation')
+            dataset, licence = ('Cook County Assessor residential characteristics', ASSESSOR_LICENSE) if evidence == 'recorded' \
+                else ('OpenStreetMap, Overture footprints, generated geometry',
+                      'ODbL 1.0 (c) OpenStreetMap contributors; Overture Maps Foundation')
             sources_by[key] = layer.source(f'facade_{role}', dataset, licence,
-                                           'observed' if evidence == 'measured' else
                                            'derived' if evidence in ('tagged', 'recorded') else 'estimated',
                                            basis=evidence)
         return sources_by[key]
@@ -399,9 +356,7 @@ def paint(tile, frame, world, sources, work, assessor=None, surface=None, defer=
         evidence = buildings[bid]['wall_role'] if role == 'wall' else 'estimated'
         layer.add(x, y, z, state, source(role, evidence), expect=was, priority={'door': 3, 'window': 2, 'wall': 1}[role])
         counts[role] += 1
-    measured_ids = {bid: b['wall_evidence'] for bid, b in buildings.items() if b['wall_role'] == 'measured'}
-    report = {'result': 'pass', 'buildings': len(buildings), 'edits': counts, 'facade_measured': bool(measured_ids),
-              'walls_measured': len(measured_ids),
+    report = {'result': 'pass', 'buildings': len(buildings), 'edits': counts, 'facade_measured': False,
               'floors_tagged': sum(b['floors_role'] == 'tagged' for b in buildings.values()),
               'walls_tagged': sum(b['wall_role'] == 'tagged' for b in buildings.values()),
               'walls_recorded': sum(b['wall_role'] == 'recorded' for b in buildings.values()),
@@ -409,12 +364,7 @@ def paint(tile, frame, world, sources, work, assessor=None, surface=None, defer=
               'doors': sum(b['door'] for b in buildings.values()),
               'styles': {k: sum(b['style'] == k for b in buildings.values()) for k in STYLES},
               'license': 'ODbL 1.0 (c) OpenStreetMap contributors; Overture Maps Foundation' +
-                         ('; ' + ASSESSOR_LICENSE if assessor is not None else '') +
-                         ('; ' + PHOTO_LICENSE if measured_ids else '')}
-    if photo_search is not None:
-        report['street_photos'] = {**photo_search, 'registered': sum('skyline_error_deg' in r and 'rejected' not in r
-                                                                     for r in photo_records),
-                                   'photos': photo_records, 'measured_walls': measured_ids}
+                         ('; ' + ASSESSOR_LICENSE if assessor is not None else '')}
     if not sum(counts.values()):
         return report
     guard = WriteGuard(work, CAP, FLOOR)
@@ -438,12 +388,7 @@ def record(world, report):
     path = Path(world) / 'earthcraft.json'
     manifest = json.loads(path.read_text())
     manifest['facades'] = report
-    if report.get('walls_measured'):
-        manifest.setdefault('limitations', []).append(
-            f"Facades: {report['walls_measured']} of {report['buildings']} buildings take a wall colour measured from "
-            'registered street photos (lit-wall median, nearest block); windows, doors and the other walls are '
-            'estimated styles.')
-    elif report.get('buildings'):
+    if report.get('buildings'):
         manifest.setdefault('limitations', []).append(
             'Facades: floors from OSM levels or measured height; window bays, doors and untagged wall materials '
             'are estimated styles, not observed from imagery.')
