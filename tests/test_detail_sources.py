@@ -30,6 +30,14 @@ class DetailSourcesTests(unittest.TestCase):
                 for path in source['code'].split(', '):
                     self.assertTrue((CONFIG.parents[1] / path).exists(), path)
 
+    def test_in_use_canopy_is_wired_into_atlas_pages(self):
+        canopy = [s for s in self.data['sources'] if s['id'] == 'meta-wri-canopy-height']
+        self.assertEqual(len(canopy), 1)
+        self.assertEqual(canopy[0]['status'], 'in_use')
+        self.assertTrue(canopy[0]['verified'])
+        atlas_page = (CONFIG.parents[1] / 'scripts' / 'atlas_page.py').read_text(encoding='utf-8')
+        self.assertIn('atlas_canopy', atlas_page)
+
     def test_planned_sources_say_what_they_are_for(self):
         for source in self.data['sources']:
             if source['status'] == 'planned':
