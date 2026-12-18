@@ -1,0 +1,87 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+
+import atlas_glo30  # noqa: E402
+
+
+def write_fixture(path, values, west, north, cell):
+    import rasterio
+    from rasterio.transform import from_origin
+    height, width = values.shape
+    with rasterio.open(path, 'w', driver='GTiff', height=height, width=width, count=1, dtype='float32',
+                       crs='EPSG:4326', transform=from_origin(west, north, cell, cell), nodata=-9999.0) as ds:
+        ds.write(values.astype('float32'), 1)
+
+
+class TileKeyTests(unittest.TestCase):
+    def test_names_use_south_west_corner(self):
+        name, url = atlas_glo30.tile_key(-23.55, -46.63)  # Sao Paulo centre
+        self.assertEqual(name, 'Copernicus_DSM_COG_10_S24_00_W047_00_DEM')
+        self.assertEqual(url, f'{atlas_glo30.BUCKET}/{name}/{name}.tif')
+
+    def test_northern_eastern_and_exact_corners(self):
+        self.assertEqual(atlas_glo30.tile_key(40.0, -74.0)[0], 'Copernicus_DSM_COG_10_N40_00_W074_00_DEM')
+        self.assertEqual(atlas_glo30.tile_key(0.5, 0.5)[0], 'Copernicus_DSM_COG_10_N00_00_E000_00_DEM')
+        self.assertEqual(atlas_glo30.tile_key(-0.5, 10.2)[0], 'Copernicus_DSM_COG_10_S01_00_E010_00_DEM')
+
+
+class ReadPointsTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = Path(self.dir.name) / 'fixture.tif'
+        # 2 x 2 degrees, 0.5 degree cells: rows run north to south, columns west to east
+        values = np.array([[10.0, 20.0, 30.0, 40.0],
+                           [11.0, 21.0, 31.0, 41.0],
+                           [12.0, 22.0, -9999.0, 42.0],
+                           [13.0, 23.0, 33.0, 43.0]])
+        write_fixture(self.path, values, west=-47.0, north=-23.0, cell=0.5)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_samples_nearest_pixel(self):
+        # centre of row 0, column 1 -> 20.0; centre of row 3, column 0 -> 13.0
+        lon = np.array([-46.25, -46.75])
+        lat = np.array([-23.25, -24.75])
+        np.testing.assert_allclose(atlas_glo30.read_points(str(self.path), lon, lat), [20.0, 13.0])
+
+    def test_outside_raster_is_nan(self):
+        lon = np.array([-46.25, -50.0])   # second point lies west of the raster
+        lat = np.array([-23.25, -23.25])
+        values = atlas_glo30.read_points(str(self.path), lon, lat)
+        self.assertEqual(values[0], 20.0)
+        self.assertTrue(np.isnan(values[1]))
+
+    def test_nodata_cell_is_nan(self):
+        # row 2 (lat -24.0 to -24.5 band), column 2 (lon -46.0 to -45.5) is nodata
+        values = atlas_glo30.read_points(str(self.path), np.array([-45.75]), np.array([-24.25]))
+        self.assertTrue(np.isnan(values[0]))
+
+
+class SampleTests(unittest.TestCase):
+    def test_groups_points_per_tile_and_marks_missing_tiles_nan(self):
+        calls = []
+
+        def opener(source, lons, lats):
+            calls.append((source, len(lons)))
+            if 'W048_00' in source:
+                raise OSError('404 Not Found')
+            return np.full(len(lons), 500.0)
+
+        lon = np.array([-46.6, -46.1, -47.9])
+        lat = np.array([-23.5, -23.9, -23.1])
+        values = atlas_glo30.sample(lon, lat, opener=opener)
+        np.testing.assert_allclose(values[:2], [500.0, 500.0])
+        self.assertTrue(np.isnan(values[2]))
+        self.assertEqual(len(calls), 2)                      # one open per tile, not per point
+        self.assertTrue(all(src.startswith('/vsicurl/https://') for src, _ in calls))
+
+
+if __name__ == '__main__':
+    unittest.main()

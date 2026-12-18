@@ -51,7 +51,7 @@
       "status": "planned",
       "for": "Terrain where it beats Terrarium (#158 step 5)",
       "verified": true,
-      "note": "Access read back 2026-12-18: the bucket listing answers 200 (keyless), and a ranged GET of Copernicus_DSM_COG_10_S24_00_W047_00_DEM/Copernicus_DSM_COG_10_S24_00_W047_00_DEM.tif (Sao Paulo) answers 206. No code reads it yet."
+      "note": "Access read back 2026-12-18: the bucket listing answers 200 (keyless), and a ranged GET of Copernicus_DSM_COG_10_S24_00_W047_00_DEM/Copernicus_DSM_COG_10_S24_00_W047_00_DEM.tif (Sao Paulo) answers 206. scripts/atlas_glo30.py reads it (ranged GET through GDAL /vsicurl, NaN where a tile is missing), but no atlas pipeline calls it yet. Measured 2026-12-18 on a 16 x 16 grid around Sao Paulo centre: GLO-30 minus Terrarium averages -3.5 m, mean absolute 3.9 m, max 18.3 m. The terrain switch and the TERRAIN_VERSION bump are still to come."
     },
     {
       "id": "usgs-3dep-lidar",
