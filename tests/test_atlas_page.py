@@ -501,8 +501,9 @@ class DetailLaneTests(unittest.TestCase):
                                repo='test/repo', work=tempfile.mkdtemp(), hf_python=None)
         plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'terrain': atlas_page.TERRAIN_VERSION}
         page = atlas_page.next_pages({'pages': {}}, atlas_page.load_seeds(atlas_page.SEEDS), 1)[0]
-        old = {'state': 'complete', 'water': 'sea-level-v2'}
-        for record, lane in (({'state': 'active'}, 'base'), ({'state': 'no-lidar'}, 'lq'), (None, 'lq')):
+        complete, resumed = {'state': 'complete', 'water': 'sea-level-v2'}, {'state': 'active', 'tiles': 1}
+        for old, record, lane in ((complete, {'state': 'active'}, 'base'), (resumed, {'state': 'active'}, 'base'),
+                                  (complete, {'state': 'no-lidar'}, 'lq'), (complete, None, 'lq')):
             ledger = {'pages': {page.id: dict(old)}}
             reads = lambda ds, path: ledger if path == atlas_page.LEDGER else record
             with mock.patch.object(atlas_page, 'reader', return_value=None), \
