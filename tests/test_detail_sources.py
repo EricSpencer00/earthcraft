@@ -41,7 +41,7 @@ class DetailSourcesTests(unittest.TestCase):
     def test_sentinel_access_is_read_back_before_a_colour_layer_relies_on_it(self):
         sentinel = [s for s in self.data['sources'] if s['id'] == 'sentinel-2-l2a']
         self.assertEqual(len(sentinel), 1)
-        self.assertEqual(sentinel[0]['status'], 'planned')
+        self.assertEqual(sentinel[0]['status'], 'in_use')
         self.assertTrue(sentinel[0]['verified'])
         self.assertIn('B04.tif', sentinel[0]['note'])
         self.assertIn('206', sentinel[0]['note'])

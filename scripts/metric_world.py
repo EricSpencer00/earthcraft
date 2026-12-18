@@ -35,6 +35,7 @@ from world_border import bounds_for_tiles, update_world_border
 from geometry_layers import TOPOLOGY_SUPPORT_DEPTH, geometry_layer_masks, support_floor
 import regional_cache
 import atlas_canopy
+import atlas_colour
 
 ROOT = Path(__file__).resolve().parents[1]
 PALETTE = ['air', 'bedrock', 'stone', 'dirt', 'grass_block', 'sand', 'water',
@@ -59,7 +60,7 @@ def paint_building(volume, ground, bottom, building, wall, cap):
     slab[selected] = building['block']
     roof = building['high']
     if bottom <= roof < bottom + volume.shape[0]:
-        volume[roof - bottom, cap & (roof > ground)] = building['block']
+        volume[roof - bottom, cap & (roof > ground)] = building.get('roof_block', building['block'])
 
 
 def output_volume(destination):
@@ -272,6 +273,17 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     for code, material in {10:'moss_block',20:'podzol',30:'grass_block',40:'rooted_dirt',
             50:'grass_block',60:'sand',70:'snow_block',80:'water',90:'clay',95:'moss_block',100:'grass_block'}.items():
         surface[cover==code] = BLOCK[material]
+    # Sentinel-2 colour (atlas pages, LQ worlds only): built-up cover that does not read green is paved.
+    colour = colour_receipt = None
+    if presentation and surface_source is None and point_source is None and (source/atlas_colour.NAME).exists():
+        colour = atlas_colour.load(source)
+        paved = (cover == atlas_colour.BUILT_UP) & colour[1] & ~atlas_colour.green(colour[0])
+        surface[paved] = BLOCK[atlas_colour.PAVED_BLOCK]
+        colour_receipt = {'source': meta['colour']['source'], 'version': meta['colour']['version'],
+                          'license': meta['colour']['license'], 'scenes': meta['colour']['scenes'],
+                          'observed_cells': int(colour[1].sum()), 'paved_ground_cells': int(paved.sum()),
+                          'observed': 'median Sentinel-2 L2A reflectance of clear scenes, 10 m',
+                          'estimated': 'the concrete block nearest a colour; walls and roof material'}
     transformer = Transformer.from_crs(4326, meta['crs'], always_xy=True)
     buildings, skipped = [], []
     ways = json.loads((source/'osm-ways.json').read_text())
@@ -445,6 +457,17 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             if {b['id'] for b in buildings} != {833197}:
                 raise ValueError('Legacy point crop is Water Tower only; use explicit batch acquisition coverage')
             point_cells, point_report = load_tower_points(point_source, source, meta, ground, offset)
+    if colour is not None:  # roof caps take the block nearest their footprint's median colour
+        from material_router import texture_colors
+        palette, coloured, roof_cells = texture_colors(), 0, 0
+        for b in buildings:
+            block, _ = atlas_colour.roof_block(colour[0], colour[1], b['mask'], palette)
+            if block is not None:
+                b['roof_block'] = BLOCK[block]
+                coloured += 1
+                roof_cells += int(b['mask'].sum())
+        colour_receipt.update(roof_coloured_buildings=coloured, roof_coloured_cells=roof_cells,
+                              buildings=len(buildings))
     appearance, appearance_report = route(source, meta, elevation, offset, BLOCK, ways=ways)
     road_report=None
     if point_source is not None:
@@ -768,6 +791,9 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         report['canopy_trees'] = {**trees_receipt, 'blocks_placed': trees_placed}
         report['limitations'] = [atlas_canopy.LIMITATION if line.startswith('ESA tree cover') else line
                                  for line in report['limitations']]
+    if colour_receipt is not None:
+        report['sentinel_colour'] = colour_receipt
+        report['limitations'].append(atlas_colour.LIMITATION)
     (destination/'earthcraft.json').write_text(json.dumps(report,indent=2))
     if osm_geometry:
         report['buildings']=[{'osm_way':b['id'],'height_m':b['height'],'base_y':b['low'],'roof_y':b['high']} for b in buildings]

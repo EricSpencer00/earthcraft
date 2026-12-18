@@ -52,6 +52,7 @@ from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_canopy  # noqa: E402
+import atlas_colour  # noqa: E402
 import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
 import layers  # noqa: E402
@@ -181,7 +182,7 @@ def page_order(seeds, *, max_ring=None):
 
 
 # Per-page layers read by every tile, stored beside the way index: plan key -> module (VERSION, NAME, build).
-PAGE_LAYERS = {'cover': atlas_cover, 'canopy': atlas_canopy}
+PAGE_LAYERS = {'cover': atlas_cover, 'canopy': atlas_canopy, 'colour': atlas_colour}
 
 
 def current_layers(record):
@@ -194,7 +195,7 @@ def done(entry):
     if entry.get('state') == 'deferred' and HEIGHT_DEFERRAL in str(entry.get('reason', '')):
         return False
     if entry.get('state') == 'complete' and (entry.get('terrain') != TERRAIN_VERSION or not current_layers(entry)):
-        return False  # built before the current terrain, land cover or trees: rebuilt in place, newest shard wins
+        return False  # built before the current terrain, land cover, trees or colour: rebuilt in place, newest shard wins
     return entry.get('state') in DONE_STATES
 
 
@@ -341,7 +342,7 @@ def plan_page(address, cache, *, seed=None):
             # (regional_generate.building_provenance); the LQ footprint supplement would duplicate them.
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
             'water': atlas_water.VERSION, 'terrain': TERRAIN_VERSION, 'cover': atlas_cover.VERSION,
-            'canopy': atlas_canopy.VERSION, 'sea_level_y': frame['vertical_offset_m'],
+            'canopy': atlas_canopy.VERSION, 'colour': atlas_colour.VERSION, 'sea_level_y': frame['vertical_offset_m'],
             'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),
                       'step_m': LAYER_STEP_M},
             'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
