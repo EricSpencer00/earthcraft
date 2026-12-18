@@ -310,7 +310,7 @@ try{
   await ready('published',search);
   await search.locator('#location-query').fill('Eiffel Tower');
   await search.locator('#location-query').press('Enter');
-  await expect(search.locator('#search-status')).toHaveText(/^Eiffel Tower, Avenue Gustave Eiffel is built: tile -?\d+_-?\d+ of atlas page ec1\/b\d{4}\/c\d{4}\.$/);
+  await expect(search.locator('#search-status')).toHaveText('Eiffel Tower, Avenue Gustave Eiffel is built.');
   const open=new URL(await search.locator('#search-open').getAttribute('href'),'http://x/');
   assert.equal(open.pathname,'/blocks.html');
   assert.match(open.searchParams.get('base'),/^https:\/\/huggingface\.co\/datasets\/EricSpencer00\/earthcraft\/resolve\/main\/tiles\/atlas\/v3\/ec1\/b\d{4}\/c\d{4}\/-?\d+_-?\d+\/region\/$/);

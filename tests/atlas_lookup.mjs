@@ -105,7 +105,7 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   assert.equal(href.searchParams.get('base'),`${HUB}/datasets/${BASE_REPO}/resolve/main/tiles/v2/-52_-1/region/`);
   assert.equal(href.searchParams.get('block'),'-26368,-256');
   assert.equal(href.searchParams.get('layout'),'flat-auto');
-  assert.match(describe(found,'Elmhurst'),/^Elmhurst is built: tile -52_-1 of the Chicago metric world\./);
+  assert.equal(describe(found,'Elmhurst'),'Elmhurst is built.');
   assert.ok(!log.some(line=>line.includes('/tiles/atlas/')),'the atlas is read only when no frame tile is published');
   // Chicago's frame tile is published here, so it answers too.
   assert.equal((await lookupTile(...chicago,atlasReader({fetch:hub(repos)}))).status,'published');

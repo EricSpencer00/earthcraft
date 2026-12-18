@@ -124,16 +124,13 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
 // One plain sentence for each answer, for the search status line.
 export function describe(result,name){
   const where=name?`${name}`:'This place';
-  const tile=result.located.frame
-    ?`tile ${result.located.tile?.id||''} of the Chicago metric world`
-    :`tile ${result.located.tile?.id||''} of atlas page ${result.located.id}`;
   switch(result.status){
-    case 'published':return `${where} is built: ${tile}.`;
-    case 'queued':return `${where} is on the page being built now (${tile}). Check back within the hour.`;
-    case 'missing':return `${where} is not built yet: ${tile} failed and waits for a retry.`;
-    case 'planned':return `${where} is not built yet. Its area is mapped, so you can build ${tile} in your browser.`;
-    case 'sea':return `${where} is open water. Minecraft fills it with sea at y 0, so there is no tile to build.`;
+    case 'published':return `${where} is built.`;
+    case 'queued':return `${where} is being built now. Check back within the hour.`;
+    case 'missing':return `${where} is not built yet. Its last build failed and will be retried.`;
+    case 'planned':return `${where} is not built yet. You can build it in your browser.`;
+    case 'sea':return `${where} is open water, so there is nothing to build.`;
     case 'deferred':return `${where} is not built yet. ${result.reason}`.trim();
-    default:return `${where} is not built yet: its atlas page ${result.located.id} has not been reached.`;
+    default:return `${where} is not built yet.`;
   }
 }
