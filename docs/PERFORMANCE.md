@@ -76,8 +76,9 @@ Kendall then Will ArcGrid tile first, and the ArcGrid prefetcher only runs with 
   open LQ stages with it. The scans lane only takes tiles whose LQ is done, so the 16,606 tiles never
   started would have waited for a lane change; now every tile goes straight to its final quality,
   nearest the origin first.
-* **Sparse tiles.** A tile with at most 25 mapped footprints (`--sparse-buildings`) skips the scan:
-  LQ shells plus LiDAR trees (measured: 49 s vs ~150 s scanned).
+* **Sparse tiles.** A tile with no mapped footprint and no LiDAR building returns skips the scan:
+  LQ plus LiDAR trees (49 s vs ~150 s scanned). Until Dec 2026 the cut was 25 footprints and
+  4,000 m2 of returns, which left 104,467 buildings on 15,600 tiles as unmeasured shells.
 * **Empty tiles get trees.** With `--trees`, tiles with no building are no longer retired from the
   appearance stage; those retired before (21,437) are reopened once and take the sparse path.
 * **Published LQ reused.** A scan-only lease downloads the tile's published LQ (region, manifest,
@@ -89,7 +90,7 @@ Kendall then Will ArcGrid tile first, and the ArcGrid prefetcher only runs with 
   tiles took 225 s (2022 survey) and 455 s (Cook 2017) with building points at 88-201 s; now 63-156 s
   with building points at 3-12 s.
 * **Sparse uses the LiDAR too.** A tile is sparse only when its LiDAR building cells are few as well
-  (`SPARSE_ROOF_CELLS` 4,000 m2): a new subdivision with 21 mapped footprints but 207,622 building
+  (`SPARSE_ROOF_CELLS`, now 0): a new subdivision with 21 mapped footprints but 207,622 building
   returns is scanned, not left as empty streets.
 * Next: trees on heavy-canopy tiles (123 s for 1,114 trees on a rural tile) are the slowest step left.
 
