@@ -553,7 +553,7 @@ function goToPlace(id){
   for(const name of Object.keys(places))$('place-'+name).setAttribute('aria-pressed',String(name===id));
   geoMap.easeTo({center:place.coordinates,zoom:13,duration:0});
   const cell=cellAtLocation({lng:place.coordinates[0],lat:place.coordinates[1]});
-  if(cell){selectIndex(cell.index);setMapMessage(place.name+' · cell '+atlas.id(cell.index));}
+  if(cell){showResult('');selectIndex(cell.index);setMapMessage(place.name+' · cell '+atlas.id(cell.index));}
   else{clearSelection();answerAt(...place.coordinates,place.name,++searchToken);}
 }
 
