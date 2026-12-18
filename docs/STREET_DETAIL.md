@@ -58,25 +58,6 @@ that holds `level.dat` or `session.lock`. All writes go through a byte cap and
 a free-space floor. Untouched chunks keep their original bytes; edited chunks
 are relit by the game. Every output file is re-read and checked.
 
-## Measured facades on Earth tiles
-
-`atlas_page.py detail` runs facades with `--street-photos` (`street_photos.py`). Per tile it searches
-Panoramax (keyless) and, when `MAPILLARY_TOKEN` is set, Mapillary, within 30 m of the tile, keeps one photo
-per 6 m (newest first, at most 300) and downloads each one's 2048 px rendition into tile scratch. Only 360°
-panoramas and photos with a published field of view are used.
-
-Each photo's heading is registered against the tile's own skyline: the modelled skyline from the voxel world
-is compared with the photo's sky edge over ±15°, and a photo whose median error stays above 3° is rejected.
-Exposed wall cells at least 3 m above the ground, facing the camera and within 30 m, are projected into the
-photo. A cell counts only if the ray from the camera reaches it without crossing another block. A building
-with 40 samples from 8 or more cells gets the median of its lit-wall pixels (40th–95th lightness percentile,
-foliage dropped) as its wall, mapped to the nearest flat block in CIELAB. That measured colour beats tags,
-records and styles. Windows and doors keep their estimated grid.
-
-The facade receipt (`facades.street_photos`) records the search, each photo's registration or rejection,
-and per building the photos, authors and licences used. A tile credits Panoramax or Mapillary in
-`attribution` only when a measured wall used one of their photos.
-
 ## Mapillary
 
 When a token exists, keep it in the `MAPILLARY_TOKEN` environment variable,
