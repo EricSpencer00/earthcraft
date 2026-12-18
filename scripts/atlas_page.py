@@ -84,7 +84,7 @@ MAX_LAYER = 4              # layer 4 tops out at 10,222 m: Everest with its head
 LAYER_FLOOR_MARGIN_M = 64  # below the lowest sampled ground in a raised layer (sampling misses valley floors)
 SAMPLES_PER_TILE = 8       # terrain samples per tile edge (64 per tile)
 TERRAIN_ZOOM = 12          # ~38 m Terrarium pixels at the equator
-TERRAIN_VERSION = 'bilinear-v1'  # terrain model of a built page; older pages (nearest-pixel terraces) are rebuilt
+TERRAIN_VERSION = 'filled-v1'  # terrain model of a built page; older pages (nearest-pixel terraces, see-through steps) are rebuilt
 SEA_M = -2.0               # a tile whose every sample is below this is sea: Minecraft generates it
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
@@ -853,7 +853,7 @@ def run(args, log=print):
 # --------------------------------------------------------------------------
 # Detail: finished pages again at full quality where USGS 3DEP LiDAR covers them
 
-DETAIL_VERSION = 'detail-v2'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades from street photos
+DETAIL_VERSION = 'detail-v3'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades from street photos; filled steps
 DETAIL = 'detail.json'        # beside plan.json: {version, plan_sha256, state, ...}; the ledger is the base lane's
 DETAIL_FLAGS = ('--trees', '--facades', '--street-photos', '--ground')
 DETAIL_EXTRA = (*DETAIL_FLAGS, '--tile-cap', '2GiB')  # a LiDAR tile peaks near 1 GiB of scratch

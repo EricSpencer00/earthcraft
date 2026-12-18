@@ -81,7 +81,9 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   width, so banks never sit below the water; depth is 2 m for rivers and canals, 1 m otherwise.
 - **WorldCover water** (class 80) the map layers leave dry, in patches of at least 100 cells, takes
   the same local-minimum level, 1 m deep: unmapped ponds, river reaches and shore gaps.
-- Pages built before the current `TERRAIN_VERSION` (nearest-pixel terraces, and for some no or older water) are
+- Ground is a two-block slab (surface over dirt) that reaches down to one above the lowest of its eight neighbours, so
+  a step of more than two blocks shows soil and stone instead of sky (`geometry_layers.support_floor`).
+- Pages built before the current `TERRAIN_VERSION` (nearest-pixel terraces, see-through steps, and for some no or older water) are
   reselected and rebuilt in place. The runner upgrades the published plan, which changes the plan hash so old
   tiles are not adopted, and the rebuilt tiles land in the newest shard, which readers prefer. Old tiles stay
   visible until their page is rebuilt.

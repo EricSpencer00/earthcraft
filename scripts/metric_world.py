@@ -32,7 +32,7 @@ from world_templates import chunk_template, height_template
 from point_ground_materials import load as load_ground_materials
 from metric_frame import tile_layout
 from world_border import bounds_for_tiles, update_world_border
-from geometry_layers import TOPOLOGY_SUPPORT_DEPTH, geometry_layer_masks
+from geometry_layers import TOPOLOGY_SUPPORT_DEPTH, geometry_layer_masks, support_floor
 import regional_cache
 import atlas_canopy
 
@@ -604,10 +604,12 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                     buildings_by_chunk.setdefault((cx,cz),[]).append(building_index)
     points_by_chunk = ChunkCells(point_cells) if point_cells is not None else None
     trees_placed = 0
+    terrain_floor = support_floor(ground)
     for cz in range(size//16):
         for cx in range(size//16):
             zs,xs = slice(cz*16,cz*16+16),slice(cx*16,cx*16+16)
             g = ground[zs,xs]
+            floor = terrain_floor[zs,xs]
             local_buildings = [buildings[index] for index in buildings_by_chunk.get((cx,cz),())]
             local_points = None
             if points_by_chunk is not None:
@@ -639,7 +641,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             # Empty space above the highest observed surface does not need a
             # serialized section. Terrain is a compact, measured topology slab;
             # structures remain sparse cells above the local ground.
-            chunk_bottom = max(min_y, math.floor((int(g.min())-TOPOLOGY_SUPPORT_DEPTH+1)/16)*16)
+            chunk_bottom = max(min_y, math.floor(int(floor.min())/16)*16)
             chunk_top = math.ceil((max(int(column_top.max()), int(local_trees[:,1].max()) if local_trees is not None else -2**31)+1)/16)*16
             chunk_height = max(16, chunk_top-chunk_bottom)
             if chunk_top > min_y+world_height:
@@ -647,11 +649,12 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             tallest_chunk_height = max(tallest_chunk_height,chunk_top-min_y)
             volume = np.full((chunk_height,16,16), BLOCK['air'], np.uint8)
             yy = np.arange(chunk_bottom,chunk_bottom+chunk_height)[:,None,None]
-            topology, _ = geometry_layer_masks(g, chunk_bottom, chunk_height)
+            floor = np.maximum(floor, chunk_bottom)
+            topology, _ = geometry_layer_masks(g, chunk_bottom, chunk_height, floor=floor)
             volume[topology] = BLOCK['stone']
+            volume[topology & (yy >= g-3) & (yy < g)] = BLOCK['dirt']  # a cliff shows three blocks of soil over stone
             zz,xx=np.mgrid[:16,:16]
             volume[g-chunk_bottom,zz,xx] = surface[zs,xs]
-            volume[g-chunk_bottom-1,zz,xx] = BLOCK['dirt']
             if local_water is not None:
                 volume[(yy > g) & (yy <= local_water)] = BLOCK['water']
             if lidar_report is not None:
@@ -735,8 +738,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         region_write(destination/'region'/f'r.{rx}.{rz}.mca',values)
     report={'status':'populated_not_game_verified','source':meta,'chunks':count,'spawn':spawn,
         'preview_spawn_safe':preview_spawn_safe,
-        'storage_strategy':'Two-block topology support slab plus sparse admitted structures; all other subsurface and air cells omitted',
-        'geometry_layers':{'topology':'measured ground surface with deterministic support slab',
+        'storage_strategy':'Topology support slab down to the lowest neighbouring ground plus sparse admitted structures; all other subsurface and air cells omitted',
+        'geometry_layers':{'topology':'measured ground surface with a support slab reaching the lowest neighbouring ground','topology_floor':'filled-v1',
             'topology_support_depth_blocks':TOPOLOGY_SUPPORT_DEPTH,
             'buildings':'sparse occupied cells above local measured ground','atomic_chunk_output':True},
         'written_sections':written_sections,'omitted_air_sections':omitted_air_sections,
