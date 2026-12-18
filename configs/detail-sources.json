@@ -50,7 +50,8 @@
       "licence": "Copernicus DEM, free and open under the Copernicus licence",
       "status": "planned",
       "for": "Terrain where it beats Terrarium (#158 step 5)",
-      "verified": false
+      "verified": true,
+      "note": "Access read back 2026-12-18: the bucket listing answers 200 (keyless), and a ranged GET of Copernicus_DSM_COG_10_S24_00_W047_00_DEM/Copernicus_DSM_COG_10_S24_00_W047_00_DEM.tif (Sao Paulo) answers 206. No code reads it yet."
     },
     {
       "id": "usgs-3dep-lidar",

@@ -54,3 +54,13 @@ class DetailSourcesTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CopernicusAccessTests(unittest.TestCase):
+    def test_copernicus_glo30_access_is_read_back_before_terrain_relies_on_it(self):
+        data = json.loads(CONFIG.read_text(encoding='utf-8'))
+        dem = [s for s in data['sources'] if s['id'] == 'copernicus-glo-30']
+        self.assertEqual(len(dem), 1)
+        self.assertTrue(dem[0]['verified'])
+        self.assertIn('206', dem[0]['note'])
+        self.assertIn('copernicus-dem-30m', dem[0]['access'])
