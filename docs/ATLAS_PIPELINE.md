@@ -24,6 +24,8 @@ atlas_runner.sh ─► atlas_page.py run ─► next page from ledger.json
 | Buildings | Overture `buildings` (OSM plus ML footprints) | Measured `height`, `num_floors` and `facade_material` where present; otherwise presentation estimates as in Chicago |
 | Coastline | Overture `base/land` classes land, island and islet (OSM coastline polygons) | The sea mask: everything outside them is sea |
 | Bathymetry | The same Terrarium tiles | ETOPO1, GEBCO and NOAA beneath the sea; coarse (about 1 km offshore) |
+| Ground cover | ESA WorldCover 2021 v200 (10 m) | Per page in `indexes/worldcover.npz`; ground blocks only |
+| Trees | Meta/WRI High Resolution Canopy Height Maps v6 (1 m, CC BY 4.0) | Per page in `indexes/canopy-trees.npz`: each tree's position, height, crown radius and crown shape (`atlas_canopy.py`) |
 
 The Overture release is pinned in `overture_ways.RELEASE`. Overture keeps only recent releases on
 S3. When the pinned one disappears, new pages fail, so move the pin forward. Pages already built
@@ -83,6 +85,12 @@ then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-
   reselected and rebuilt in place. The runner upgrades the published plan, which changes the plan hash so old
   tiles are not adopted, and the rebuilt tiles land in the newest shard, which readers prefer. Old tiles stay
   visible until their page is rebuilt.
+- Trees: when a page is planned, `atlas_canopy` reads the Meta/WRI 1 m canopy height map over it, finds tree
+  tops (local maxima at least 5 m tall, one per crown radius) and their watershed crowns, and keeps the trees, not
+  the raster (about 200 KB a page instead of 2-8 MB). `metric_world.build` grows each tree: an ellipsoid crown
+  (a cone for narrow conical crowns) of its height and radius, and a trunk on open ground within 3 m of its top.
+  Crowns stay out of building columns and fill air only. Where the detail lane plants LiDAR trees, they replace
+  these. Pages planned before trees are rebuilt in place, as for a terrain change.
 - Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
   a water surface block instead of stone.
 
@@ -118,6 +126,8 @@ Known limit: the Caspian and other below-sea-level water mapped as coastline get
 tiles/atlas/v3/ec1/ledger.json
 tiles/atlas/v3/ec1/bBBBB/cCCCC/plan.json                 page plan, frame and placement
 tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/overture-ways.sqlite and .json
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/worldcover.npz        land cover classes, 10 m
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/canopy-trees.npz      trees from the canopy height map
 tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/...             same tile layout as tiles/v2
 ```
 
@@ -176,7 +186,8 @@ resumes from its journal on the next attempt, as it does on the next hourly run.
 - **Cloud network hosts.** A cloud session needs these hosts allowed: `huggingface.co`,
   `cdn-lfs.hf.co`, `cas-bridge.xethub.hf.co`, `cas-server.xethub.hf.co`,
   `elevation-tiles-prod.s3.amazonaws.com`, `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`,
-  `overturemaps-us-west-2.s3.amazonaws.com`, `piston-meta.mojang.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com` and
+  `overturemaps-us-west-2.s3.amazonaws.com`, `piston-meta.mojang.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`,
+  `dataforgood-fb-data.s3.amazonaws.com` and
   `piston-data.mojang.com`.
 
 Only one runner should take pages at a time. The ledger has a single writer, and two runners

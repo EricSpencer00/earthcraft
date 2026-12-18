@@ -34,13 +34,16 @@ from metric_frame import tile_layout
 from world_border import bounds_for_tiles, update_world_border
 from geometry_layers import TOPOLOGY_SUPPORT_DEPTH, geometry_layer_masks
 import regional_cache
+import atlas_canopy
 
 ROOT = Path(__file__).resolve().parents[1]
 PALETTE = ['air', 'bedrock', 'stone', 'dirt', 'grass_block', 'sand', 'water',
            'snow_block', 'gray_concrete', 'stone_bricks', 'bricks', 'sandstone', 'clay']
 PALETTE += [block for block in APPEARANCE_BLOCKS if block not in PALETTE]
 PALETTE += ['moss_block', 'podzol', 'rooted_dirt']  # land cover; appended so earlier indices keep their blocks
+PALETTE += list(atlas_canopy.BLOCKS)  # canopy trees; a key may carry block state properties: name[k=v,...]
 BLOCK = {name: i for i, name in enumerate(PALETTE)}
+LEAF_CODES = [BLOCK[key] for key in atlas_canopy.LEAVES]
 OUTPUT_FREE_SPACE_RESERVE = 20 * 1024**3
 
 
@@ -81,6 +84,35 @@ def packed(values, bits):
     matrix = padded.reshape(-1, per_long)
     words = np.bitwise_or.reduce(matrix << (np.arange(per_long, dtype=np.uint64) * bits), axis=1)
     return n.LongArray(words.view(np.int64))
+
+
+def block_state(key):
+    """A palette key ('oak_log[axis=x]') as a section palette entry: Name, and Properties when it has them."""
+    name, _, props = key.partition('[')
+    entry = {'Name': n.String('minecraft:' + name)}
+    if props:
+        entry['Properties'] = n.Compound({k: n.String(v) for k, v in (p.split('=') for p in props.rstrip(']').split(','))})
+    return n.Compound(entry)
+
+
+def canopy_trees(source, meta, ground, surface, footprint_union, flooded):
+    """Blocks of the page canopy trees reaching this tile (atlas_canopy), as tile-local arrays, and a receipt."""
+    from scipy.ndimage import binary_dilation
+    path = source/'canopy-trees.npz'
+    with np.load(path) as data:
+        trees = {key: data[key] for key in data.files}
+    size = meta['size']
+    trunk_ok = ~(binary_dilation(footprint_union, iterations=1) | flooded | (surface == BLOCK['water'])
+                 | (surface == BLOCK['gray_concrete']))
+    crown_ok = ~footprint_union
+    xs, ys, zs, blocks, planted, rejected = atlas_canopy.voxels(trees, ground, trunk_ok, crown_ok, size)
+    codes = np.array([BLOCK[key] for key in atlas_canopy.BLOCKS], np.uint8)[blocks]
+    receipt = {'source': meta['canopy']['source'], 'version': meta['canopy']['version'],
+               'trees_in_reach': int(len(trees['col'])), 'trees_planted': planted,
+               'trees_without_trunk_cell': rejected, 'blocks': int(len(xs)),
+               'observed': 'position, height and crown radius (canopy height map maxima and crowns)',
+               'estimated': 'trunk, branches, crown profile and underside, leaf block from crown shape'}
+    return np.stack([xs, ys, zs]).T.astype(np.int64) if len(xs) else np.zeros((0, 3), np.int64), codes, receipt
 
 
 def palette_indices(values):
@@ -213,7 +245,7 @@ def supplemental_buildings(shapes, meta, buildings, elevation, offset):
     return result
 
 
-def build(source, destination, surface_source=None, point_source=None, world_frame=None):
+def build(source, destination, surface_source=None, point_source=None, world_frame=None, canopy=True):
     source = Path(source)
     destination = Path(destination)
     if destination.exists():
@@ -436,7 +468,18 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             raise ValueError('Scan coverage mask differs from world')
         roof_mask &= observed & (roof_top > ground)
         roof_floor = roof_shell_floor(roof_top, roof_mask, ground)
+    # Canopy trees (atlas pages, LQ worlds only): crowns fill air beside buildings, never in their columns.
+    tree_cells = tree_codes = trees_receipt = None
+    if canopy and surface_source is None and point_source is None and (source/'canopy-trees.npz').exists():
+        if water_surface is not None:
+            wet_now = np.isfinite(water_surface)
+            flooded_now = wet_now & (np.floor(np.where(wet_now, water_surface, 0) + offset) > ground)
+        else:
+            flooded_now = np.zeros((size, size), bool)
+        tree_cells, tree_codes, trees_receipt = canopy_trees(source, meta, ground, surface, footprint_union, flooded_now)
     max_y = int(ground.max())
+    if tree_cells is not None and len(tree_cells):
+        max_y = max(max_y, int(tree_cells[:, 1].max()))
     if lidar_report is not None:
         if roof_mask.any():max_y=max(max_y,int(roof_top[roof_mask].max()))
         for building in buildings:
@@ -497,6 +540,12 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     if water_top is not None and water_top[spawn_z,spawn_x] > spawn_top:
         spawn_top = int(water_top[spawn_z,spawn_x])  # an all-water tile: float on the surface, not the bed
     spawn = [spawn_x+.5,spawn_top+1,spawn_z+.5]
+    trees_by_chunk = None
+    if tree_cells is not None:
+        clear = (np.abs(tree_cells[:, 0] - spawn_x) > 1) | (np.abs(tree_cells[:, 2] - spawn_z) > 1)
+        tree_cells, tree_codes = tree_cells[clear], tree_codes[clear]
+        trees_by_chunk = ChunkCells(np.column_stack([tree_cells, tree_codes.astype(np.int64)]))
+        trees_receipt['blocks'] = int(len(tree_cells))
     if 'Player' not in d:
         # The published clean template has no player (sources/templates/v1). This synthetic single-player
         # stand-in only positions the spawn view in the generated level.dat, which is never published.
@@ -554,6 +603,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                 if building['mask'][cz*16:min(size,(cz+1)*16),cx*16:min(size,(cx+1)*16)].any():
                     buildings_by_chunk.setdefault((cx,cz),[]).append(building_index)
     points_by_chunk = ChunkCells(point_cells) if point_cells is not None else None
+    trees_placed = 0
     for cz in range(size//16):
         for cx in range(size//16):
             zs,xs = slice(cz*16,cz*16+16),slice(cx*16,cx*16+16)
@@ -583,11 +633,14 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             local_water = water_top[zs,xs] if water_top is not None else None
             if local_water is not None:
                 column_top = np.maximum(column_top, local_water)
+            local_trees = trees_by_chunk.get(cx, cz) if trees_by_chunk is not None else None
+            if local_trees is not None and not len(local_trees):
+                local_trees = None
             # Empty space above the highest observed surface does not need a
             # serialized section. Terrain is a compact, measured topology slab;
             # structures remain sparse cells above the local ground.
             chunk_bottom = max(min_y, math.floor((int(g.min())-TOPOLOGY_SUPPORT_DEPTH+1)/16)*16)
-            chunk_top = math.ceil((int(column_top.max())+1)/16)*16
+            chunk_top = math.ceil((max(int(column_top.max()), int(local_trees[:,1].max()) if local_trees is not None else -2**31)+1)/16)*16
             chunk_height = max(16, chunk_top-chunk_bottom)
             if chunk_top > min_y+world_height:
                 raise ValueError('Chunk surface exceeds declared world height')
@@ -637,6 +690,17 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                     volume[cap] = layer['roof']
                 elif osm_geometry and layer['roof'] is not None and layer['high'] is not None:
                     volume[selected & (yy == layer['high'])] = layer['roof']
+            no_leaves_top = column_top
+            if local_trees is not None:  # trees fill air only, after every structure and appearance layer
+                ty, tz, tx = local_trees[:,1]-chunk_bottom, local_trees[:,2]%16, local_trees[:,0]%16
+                placed = volume[ty,tz,tx] == BLOCK['air']
+                volume[ty[placed],tz[placed],tx[placed]] = local_trees[placed,3]
+                trees_placed += int(placed.sum())
+                column_top = column_top.copy()
+                np.maximum.at(column_top,(tz[placed],tx[placed]),local_trees[placed,1])
+                no_leaves_top = no_leaves_top.copy()
+                logs = placed & ~np.isin(local_trees[:,3], LEAF_CODES)
+                np.maximum.at(no_leaves_top,(tz[logs],tx[logs]),local_trees[logs,1])
             tag=copy.copy(sample_template)
             for name in ('entities','block_entities','block_ticks','fluid_ticks'):
                 tag[name]=n.List[n.Compound]([])
@@ -650,7 +714,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                 if np.all(section == BLOCK['air']):
                     continue
                 values,inverse=palette_indices(section)
-                states=n.Compound({'palette':n.List[n.Compound]([n.Compound({'Name':n.String('minecraft:'+PALETTE[v])}) for v in values])})
+                states=n.Compound({'palette':n.List[n.Compound]([block_state(PALETTE[v]) for v in values])})
                 if len(values)>1:
                     states['data']=packed(inverse,max(4,(len(values)-1).bit_length()))
                 sections.append(n.Compound({'Y':n.Byte(si+chunk_bottom//16),'block_states':states,
@@ -660,7 +724,9 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             omitted_air_sections += world_height//16 - len(sections)
             top = column_top-min_y+1
             heightmap=packed(top,(world_height).bit_length())
-            tag['Heightmaps']=n.Compound({name:heightmap for name in ('WORLD_SURFACE','MOTION_BLOCKING','MOTION_BLOCKING_NO_LEAVES','OCEAN_FLOOR')})
+            no_leaves=packed(no_leaves_top-min_y+1,(world_height).bit_length()) if no_leaves_top is not column_top else heightmap
+            tag['Heightmaps']=n.Compound({name:(no_leaves if name=='MOTION_BLOCKING_NO_LEAVES' else heightmap)
+                                          for name in ('WORLD_SURFACE','MOTION_BLOCKING','MOTION_BLOCKING_NO_LEAVES','OCEAN_FLOOR')})
             tag['PostProcessing']=n.List[n.List[n.Short]]([n.List[n.Short]([]) for _ in sections])
             records.setdefault((world_cx//32,world_cz//32),[]).append((world_cx,world_cz,tag))
             count += 1
@@ -695,6 +761,10 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             'Roads without mapped width remain represented only by coarse land cover.',
             'Projection ground-scale error is measured in source report; no globally exact flat projection.'],
         'travel':'Creative flight initial speed 4x vanilla; double-tap jump. Configurable controls still pending.'}
+    if trees_receipt is not None:
+        report['canopy_trees'] = {**trees_receipt, 'blocks_placed': trees_placed}
+        report['limitations'] = [atlas_canopy.LIMITATION if line.startswith('ESA tree cover') else line
+                                 for line in report['limitations']]
     (destination/'earthcraft.json').write_text(json.dumps(report,indent=2))
     if osm_geometry:
         report['buildings']=[{'osm_way':b['id'],'height_m':b['height'],'base_y':b['low'],'roof_y':b['high']} for b in buildings]

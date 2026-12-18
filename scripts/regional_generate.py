@@ -187,7 +187,8 @@ def building_provenance(ways, estimates, inputs):
     return record
 
 
-def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None, cover_index=None):
+def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None, cover_index=None,
+                canopy_index=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
         return validate_sources(root, tile)
@@ -207,6 +208,9 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
         import atlas_water
         atlas_water.check_model(water)
         ways, _ = atlas_water.apply(source, ways, frame, cache, cover_index=cover_index)
+    if canopy_index is not None:  # atlas pages: the page's canopy trees that reach this tile
+        import atlas_canopy
+        atlas_canopy.crop(canopy_index, source)
     ways, estimates = presentation_ways(ways)
     atomic(source/'osm-ways.json', json.dumps(ways).encode())
     atomic(source/'presentation-estimates.json', json.dumps(estimates).encode())
@@ -803,6 +807,19 @@ def index_coverage(control, plan, frame, indexes):
 # One pass, one tile
 
 
+def page_canopy_index(ctx):
+    """indexes/canopy-trees.npz for an atlas plan with canopy trees, else None; missing when required is an error."""
+    if not ctx.get('canopy'):
+        return None
+    import atlas_canopy
+    if ctx['canopy'] != atlas_canopy.VERSION:
+        raise ValueError(f"Plan canopy {ctx['canopy']} is not {atlas_canopy.VERSION}")
+    path = Path(ctx['indexes'].index_dir or Path(ctx['control']) / 'indexes') / atlas_canopy.NAME
+    if not path.exists():
+        raise FileNotFoundError(f'{path} is missing; the page plan requires canopy trees')
+    return path
+
+
 def page_cover_index(ctx):
     """indexes/worldcover.npz for an atlas plan with land cover, else None; missing when required is an error."""
     if not ctx.get('cover'):
@@ -825,18 +842,20 @@ def generate_tile(tile, job, root, ctx, phase=None):
     phase.lap('indexes')
     make_source(tile, frame, root, readers, ctx['cache_root'] / 'terrain',
                 footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None,
-                water=ctx.get('water'), cover_index=page_cover_index(ctx))
+                water=ctx.get('water'), cover_index=page_cover_index(ctx), canopy_index=page_canopy_index(ctx))
     validate_sources(root, tile)
     receipts['sources'] = json.loads((root / 'sources-receipt.json').read_text())
     phase.lap('sources')
     world, staging = root / 'world', root / 'world.building'
     footprints = (json.loads((root / 'sources' / 'sources.json').read_text()).get('lq_footprint_receipt') or {}).get('count')
     survey = lidar_roofs = None
+    lidar_trees = False
     if 'appearance' in job['stages'] and (ctx.get('scan_surfaces', 'ept') == 'ept' or ctx.get('trees')):
         import ept_surfaces
         (root / 'scan-surfaces').mkdir(exist_ok=True)
         survey, crop = ept_surfaces.select(tile, frame, ctx.get('point_catalog'), root / 'scan-surfaces',
                                            ctx['cache_root'] / 'ept')
+        lidar_trees = crop is not None
         if crop is not None:
             lidar_roofs = ept_surfaces.building_cells(root / 'scan-surfaces' / 'ept-points',
                                                       json.loads((root / 'sources' / 'sources.json').read_text()))
@@ -852,7 +871,8 @@ def generate_tile(tile, job, root, ctx, phase=None):
         receipts['geometry'] = published
         phase.lap('lq_reused')
     else:
-        build(root / 'sources', staging, world_frame=frame)
+        # LiDAR trees (the detail lane, where a survey has returns here) replace the canopy map's trees.
+        build(root / 'sources', staging, world_frame=frame, canopy=not (ctx.get('trees') and lidar_trees))
         checks = verify(staging)
         staging.rename(world)
         phase.lap('lq_build')
@@ -1409,7 +1429,8 @@ class Worker:
                        'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'ground': a.ground,
                        'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
-                       'water': self.plan.get('water'), 'cover': self.plan.get('cover'), 'control': self.control,
+                       'water': self.plan.get('water'), 'cover': self.plan.get('cover'),
+                       'canopy': self.plan.get('canopy'), 'control': self.control,
                        **self.catalogs()}
                 if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
                     self.prefetcher = Prefetcher(self, ctx)
