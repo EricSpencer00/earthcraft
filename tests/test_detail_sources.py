@@ -64,3 +64,16 @@ class CopernicusAccessTests(unittest.TestCase):
         self.assertTrue(dem[0]['verified'])
         self.assertIn('206', dem[0]['note'])
         self.assertIn('copernicus-dem-30m', dem[0]['access'])
+
+
+class SaoPauloLidarAccessTests(unittest.TestCase):
+    def test_sao_paulo_lidar_access_is_read_back_and_licence_stays_open(self):
+        data = json.loads(CONFIG.read_text(encoding='utf-8'))
+        lidar = [s for s in data['sources'] if s['id'] == 'geosampa-mds-mdt']
+        self.assertEqual(len(lidar), 1)
+        self.assertTrue(lidar[0]['verified'])
+        self.assertIn('laz-m3dc-pmsp', lidar[0]['access'])
+        self.assertIn('ept-m3dc-pmsp', lidar[0]['access'])
+        self.assertIn('200', lidar[0]['note'])
+        self.assertIn('Unconfirmed', lidar[0]['licence'])
+        self.assertEqual(lidar[0]['status'], 'planned')
