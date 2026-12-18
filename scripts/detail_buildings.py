@@ -51,6 +51,18 @@ def roof_heights(column_top, footprint, min_coverage=0.3):
     return filled, float(observed.sum()) / footprint.sum()
 
 
+OPEN_STRUCTURE_MAN_MADE = ('tower', 'mast', 'crane')
+
+
+def open_structure(tags):
+    """True for tall open structures that footprint sources tag as buildings (Ferris wheels, towers, masts, cranes).
+
+    Their legs and rings are drawn from the scan points, never as a closed shell.
+    """
+    tags = tags or {}
+    return tags.get('attraction') == 'big_wheel' or tags.get('man_made') in OPEN_STRUCTURE_MAN_MADE
+
+
 def closed_volume(top, footprint, ground):
     """Boolean occupancy [rows, cols, y] (as a dict of column -> (lo, hi) spans) for a closed shell."""
     rows, cols = footprint.shape
@@ -93,6 +105,9 @@ def regularize(world, footprints, tile, accept, protect, min_cells=8, fragment_m
         report['footprints'] += 1
         if mask.sum() < min_cells:
             report['skipped_small'] += 1
+            continue
+        if open_structure(f.get('tags')):
+            report['skipped_open_structure'] = report.get('skipped_open_structure', 0) + 1
             continue
         top, coverage = roof_heights(top_any, mask)
         coverages.append(coverage)
