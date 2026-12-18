@@ -70,6 +70,10 @@ ATTRIBUTION = [
      'url': 'https://docs.overturemaps.org/attribution/'},
     {'source': 'USDA NAIP aerial imagery (roof colour only)', 'license': 'U.S. Government public domain',
      'url': 'https://naip-usdaonline.hub.arcgis.com/'}]
+PHOTOS = [{'source': 'Panoramax street-level photos (facade colour only)', 'license': 'CC BY-SA 4.0; authors in receipts',
+           'url': 'https://panoramax.fr/'},
+          {'source': 'Mapillary street-level photos (facade colour only)', 'license': 'CC BY-SA 4.0; authors in receipts',
+           'url': 'https://www.mapillary.com/'}]
 WORLDCOVER = {'source': 'ESA WorldCover 2021 v200 (land cover)', 'url': 'https://esa-worldcover.org/',
               'license': 'CC BY 4.0, ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)'}
 CANOPY = {'source': 'Meta and WRI High Resolution Canopy Height Maps v6 (trees)',
@@ -77,7 +81,8 @@ CANOPY = {'source': 'Meta and WRI High Resolution Canopy Height Maps v6 (trees)'
           'license': 'CC BY 4.0, Meta and World Resources Institute (WRI) 2024; source imagery (c) 2016 Maxar'}
 # Earth tiles credit a source only when one of the tile's receipts names it.
 USED_IF = {'USGS 3D Elevation Program': ('3DEP',), 'Illinois Height Modernization': ('ISGS', 'clearinghouse.isgs'),
-           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',), 'Meta and WRI': ('Canopy Height Map',)}
+           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',), 'Meta and WRI': ('Canopy Height Map',),
+           'Panoramax': ('"photo_source": "Panoramax"',), 'Mapillary': ('"photo_source": "Mapillary"',)}
 
 
 def used_sources(root):
@@ -87,17 +92,14 @@ def used_sources(root):
 
 
 def attribution(receipts_text):
-    """Sources this tile used. Chicago tiles keep the full list; Earth tiles list what their receipts name."""
-    entries = ATTRIBUTION + [WORLDCOVER, CANOPY]
-    if PREFIX == layers.CHICAGO:
-        return [e for e in entries if (e is not WORLDCOVER or 'WorldCover' in receipts_text)
-                and (e is not CANOPY or 'Canopy Height Map' in receipts_text)]
-    keep = []
-    for entry in entries:
+    """Sources this tile used. Chicago tiles keep the full base list; Earth tiles list what their receipts name."""
+    def used(entry):
         needles = next((v for k, v in USED_IF.items() if entry['source'].startswith(k)), None)
-        if needles is None or any(n in receipts_text for n in needles):
-            keep.append(entry)
-    return keep
+        return needles is None or any(n in receipts_text for n in needles)
+    entries = ATTRIBUTION + [WORLDCOVER, CANOPY] + PHOTOS
+    if PREFIX == layers.CHICAGO:
+        return [e for e in entries if e in ATTRIBUTION or used(e)]
+    return [e for e in entries if used(e)]
 
 
 def tile_coords(tile):
