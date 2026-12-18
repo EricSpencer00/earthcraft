@@ -322,7 +322,7 @@ def voxels(trees, ground, trunk_ok, crown_ok, size):
     bottom = np.maximum(bottom, ground[cz, cx].astype(np.int64) + 1)
     keep = top >= bottom
     top, bottom, cx, cz, s = top[keep], bottom[keep], cx[keep], cz[keep], s[keep]
-    count = top - bottom + 1
+    count = (top - bottom + 1).astype(np.intp)  # np.repeat takes platform ints: int32 under Pyodide (wasm32)
     starts = np.repeat(np.cumsum(count) - count, count)
     xs, zs = np.repeat(cx, count), np.repeat(cz, count)
     ys = np.repeat(bottom, count) + np.arange(int(count.sum())) - starts
