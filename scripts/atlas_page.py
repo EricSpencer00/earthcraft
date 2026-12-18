@@ -797,9 +797,9 @@ def run(args, log=print):
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
             continue
-        # A finished page with full-quality tiles is rebuilt at full quality: an LQ pass would replace them.
-        detailed = (ledger['pages'].get(address.id, {}).get('state') == 'complete'
-                    and (read_json(dataset, f'{page_root(address)}/{DETAIL}') or {}).get('state') in ('active', 'complete'))
+        # A page with full-quality tiles is rebuilt at full quality: an LQ pass would replace them. Decided by
+        # detail.json alone: a resumed rebuild finds the ledger 'active', not 'complete'.
+        detailed = (read_json(dataset, f'{page_root(address)}/{DETAIL}') or {}).get('state') in ('active', 'complete')
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
         restore_journal(address, control, plan, dataset=dataset, log=log)
         code = (run_generator(control, scratch, args, deadline, log=log, lane='base', extra=DETAIL_EXTRA)
