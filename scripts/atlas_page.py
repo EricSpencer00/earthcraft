@@ -797,9 +797,13 @@ def run(args, log=print):
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
             continue
+        # A finished page with full-quality tiles is rebuilt at full quality: an LQ pass would replace them.
+        detailed = (ledger['pages'].get(address.id, {}).get('state') == 'complete'
+                    and (read_json(dataset, f'{page_root(address)}/{DETAIL}') or {}).get('state') in ('active', 'complete'))
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
         restore_journal(address, control, plan, dataset=dataset, log=log)
-        code = run_generator(control, scratch, args, deadline, log=log)
+        code = (run_generator(control, scratch, args, deadline, log=log, lane='base', extra=DETAIL_EXTRA)
+                if detailed else run_generator(control, scratch, args, deadline, log=log))
         states = open_stages(control)
         unfinished = sum(n for state, n in states.items() if state not in ('complete', 'failed', 'blocked'))
         foreign = foreign_evidence(control, page_root(address))
@@ -821,7 +825,12 @@ def run(args, log=print):
                 if archive:
                     entry['archive'] = {key: archive[key] for key in ('path', 'sha256', 'tiles', 'bytes')}
             record_page(ledger, address, entry)
-            log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed}), flush=True)
+            if detailed:
+                publish_detail(address, {'state': 'complete', 'plan_sha256': plan_sha(plan), 'tiles': len(plan['tiles']),
+                                         'stages': detail_stages(control)}, repo=args.repo, scratch=scratch,
+                               python=python)
+            log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed,
+                            'detail': detailed}), flush=True)
             save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
             shutil.rmtree(control, ignore_errors=True)
             continue
@@ -847,6 +856,18 @@ def run(args, log=print):
 DETAIL_VERSION = 'detail-v2'  # 3DEP surfaces, points and trees; NAIP roofs and ground; facades from street photos
 DETAIL = 'detail.json'        # beside plan.json: {version, plan_sha256, state, ...}; the ledger is the base lane's
 DETAIL_FLAGS = ('--trees', '--facades', '--street-photos', '--ground')
+DETAIL_EXTRA = (*DETAIL_FLAGS, '--tile-cap', '2GiB')  # a LiDAR tile peaks near 1 GiB of scratch
+
+
+def publish_detail(address, record, *, repo, scratch, python):
+    """Publish the page's detail record ({version, updated_utc} added) beside its plan."""
+    staging = Path(scratch) / 'detail-record'
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    record = {'version': DETAIL_VERSION, 'updated_utc': utc_now(), **record}
+    (staging / DETAIL).write_text(json.dumps(record, indent=1, sort_keys=True))
+    publish(staging, page_root(address), repo=repo, scratch=Path(scratch) / 'hf', python=python)
+    shutil.rmtree(staging, ignore_errors=True)
 
 
 def plan_sha(plan):
@@ -857,7 +878,8 @@ def detail_due(entry, record, plan_sha256):
     """A page whose base build is current and whose detail is missing or made from another plan."""
     if entry.get('state') != 'complete' or not done(entry):
         return False  # the base lane rebuilds it first; detail made now would be overwritten
-    return not record or record.get('version') != DETAIL_VERSION or record.get('plan_sha256') != plan_sha256
+    return (not record or record.get('state') not in ('complete', 'no-lidar') or record.get('version') != DETAIL_VERSION
+            or record.get('plan_sha256') != plan_sha256)
 
 
 def detail_pages(ledger, dataset):
@@ -896,6 +918,9 @@ def detail(args, log=print):
         if not summary or not summary.get('surveys'):
             result['state'] = 'no-lidar'
         else:
+            # Recorded before the first tile is replaced, so a base-lane rebuild of this page keeps full quality.
+            publish_detail(address, {'state': 'active', 'plan_sha256': plan_sha(plan)}, repo=args.repo,
+                           scratch=scratch, python=python)
             # A finished page keeps no journal: the base lane rebuilds each tile's LQ (~4 s) with its
             # appearance in one job, and keeps the LQ under lq/ as the baseline.
             restore_journal(address, control, plan, dataset=dataset, log=log)
@@ -908,12 +933,7 @@ def detail(args, log=print):
                 break
             result.update(state='complete', tiles=len(plan['tiles']), stages=states,
                           lidar_tiles=summary.get('lidar_candidate_tiles'))
-        staging = scratch / 'detail-record'
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        (staging / DETAIL).write_text(json.dumps(result, indent=1, sort_keys=True))
-        publish(staging, page_root(address), repo=args.repo, scratch=scratch / 'hf', python=python)
-        shutil.rmtree(staging, ignore_errors=True)
+        publish_detail(address, result, repo=args.repo, scratch=scratch, python=python)
         log(json.dumps({'event': 'atlas_detail_done', 'page': address.id, 'state': result['state']}), flush=True)
         shutil.rmtree(control, ignore_errors=True)
     log(json.dumps({'event': 'atlas_detail_run_done', 'pages': visited,
