@@ -27,9 +27,10 @@
       "name": "Meta/WRI global canopy height (1 m)",
       "access": "AWS bucket dataforgood-fb-data, prefix forests/v1 (keyless)",
       "licence": "CC BY 4.0",
-      "status": "planned",
-      "for": "Trees where canopy height is over 2 m (#158 step 3)",
-      "verified": false
+      "status": "in_use",
+      "verified": true,
+      "code": "scripts/atlas_canopy.py, scripts/atlas_page.py",
+      "note": "Atlas pages add the canopy layer by default (PAGE_LAYERS in atlas_page.py); trees are placed where canopy is 2 m or more (#158 step 3). A page without the layer is rebuilt in place."
     },
     {
       "id": "sentinel-2-l2a",
