@@ -1,6 +1,6 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-7';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-8';
 import {CHICAGO,EARTH,COMMIT} from './layers.mjs?v=layers-1';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
@@ -129,7 +129,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=whole-2');
+        preview??=await import('./cell-preview.mjs?v=whole-3');
         if(generation!==drawGeneration)return;
         const result=await preview.showCell($('tile-canvas'),{...source,radius:2});
         if(generation!==drawGeneration)return;

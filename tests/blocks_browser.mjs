@@ -69,8 +69,9 @@ try{
     // The drawing buffer matches the canvas on screen (times the pixel ratio), or the view is blurred.
     const sharp=await page.evaluate(()=>{const c=document.getElementById('viewer'),r=Math.min(2,devicePixelRatio||1);return {w:c.width,h:c.height,want:[Math.round(c.clientWidth*r),Math.round(c.clientHeight*r)]};});
     assert.ok(Math.abs(sharp.w-sharp.want[0])<=2&&Math.abs(sharp.h-sharp.want[1])<=2,`${name}: canvas buffer ${sharp.w}×${sharp.h}, shown at ${sharp.want}`);assert.deepEqual(layout.small,[],`${name}: small touch targets`);
+    await expect(page.locator('#viewer-panel')).toBeHidden();
     if(name==='desktop'){
-      await expect(page.locator('#viewer-panel')).toBeVisible();
+      await page.locator('#panel-toggle').click();await expect(page.locator('#viewer-panel')).toBeVisible();
       await expect(page.locator('#coverage-summary')).toContainText('9 chunks requested: 9 loaded');
       const box=await page.locator('#viewer').boundingBox();
       await page.mouse.move(box.x+box.width*.62,box.y+box.height*.55);
@@ -84,7 +85,6 @@ try{
       await page.locator('#goto-radius').selectOption('0');await page.getByRole('button',{name:'Load'}).click();
       await expect(page.locator('#viewer-status')).toContainText('Showing 1 of 1 chunks');
     }else{
-      await expect(page.locator('#viewer-panel')).toBeHidden();
       await page.locator('#panel-toggle').click();await expect(page.locator('#viewer-panel')).toBeVisible();
     }
     const accessibility=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();

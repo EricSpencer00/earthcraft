@@ -372,18 +372,10 @@ export function installBlocksPage(doc=document){
   }});
   for(const b of doc.querySelectorAll('.view-switch button'))b.onclick=()=>setView(b.dataset.view);
   $('goto').addEventListener('submit',e=>{e.preventDefault();const x=Number($('goto-x').value),z=Number($('goto-z').value);if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)){setStatus('Enter whole-number chunk coordinates.');return;}load([x,z],Number($('goto-radius').value));});
-  // The newest tile the AWS host published (status/pipeline.json), read from main; only when
-  // this page already reads the dataset, so a local or test source never calls out.
-  if(params.base.startsWith('https://huggingface.co/'))fetch(`https://huggingface.co/datasets/${HF_REPO}/resolve/main/status/pipeline.json`,{cache:'no-cache',credentials:'omit',signal:AbortSignal.timeout(10000)})
-    .then(r=>r.ok?r.json():null).then(status=>{
-      const id=status?.last_tile;if(!/^-?\d+_-?\d+$/.test(id||''))return;
-      $('goto-newest').href=`./blocks.html?base=${encodeURIComponent(tileBase(id))}&layout=flat-auto&region=${id.replace('_',',')}&radius=5&view=iso`;
-      $('goto-newest').hidden=false;
-    }).catch(()=>{});
   $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<MIN_Y||y>MAX_Y){setStatus(`Enter a whole-number Y between ${MIN_Y} and ${MAX_Y}.`);return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(spiral(state.center,state.radius).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
   const setPanel=open=>{doc.body.dataset.panel=open?'open':'closed';$('panel-toggle').setAttribute('aria-expanded',String(open));};
   $('panel-toggle').onclick=()=>setPanel(doc.body.dataset.panel!=='open');$('panel-close').onclick=()=>{setPanel(false);$('panel-toggle').focus();};
-  setPanel(!params.qa&&innerWidth>=1024);
+  setPanel(false);
   doc.body.dataset.view=params.view;for(const b of doc.querySelectorAll('.view-switch button'))b.setAttribute('aria-pressed',String(b.dataset.view===params.view));
   load(params.center,params.radius,{floor:params.floor});
   return {viewer,load,get world(){return world;},get state(){return state;}};

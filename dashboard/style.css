@@ -213,3 +213,5 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .build-steps li small { display: block; font-weight: 400; color: var(--muted); }
 .build-preview { display: block; width: 100%; height: 200px; margin-bottom: 8px; background: #c9dde6; }
 @media (max-width: 720px) { .build-card { bottom: 12px; padding: 14px 16px; } .build-preview { height: 160px; } }
+body[data-away='true'] .layer-switch, body[data-away='true'] .map-readout, body[data-away='true'] #detail-count, body[data-away='true'] .legend > span:not(#legend-atlas) { display: none; }
+body:not([data-away='true']) #legend-atlas { display: none; }
