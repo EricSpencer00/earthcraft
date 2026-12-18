@@ -268,3 +268,31 @@ class JournalTileClaimTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AttributionTests(unittest.TestCase):
+    """Earth tiles credit only the sources their receipts name; Chicago keeps its full list."""
+
+    def sources(self, prefix, text):
+        import regional_tiles
+        old = regional_tiles.PREFIX
+        regional_tiles.set_prefix(prefix)
+        try:
+            return [entry['source'] for entry in regional_tiles.attribution(text)]
+        finally:
+            regional_tiles.set_prefix(old)
+
+    def test_earth_tile_without_scans(self):
+        names = self.sources('tiles/atlas/v3/ec1/b0865/c0309', '"cover_source": "ESA WorldCover 2021 v200 (10 m)"')
+        self.assertIn('ESA WorldCover 2021 v200 (land cover)', names)
+        self.assertFalse(any(n.startswith(('USGS 3D', 'Illinois', 'USDA NAIP')) for n in names))
+        self.assertIn('OpenStreetMap contributors', names)
+
+    def test_earth_tile_with_3dep_and_naip(self):
+        names = self.sources('tiles/atlas/v3/ec1/b0865/c0309', 'USGS 3DEP CA_SanFrancisco_1_B23; USDA NAIP via USGS')
+        self.assertTrue(any(n.startswith('USGS 3D') for n in names))
+        self.assertTrue(any(n.startswith('USDA NAIP') for n in names))
+        self.assertFalse(any(n.startswith('Illinois') for n in names))
+
+    def test_chicago_keeps_illinois(self):
+        self.assertTrue(any(n.startswith('Illinois') for n in self.sources('tiles/v2', '')))

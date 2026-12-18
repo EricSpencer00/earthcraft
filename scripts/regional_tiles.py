@@ -70,6 +70,30 @@ ATTRIBUTION = [
      'url': 'https://docs.overturemaps.org/attribution/'},
     {'source': 'USDA NAIP aerial imagery (roof colour only)', 'license': 'U.S. Government public domain',
      'url': 'https://naip-usdaonline.hub.arcgis.com/'}]
+WORLDCOVER = {'source': 'ESA WorldCover 2021 v200 (land cover)', 'url': 'https://esa-worldcover.org/',
+              'license': 'CC BY 4.0, ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021)'}
+# Earth tiles credit a source only when one of the tile's receipts names it.
+USED_IF = {'USGS 3D Elevation Program': ('3DEP',), 'Illinois Height Modernization': ('ISGS', 'clearinghouse.isgs'),
+           'USDA NAIP': ('NAIP',), 'ESA WorldCover': ('WorldCover',)}
+
+
+def used_sources(root):
+    """The tile's sources.json (land cover, terrain and footprint records), as text; empty without one."""
+    path = Path(root) / 'sources' / 'sources.json'
+    return path.read_text() if path.is_file() else ''
+
+
+def attribution(receipts_text):
+    """Sources this tile used. Chicago tiles keep the full list; Earth tiles list what their receipts name."""
+    entries = ATTRIBUTION + [WORLDCOVER]
+    if PREFIX == layers.CHICAGO:
+        return [e for e in entries if e is not WORLDCOVER or 'WorldCover' in receipts_text]
+    keep = []
+    for entry in entries:
+        needles = next((v for k, v in USED_IF.items() if entry['source'].startswith(k)), None)
+        if needles is None or any(n in receipts_text for n in needles):
+            keep.append(entry)
+    return keep
 
 
 def tile_coords(tile):
@@ -347,7 +371,7 @@ def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, 
                                            'manifest': f'{base}/lq/earthcraft.json'}]
                                          if any(sub for sub, _ in worlds) else []),
         'plan_sha256': plan_sha256, 'frame_sha256': frame_sha256, 'generator': generator,
-        'attribution': ATTRIBUTION, 'path_conventions': PATH_CONVENTIONS,
+        'attribution': attribution(json.dumps(receipts, default=str) + used_sources(root)), 'path_conventions': PATH_CONVENTIONS,
         'privacy': 'Generator-only regions: no players, entities, block entities or scheduled ticks (audited).',
         'notes': notes or []}
     raw = canonical(assert_portable(mapping.rewrite(manifest), 'tile.json'))
