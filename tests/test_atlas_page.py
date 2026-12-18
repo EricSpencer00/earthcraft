@@ -474,6 +474,40 @@ class DetailLaneTests(unittest.TestCase):
         self.assertTrue(atlas_page.detail_due(self.CURRENT, record, 'p2'))
         self.assertTrue(atlas_page.detail_due(self.CURRENT, {**record, 'version': 'detail-v0'}, 'p1'))
 
+    def test_an_interrupted_detail_run_is_still_due(self):
+        record = {'version': atlas_page.DETAIL_VERSION, 'plan_sha256': 'p1', 'state': 'active'}
+        self.assertTrue(atlas_page.detail_due(self.CURRENT, record, 'p1'))
+        self.assertFalse(atlas_page.detail_due(self.CURRENT, {**record, 'state': 'no-lidar'}, 'p1'))
+
+    def test_a_base_rebuild_keeps_full_quality(self):
+        # Reselected for a new layer, a page with full-quality tiles is rebuilt at full quality, never LQ over them.
+        from types import SimpleNamespace
+        args = SimpleNamespace(budget_minutes=600, min_page_minutes=10, max_pages=1, seeds=atlas_page.SEEDS,
+                               repo='test/repo', work=tempfile.mkdtemp(), hf_python=None)
+        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'terrain': atlas_page.TERRAIN_VERSION}
+        page = atlas_page.next_pages({'pages': {}}, atlas_page.load_seeds(atlas_page.SEEDS), 1)[0]
+        old = {'state': 'complete', 'water': 'sea-level-v2'}
+        for record, lane in (({'state': 'active'}, 'base'), ({'state': 'no-lidar'}, 'lq'), (None, 'lq')):
+            ledger = {'pages': {page.id: dict(old)}}
+            reads = lambda ds, path: ledger if path == atlas_page.LEDGER else record
+            with mock.patch.object(atlas_page, 'reader', return_value=None), \
+                    mock.patch.object(atlas_page, 'read_json', side_effect=reads), \
+                    mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
+                    mock.patch.object(atlas_page, 'run_generator', return_value=0) as generator, \
+                    mock.patch.object(atlas_page, 'open_stages', return_value={'complete': 2}), \
+                    mock.patch.object(atlas_page, 'detail_stages', return_value={'complete': 1}), \
+                    mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
+                    mock.patch.object(atlas_page, 'save_ledger'), \
+                    mock.patch.object(atlas_page, 'restore_journal'), \
+                    mock.patch.object(atlas_page, 'publish_detail') as detail:
+                atlas_page.run(args, log=lambda *_, **__: None)
+            self.assertEqual(generator.call_args.kwargs.get('lane', 'lq'), lane)
+            if lane == 'base':
+                self.assertEqual(generator.call_args.kwargs['extra'], atlas_page.DETAIL_EXTRA)
+                self.assertEqual(detail.call_args.args[1]['state'], 'complete')
+            else:
+                detail.assert_not_called()
+
     def test_waits_for_the_base_rebuild(self):
         self.assertFalse(atlas_page.detail_due({**self.CURRENT, 'cover': None}, None, 'p1'))
         self.assertFalse(atlas_page.detail_due({'state': 'active'}, None, 'p1'))
