@@ -207,6 +207,35 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(skip['state'], 'deferred')
 
 
+class VisitorPlanTests(unittest.TestCase):
+    """plan-page.yml: a visitor's page is planned once, and planned again when its plan predates the layers."""
+
+    def run_prepare(self, plan):
+        address = atlas_page.parse_page('ec1/b0896/c0488')
+        files = {f'{atlas_page.page_root(address)}/plan.json': json.dumps(plan)} if plan else {}
+
+        class Dataset:
+            def info(self, paths):
+                return [p for p in paths if p in files]
+
+            def read(self, path, limit=None):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return files[path]
+
+        args = mock.Mock(page=address.id, lonlat=None, dry_run=None, repo='r', work=tempfile.mkdtemp())
+        with mock.patch.object(atlas_page, 'reader', return_value=Dataset()), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=({}, None)) as prepare_page:
+            atlas_page.prepare(args, log=lambda *a, **k: None)
+        return prepare_page.called
+
+    def test_a_current_plan_is_kept_and_a_stale_one_upgraded(self):
+        current = {**atlas_page.versions(), 'tiles': []}
+        self.assertFalse(self.run_prepare(current))
+        self.assertTrue(self.run_prepare({**current, 'canopy': None, 'colour': None, 'terrain': 'bilinear-v1'}))
+        self.assertTrue(self.run_prepare(None))
+
+
 class RunCapsTests(unittest.TestCase):
     def test_default_caps_fit_the_worker_budget_for_any_worker_count(self):
         import regional_generate
