@@ -8,13 +8,10 @@ with a published field of view are used: a photo whose geometry is not stated is
 Photos are CC BY-SA 4.0 (Panoramax and Mapillary); every used photo's id, author and licence goes into the
 facade receipt. Never Google Street View or Google tiles (AGENTS.md).
 """
-import io
 import json
 import math
-import os
 import urllib.parse
 import urllib.request
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -271,17 +268,11 @@ def wall_colour(samples, cells=MIN_CELLS):
 TEXTURES = {'smooth_sandstone': 'sandstone_top', 'quartz_block': 'quartz_block_side'}  # blocks named apart from their texture
 
 
-def block_colours(jar=None):
-    configured = jar or os.environ.get('EARTHCRAFT_CLIENT_JAR')
-    path = (Path(configured).expanduser() if configured else
-            Path.home() / 'Library/Application Support/minecraft/versions/1.21.10/1.21.10.jar')
-    out = {}
-    with zipfile.ZipFile(path) as archive:
-        for block in FACADE_BLOCKS:
-            texture = TEXTURES.get(block, block)
-            image = Image.open(io.BytesIO(archive.read(f'assets/minecraft/textures/block/{texture}.png'))).convert('RGB')
-            out[f'minecraft:{block}'] = np.asarray(image, float).mean(axis=(0, 1))
-    return out
+def block_colours():
+    """{'minecraft:<block>': mean texture colour} of FACADE_BLOCKS, from the shared texture palette
+    (material_router: the client jar, or EARTHCRAFT_TEXTURE_PALETTE where there is none)."""
+    import material_router
+    return material_router.facade_colours()
 
 
 def nearest_block(rgb, colours):

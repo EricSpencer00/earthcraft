@@ -39,24 +39,77 @@ SURFACE_KEYS = {
 }
 
 
+# Wall swatches building_layer chooses besides APPEARANCE_BLOCKS (the targets of MATERIALS). Every block
+# whose mean colour a build reads (these, the appearance blocks and street_photos.FACADE_BLOCKS) is in one
+# palette, so a machine without the client jar reads them all from the same JSON.
+SWATCH_BLOCKS = ('sandstone', 'bricks', 'stone_bricks')
+
+
+def palette_textures():
+    """{block: its texture file} for every palette block, in a fixed order."""
+    from street_photos import FACADE_BLOCKS, TEXTURES
+    return {block: TEXTURES.get(block, block)
+            for block in dict.fromkeys([*APPEARANCE_BLOCKS, *SWATCH_BLOCKS, *FACADE_BLOCKS])}
+
+
+def read_palette(path):
+    """A palette JSON (browser_build.py palette) as {block: mean RGB}, in the file's own order."""
+    return {block: np.asarray(value, dtype=float) for block, value in json.loads(Path(path).read_text()).items()}
+
+
 @lru_cache(maxsize=1)
-def texture_colors():
-    """Read the installed palette once per worker, not once per tile.
+def _palette():
+    """Read the installed palette once per worker, not once per tile: each block's mean 16x16 texture RGB.
 
     EARTHCRAFT_TEXTURE_PALETTE names the same mean colours as JSON (dashboard/py/texture-palette.json, made by
     browser_build.py palette), for machines without the client jar such as GitHub's runners."""
     palette = os.environ.get('EARTHCRAFT_TEXTURE_PALETTE')
     if palette:
-        return {block: np.asarray(value, dtype=float) for block, value in json.loads(Path(palette).read_text()).items()}
+        return read_palette(palette)
     configured = os.environ.get('EARTHCRAFT_CLIENT_JAR')
     jar = (Path(configured).expanduser() if configured else
            Path.home() / 'Library/Application Support/minecraft/versions/1.21.10/1.21.10.jar')
     result = {}
     with zipfile.ZipFile(jar) as archive:
-        for block in APPEARANCE_BLOCKS:
-            image = Image.open(io.BytesIO(archive.read(f'assets/minecraft/textures/block/{block}.png'))).convert('RGB')
+        for block, texture in palette_textures().items():
+            image = Image.open(io.BytesIO(archive.read(f'assets/minecraft/textures/block/{texture}.png'))).convert('RGB')
             result[block] = np.asarray(image, dtype=float).mean(axis=(0,1))
     return result
+
+
+def _require(colours, blocks):
+    missing = [block for block in blocks if block not in colours]
+    if missing:
+        raise ValueError(f"The texture palette lacks {', '.join(missing)}; regenerate it with browser_build.py palette")
+
+
+def texture_colors():
+    """Mean texture colours of APPEARANCE_BLOCKS, in the palette's order."""
+    appearance = set(APPEARANCE_BLOCKS)
+    return {block: colour for block, colour in _palette().items() if block in appearance}
+
+
+def swatch_colors():
+    """texture_colors() followed by SWATCH_BLOCKS, from the same palette: building_layer's wall swatches."""
+    colours = _palette()
+    _require(colours, SWATCH_BLOCKS)
+    return {**texture_colors(), **{block: colours[block] for block in SWATCH_BLOCKS}}
+
+
+def facade_colours():
+    """{'minecraft:<block>': mean colour} for street_photos.FACADE_BLOCKS, in that order."""
+    from street_photos import FACADE_BLOCKS
+    colours = _palette()
+    _require(colours, FACADE_BLOCKS)
+    return {f'minecraft:{block}': colours[block] for block in FACADE_BLOCKS}
+
+
+def palette_colors():
+    """Every palette block's mean colour (browser_build.py palette writes these)."""
+    colours = _palette()
+    blocks = palette_textures()
+    _require(colours, blocks)
+    return {block: colours[block] for block in blocks}
 
 
 def _tag_value(tags, keys):
