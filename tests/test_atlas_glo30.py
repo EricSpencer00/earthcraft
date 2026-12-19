@@ -157,6 +157,34 @@ class ReadBlockTests(unittest.TestCase):
 
 
 class SampleTests(unittest.TestCase):
+    def test_default_reader_reads_each_tile_once_and_matches_read_points(self):
+        import rasterio
+        from unittest import mock
+        dir_ = tempfile.TemporaryDirectory()
+        self.addCleanup(dir_.cleanup)
+        path = Path(dir_.name) / 'fixture.tif'
+        values = np.array([[10.0, 20.0, 30.0, 40.0],
+                           [11.0, 21.0, 31.0, 41.0],
+                           [12.0, 22.0, -9999.0, 42.0],
+                           [13.0, 23.0, 33.0, 43.0]])
+        write_fixture(path, values, west=-47.0, north=-23.0, cell=0.5)
+        real_open = rasterio.open
+        opened = []
+
+        def open_fixture(source):
+            opened.append(source)            # every /vsicurl URL is answered by the local fixture
+            return real_open(path)
+
+        lon = np.array([[-46.25, -46.75], [-46.25, -45.75]])
+        lat = np.array([[-23.25, -23.75], [-24.25, -24.25]])   # last point: row 2, column 2 is nodata
+        with mock.patch.object(rasterio, 'open', open_fixture):
+            values_out = atlas_glo30.sample(lon, lat)
+        expected = atlas_glo30.read_points(str(path), lon, lat)
+        self.assertEqual(values_out.shape, (2, 2))
+        np.testing.assert_allclose(values_out, expected)     # NaN for the nodata cell, in the same place
+        self.assertTrue(np.isnan(values_out[1, 1]))
+        self.assertEqual(len(opened), len({atlas_glo30.tile_key(a, b)[1] for a, b in zip(lat.ravel(), lon.ravel())}))
+
     def test_groups_points_per_tile_and_marks_missing_tiles_nan(self):
         calls = []
 

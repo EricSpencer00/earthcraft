@@ -80,7 +80,7 @@ def read_block(source, lon, lat):
     return flat.reshape(lon.shape)
 
 
-def sample(lon, lat, opener=read_points):
+def sample(lon, lat, opener=read_block):
     """Elevations for many points, opening each 1 x 1 degree tile once. Points whose tile cannot be read are NaN."""
     lon = np.asarray(lon, dtype=float)
     lat = np.asarray(lat, dtype=float)
