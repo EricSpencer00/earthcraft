@@ -1155,6 +1155,9 @@ def prepare(args, log=print):
         if dataset.info([f'{root}/{known}']):
             if known == PAGE_SKIP and not done(read_json(dataset, f'{root}/{known}') or {}):
                 continue
+            # A plan from before the current layers is upgraded below, so the visitor's page gets them.
+            if known == 'plan.json' and stale_parts(read_json(dataset, f'{root}/{known}') or {}):
+                continue
             log(json.dumps({'event': 'atlas_page_known', 'page': address.id, 'file': known}), flush=True)
             return 0
     work = Path(args.work).resolve()
