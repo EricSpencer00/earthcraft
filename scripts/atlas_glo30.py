@@ -34,15 +34,16 @@ def read_points(source, lon, lat):
     Points outside the raster, or on a nodata pixel, are NaN.
     """
     import rasterio
+    from rasterio.windows import Window
     lon = np.asarray(lon, dtype=float)
     lat = np.asarray(lat, dtype=float)
     out = np.full(lon.shape, np.nan)
     with rasterio.open(source) as ds:
-        band = ds.read(1, masked=True)
+        # One pixel per ranged read: reading the whole 1 x 1 degree band would download ~50 MB per call.
         for index in np.ndindex(lon.shape):
             row, col = ds.index(lon[index], lat[index])
             if 0 <= row < ds.height and 0 <= col < ds.width:
-                value = band[row, col]
+                value = ds.read(1, window=Window(col, row, 1, 1), masked=True)[0, 0]
                 if not np.ma.is_masked(value) and math.isfinite(float(value)):
                     out[index] = float(value)
     return out

@@ -64,6 +64,44 @@ class ReadPointsTests(unittest.TestCase):
         self.assertTrue(np.isnan(values[0]))
 
 
+class ReadWindowTests(unittest.TestCase):
+    def test_each_point_is_a_one_pixel_window_read(self):
+        # The raster must never be read whole: every read asks for a single pixel window.
+        import rasterio
+        from unittest import mock
+        dir_ = tempfile.TemporaryDirectory()
+        self.addCleanup(dir_.cleanup)
+        path = Path(dir_.name) / 'fixture.tif'
+        write_fixture(path, np.arange(16, dtype=float).reshape(4, 4), west=-47.0, north=-23.0, cell=0.5)
+        real_open = rasterio.open
+        windows = []
+
+        class Recording:
+            def __init__(self, ds):
+                self._ds = ds
+                self.height, self.width = ds.height, ds.width
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._ds.close()
+
+            def index(self, x, y):
+                return self._ds.index(x, y)
+
+            def read(self, *args, **kwargs):
+                windows.append(kwargs.get('window'))
+                return self._ds.read(*args, **kwargs)
+
+        with mock.patch.object(rasterio, 'open', lambda src: Recording(real_open(src))):
+            values = atlas_glo30.read_points(str(path), np.array([-46.75, -46.25]), np.array([-23.25, -23.75]))
+        self.assertEqual(len(windows), 2)
+        for window in windows:
+            self.assertEqual((window.width, window.height), (1, 1))
+        np.testing.assert_allclose(values, [0.0, 5.0])
+
+
 class SampleTests(unittest.TestCase):
     def test_groups_points_per_tile_and_marks_missing_tiles_nan(self):
         calls = []
