@@ -49,6 +49,37 @@ def read_points(source, lon, lat):
     return out
 
 
+def read_block(source, lon, lat):
+    """Same values as read_points, from one window read that covers every point.
+
+    A page tile is a few hundred points per 1 x 1 degree raster, so the window is the points' bounding box
+    (about 17 x 17 pixels for a 512 m block). Read this way, a tile costs one ranged read per raster.
+    """
+    import rasterio
+    from rasterio.windows import Window
+    lon = np.asarray(lon, dtype=float)
+    lat = np.asarray(lat, dtype=float)
+    out = np.full(lon.shape, np.nan)
+    if lon.size == 0:
+        return out
+    with rasterio.open(source) as ds:
+        pixels = [ds.index(x, y) for x, y in zip(lon.reshape(-1), lat.reshape(-1))]
+        rows = np.array([p[0] for p in pixels], dtype=np.int64)
+        cols = np.array([p[1] for p in pixels], dtype=np.int64)
+        inside = (rows >= 0) & (rows < ds.height) & (cols >= 0) & (cols < ds.width)
+        if not inside.any():
+            return out
+        r0, r1 = int(rows[inside].min()), int(rows[inside].max())
+        c0, c1 = int(cols[inside].min()), int(cols[inside].max())
+        block = ds.read(1, window=Window(c0, r0, c1 - c0 + 1, r1 - r0 + 1), masked=True)
+    flat = np.full(lon.size, np.nan)
+    for i in np.flatnonzero(inside):
+        value = block[rows[i] - r0, cols[i] - c0]
+        if not np.ma.is_masked(value) and math.isfinite(float(value)):
+            flat[i] = float(value)
+    return flat.reshape(lon.shape)
+
+
 def sample(lon, lat, opener=read_points):
     """Elevations for many points, opening each 1 x 1 degree tile once. Points whose tile cannot be read are NaN."""
     lon = np.asarray(lon, dtype=float)

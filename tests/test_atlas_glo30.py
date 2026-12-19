@@ -102,6 +102,60 @@ class ReadWindowTests(unittest.TestCase):
         np.testing.assert_allclose(values, [0.0, 5.0])
 
 
+class ReadBlockTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / 'fixture.tif'
+        values = np.array([[10.0, 20.0, 30.0, 40.0],
+                           [11.0, 21.0, 31.0, 41.0],
+                           [12.0, 22.0, -9999.0, 42.0],
+                           [13.0, 23.0, 33.0, 43.0]])
+        write_fixture(self.path, values, west=-47.0, north=-23.0, cell=0.5)
+
+    def test_matches_read_points_and_reads_once(self):
+        import rasterio
+        from unittest import mock
+        real_open = rasterio.open
+        reads = []
+
+        class Recording:
+            def __init__(self, ds):
+                self._ds = ds
+                self.height, self.width = ds.height, ds.width
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._ds.close()
+
+            def index(self, x, y):
+                return self._ds.index(x, y)
+
+            def read(self, *args, **kwargs):
+                reads.append(kwargs.get('window'))
+                return self._ds.read(*args, **kwargs)
+
+        lon = np.array([-46.25, -46.75, -45.75, -50.0, -46.25])   # the last point is outside the raster
+        lat = np.array([-23.25, -24.75, -24.25, -23.25, -23.75])
+        expected = atlas_glo30.read_points(str(self.path), lon, lat)
+        with mock.patch.object(rasterio, 'open', lambda src: Recording(real_open(src))):
+            values = atlas_glo30.read_block(str(self.path), lon, lat)
+        self.assertEqual(len(reads), 1)
+        np.testing.assert_allclose(values, expected)           # NaN positions match too
+        self.assertTrue(np.isnan(values[2]))                    # nodata cell
+        self.assertTrue(np.isnan(values[3]))                    # outside the raster
+
+    def test_grid_shape_is_kept_and_empty_input_is_empty(self):
+        lon = np.array([[-46.25, -46.75], [-46.25, -46.75]])
+        lat = np.array([[-23.25, -23.25], [-23.75, -24.75]])
+        values = atlas_glo30.read_block(str(self.path), lon, lat)
+        self.assertEqual(values.shape, (2, 2))
+        np.testing.assert_allclose(values, atlas_glo30.read_points(str(self.path), lon, lat))
+        self.assertEqual(atlas_glo30.read_block(str(self.path), np.array([]), np.array([])).shape, (0,))
+
+
 class SampleTests(unittest.TestCase):
     def test_groups_points_per_tile_and_marks_missing_tiles_nan(self):
         calls = []
