@@ -70,7 +70,7 @@
       "status": "planned",
       "for": "Sao Paulo buildings and terrain (#158 step 6)",
       "verified": true,
-      "note": "Access read back 2026-12-18: https://ept-m3dc-pmsp.s3.sa-east-1.amazonaws.com/ept.json answers 200 (31.7e9 points, laszip); the laz-m3dc-pmsp bucket listing answers 200 with MDS_color_*.laz keys. Licence is not yet confirmed, so the source stays planned. Metadata read 2026-12-19: record f2ddd371 (MDS 2020) has access constraint 'semRestricoes' and use constraint 'License' only; the MDT 2020 record and the LiDAR point-cloud record still need the same check."
+      "note": "Access read back 2026-12-18: https://ept-m3dc-pmsp.s3.sa-east-1.amazonaws.com/ept.json answers 200 (31.7e9 points, laszip); the laz-m3dc-pmsp bucket listing answers 200 with MDS_color_*.laz keys. Licence is not yet confirmed, so the source stays planned. Metadata read 2026-12-19: record f2ddd371 (MDS 2020) has access constraint 'semRestricoes' and use constraint 'License' only. The MDT 2020 record 9214d12b-6439-49b5-9e29-e17271b57c78 (Articulação MDT / MDS 2020) has the same fields and no licence text, so the MDT is not cleared either. The City's licence page (prefeitura.sp.gov.br, 'licença para uso de dados do geosampa') answered 403 to this client, so its CC BY-SA 4.0 statement could not be read here. The LiDAR point-cloud record is still unread. Owner or licence review is needed before any Sao Paulo product is used in published tiles."
     }
   ]
 }
