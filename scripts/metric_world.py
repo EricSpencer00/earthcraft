@@ -85,6 +85,25 @@ def building_top(building):
     return building['roof_y'] if 'roof_y' in building else building['high']
 
 
+NO_SHAPED_ROOF = np.iinfo(np.int32).min  # marks a column with no sloped roof (a y can be negative)
+
+
+def shaped_roof_tops(local_buildings, zs, xs):
+    """Roof top y per column of one chunk where a building has a sloped roof, else NO_SHAPED_ROOF."""
+    tops = np.full((16, 16), NO_SHAPED_ROOF, np.int64)
+    for building in local_buildings:
+        if 'roof_y' in building:
+            mask = building['mask'][zs,xs]
+            tops[mask] = building['roof_y'][zs,xs][mask]
+    return tops
+
+
+def roof_cap(selected, yy, shaped_tops, flat_top):
+    """Cells that take a roof appearance: each column's sloped roof top, or the flat roof top (an int)."""
+    top = np.where(shaped_tops != NO_SHAPED_ROOF, shaped_tops, flat_top)
+    return selected & (yy == top[None])
+
+
 def paint_building(volume, ground, bottom, building, wall, cap, roof=None):
     """Clip estimated geometry to this slab and keep it above local terrain.
 
@@ -686,6 +705,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             g = ground[zs,xs]
             floor = terrain_floor[zs,xs]
             local_buildings = [buildings[index] for index in buildings_by_chunk.get((cx,cz),())]
+            shaped_tops = shaped_roof_tops(local_buildings, zs, xs)
             local_points = None
             if points_by_chunk is not None:
                 local_points = points_by_chunk.get(cx, cz)
@@ -768,7 +788,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                     cap = selected & (yy == roof_top[zs,xs])
                     volume[cap] = layer['roof']
                 elif osm_geometry and layer['roof'] is not None and layer['high'] is not None:
-                    volume[selected & (yy == layer['high'])] = layer['roof']
+                    volume[roof_cap(selected, yy, shaped_tops, layer['high'])] = layer['roof']
             no_leaves_top = column_top
             if local_trees is not None:  # trees fill air only, after every structure and appearance layer
                 ty, tz, tx = local_trees[:,1]-chunk_bottom, local_trees[:,2]%16, local_trees[:,0]%16
