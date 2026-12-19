@@ -55,6 +55,7 @@ import atlas_canopy  # noqa: E402
 import atlas_colour  # noqa: E402
 import atlas_cover  # noqa: E402
 import atlas_water  # noqa: E402
+import atlas_terrain  # noqa: E402
 import layers  # noqa: E402
 import global_projection as atlas  # noqa: E402
 
@@ -239,10 +240,8 @@ def next_pages(ledger, seeds, count=1):
 # Terrain sample and plan
 
 
-def sample_tiles(address, frame, candidates, cache):
-    """{tile id: (min, max)} of Terrarium elevations on a SAMPLES_PER_TILE grid inside each tile."""
-    from PIL import Image
-    import aws_terrain
+def sample_tiles(address, frame, candidates, cache, source=atlas_terrain.DEFAULT):
+    """{tile id: (min, max)} of the plan's terrain (Terrarium by default) on a SAMPLES_PER_TILE grid in each tile."""
     inverse = Transformer.from_crs(frame['crs'], 4326, always_xy=True)
     step = TILE_M / SAMPLES_PER_TILE
     offsets = (np.arange(SAMPLES_PER_TILE) + 0.5) * step
@@ -254,17 +253,7 @@ def sample_tiles(address, frame, candidates, cache):
         owners.extend([tile['id']] * gx.size)
     lon, lat = inverse.transform(np.concatenate(xs), np.concatenate(ys))
     lon, lat = np.asarray(lon), np.asarray(lat)
-    px, py = aws_terrain.tile_pixels(lon, lat, TERRAIN_ZOOM)
-    values = np.full(lon.shape, np.nan)
-    pairs = np.unique(np.column_stack((px // 256, py // 256)), axis=0)
-    if len(pairs) > 256:
-        raise ValueError('Terrain sample exceeds 256 source tiles')
-    for x, y in pairs:
-        path, _ = aws_terrain.fetch_tile(Path(cache), TERRAIN_ZOOM, int(x), int(y))
-        with Image.open(path) as image:
-            grid = aws_terrain.decode(np.asarray(image.convert('RGB')))
-        mask = (px // 256 == x) & (py // 256 == y)
-        values[mask] = grid[py[mask] % 256, px[mask] % 256]
+    values = atlas_terrain.sample(lon, lat, TERRAIN_ZOOM, cache, source=source)
     if not np.isfinite(values).all():
         raise ValueError('Missing terrain samples')
     result = {}
@@ -349,13 +338,13 @@ def plan_page(address, cache, *, seed=None):
             'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
                       'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
                       'save_stride_blocks': STRIDE_BLOCKS, 'proj_version': manifest['proj_version'],
-                      'terrain_sample': {'source': 'Mapzen Terrain Tiles on AWS (Terrarium)', 'zoom': TERRAIN_ZOOM,
+                      'terrain_sample': {'source': atlas_terrain.LABELS[atlas_terrain.DEFAULT], 'zoom': TERRAIN_ZOOM,
                                          'samples_per_tile': SAMPLES_PER_TILE ** 2, 'range_m': [low, high],
                                          'sea_threshold_m': SEA_M,
                                          'sea_tiles_generated_by_minecraft': len(candidates) - len(tiles)}},
             'quality_policy': 'LQ: terrain, Overture/OSM ways and buildings with presentation estimates',
             'llm_used': False, 'installed': False}
-    return plan, None
+    return atlas_terrain.with_source(plan, atlas_terrain.DEFAULT), None
 
 
 def way_window(plan):
