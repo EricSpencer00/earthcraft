@@ -268,16 +268,63 @@ class PrepareTests(unittest.TestCase):
                                 sampler=lambda lons, lats: np.full(lons.shape, -9999.0))
         self.assertFalse(out.exists())
 
-    def test_interpolation_is_refused(self):
+    def test_interpolated_prepare_records_the_blend_and_its_resampling(self):
+        import json
+        out = self.root / 'tile'
+        atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, fallback_zooms=(14,), sampler=self.ramp)
+        meta = json.loads((out / 'sources.json').read_text())
+        self.assertEqual(meta['elevation_interpolated_cells'], self.SIZE * self.SIZE)
+        self.assertIn('Bilinear', meta['resampling'])
+        self.assertEqual(meta['elevation_licence'], atlas_glo30.LICENSE)
+
+    def test_interpolated_prepare_refuses_when_too_few_cells_blend(self):
+        out = self.root / 'tile'
+
+        def stripes(lons, lats):  # neighbouring pixel columns alternate 100 / 400: no corner set agrees, nothing blends
+            return np.where(np.floor(lons * 3600) % 2 == 0, 100.0, 400.0)
+
         with self.assertRaises(ValueError):
-            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, self.root / 'tile',
-                                fallback_zooms=(14,), sampler=self.ramp)
+            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, fallback_zooms=(14,), sampler=stripes)
+        self.assertFalse(out.exists())
 
     def test_existing_destination_is_refused(self):
         out = self.root / 'tile'
         out.mkdir()
         with self.assertRaises(FileExistsError):
             atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, sampler=self.ramp)
+
+
+class BilinearTests(unittest.TestCase):
+    LON, LAT = -46.63, -23.55
+
+    @staticmethod
+    def ramp(lons, lats):
+        return 500.0 + 10.0 * (lats + 30.0) + 100.0 * (lons + 50.0)
+
+    def test_linear_surface_is_reproduced_and_every_point_blends(self):
+        lon, lat = np.meshgrid(np.linspace(self.LON, self.LON + 0.01, 6), np.linspace(self.LAT, self.LAT + 0.01, 6))
+        out, count = atlas_glo30.bilinear(lon, lat, np.full(lon.shape, -1.0), sampler=self.ramp)
+        np.testing.assert_allclose(out, self.ramp(lon, lat), rtol=0, atol=1e-6)
+        self.assertEqual(count, lon.size)
+
+    def test_cliff_between_corners_keeps_the_nearest_pixel(self):
+        centres, _, _ = atlas_glo30._pixel_frame(np.array([self.LON]), np.array([self.LAT]))
+        cut = centres[0][0] + 0.5 / atlas_glo30.PIXELS_PER_DEGREE  # between the 00 and 10 centres
+
+        def step(lons, lats):
+            return np.where(lons > cut, 400.0, 100.0)
+
+        lon, lat = np.array([self.LON]), np.array([self.LAT])
+        out, count = atlas_glo30.bilinear(lon, lat, np.array([123.0]), sampler=step)
+        np.testing.assert_allclose(out, [123.0])
+        self.assertEqual(count, 0)
+
+    def test_missing_corner_keeps_the_nearest_pixel(self):
+        lon, lat = np.array([self.LON]), np.array([self.LAT])
+        out, count = atlas_glo30.bilinear(lon, lat, np.array([77.0]),
+                                          sampler=lambda a, b: np.full(a.shape, np.nan))
+        np.testing.assert_allclose(out, [77.0])
+        self.assertEqual(count, 0)
 
 
 if __name__ == '__main__':
