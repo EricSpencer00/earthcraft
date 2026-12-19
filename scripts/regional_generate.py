@@ -48,7 +48,6 @@ from pyproj import Transformer
 from shapely.geometry import box, shape
 from shapely.ops import transform
 
-from aws_terrain import prepare as terrain
 from chicago_tiles import Journal, STAGES, digest, parse_shard, tile_plan
 import hf_store
 from hf_store import DatasetReader, DiskGuardError, GiB, MiB, StoreClient, human, parse_size
@@ -188,12 +187,14 @@ def building_provenance(ways, estimates, inputs):
 
 
 def make_source(tile, frame, root, readers, cache, footprint_index=None, water=None, cover_index=None,
-                canopy_index=None, colour_index=None):
+                canopy_index=None, colour_index=None, terrain_source=None):
     source = root/'sources'
     if (root/'sources-receipt.json').exists():
         return validate_sources(root, tile)
     if source.exists():
         source.rename(root/f'sources.incomplete-{time.time_ns()}')
+    import atlas_terrain
+    terrain_source = atlas_terrain.source_of({atlas_terrain.FIELD: terrain_source})
     inverse = Transformer.from_crs(frame['crs'], 4326, always_xy=True)
     lon, lat = inverse.transform(tile['west']+256, tile['north']-256)
     grid = {'size': tile['size'], 'west': tile['west'], 'north': tile['north'],
@@ -201,8 +202,8 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
         'axes': 'east +X, south +Z, elevation +Y', 'metres_per_block': 1,
         'cell_ground_distances_m': []}
     # Atlas pages (water model set) fill zoom-15 gaps from coarser Terrarium zooms; Chicago does not.
-    terrain(lon, lat, tile['size'], source, cache=cache, chart_meta=grid,
-            **({'fallback_zooms': (14, 13, 12)} if water is not None else {}))
+    atlas_terrain.prepare(lon, lat, tile['size'], source, cache=cache, chart_meta=grid, source=terrain_source,
+                          **({'fallback_zooms': (14, 13, 12)} if water is not None else {}))
     ways = select_ways(readers, tile, frame)
     if water is not None:  # atlas pages: sea and lake volumes from coastline polygons and bathymetry
         import atlas_water
@@ -872,7 +873,7 @@ def generate_tile(tile, job, root, ctx, phase=None):
     make_source(tile, frame, root, readers, ctx['cache_root'] / 'terrain',
                 footprint_index=ctx['indexes'].footprints() if ctx['footprints'] else None,
                 water=ctx.get('water'), cover_index=page_cover_index(ctx), canopy_index=page_canopy_index(ctx),
-                colour_index=page_colour_index(ctx))
+                colour_index=page_colour_index(ctx), terrain_source=ctx.get('terrain_source'))
     validate_sources(root, tile)
     receipts['sources'] = json.loads((root / 'sources-receipt.json').read_text())
     phase.lap('sources')
@@ -1494,6 +1495,7 @@ class Worker:
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
                        'water': self.plan.get('water'), 'cover': self.plan.get('cover'),
                        'canopy': self.plan.get('canopy'), 'colour': self.plan.get('colour'), 'control': self.control,
+                       'terrain_source': self.plan.get('terrain_source'),
                        **self.catalogs()}
                 if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
                     self.prefetcher = Prefetcher(self, ctx)

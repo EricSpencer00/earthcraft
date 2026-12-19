@@ -116,6 +116,13 @@ Terrain sampling: Terrarium zoom 15 is interpolated bilinearly between pixel cen
 within 50 m, so ~4 m source pixels do not show as terraces on the 1 m grid. Cliffs and corrupt pixels stay nearest.
 A tile under 50% interpolated is rejected.
 
+Terrain source: the planner's tile elevations (`atlas_page.sample_tiles`) and each tile's heights
+(`regional_generate.make_source`, used by the runner and `browser_build.py`) read terrain through one
+module, `atlas_terrain.py`, chosen by the plan's `terrain_source`. It defaults to `terrarium` and is
+left out of `plan.json` when it is the default, so published plans are unchanged. Only `terrarium` is
+accepted for now; a plan naming another source fails. Copernicus GLO-30 (`atlas_glo30.py`) is the
+next source behind this switch (#158 step 5) and comes with a `TERRAIN_VERSION` bump.
+
 Known limit: the Caspian and other below-sea-level water mapped as coastline gets a 0 m surface.
 
 ## Pages and order

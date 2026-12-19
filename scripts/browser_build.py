@@ -279,7 +279,8 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
             raise ValueError(f"Plan colour {plan['colour']} is not {atlas_colour.VERSION}")
         colour_index = indexes / atlas_colour.NAME
     rg.make_source(tile, frame, tile_root, [reader], cache / 'terrain', water=plan.get('water'),
-                   cover_index=cover_index, canopy_index=canopy_index, colour_index=colour_index)
+                   cover_index=cover_index, canopy_index=canopy_index, colour_index=colour_index,
+                   terrain_source=plan.get('terrain_source'))
     rg.validate_sources(tile_root, tile)
     receipts = {'sources': json.loads((tile_root / 'sources-receipt.json').read_text())}
     phase('sources')
