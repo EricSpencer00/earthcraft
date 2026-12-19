@@ -109,12 +109,12 @@ try{
       await page.locator('#place-elmhurst').click();
       await expect(page.locator('#selection-title')).toHaveText('Cell -103, -2');
       await expect(page.locator('#selection-details')).not.toContainText('Street-photo');
-      await expect(page.locator('#cell-blocks')).toHaveText('Explore in Minecraft viewer');
+      await expect(page.locator('#cell-blocks')).toHaveText('Open in 3D viewer');
       await expect(page.locator('#cell-view')).toHaveAttribute('data-state','empty',{timeout:20000});
       await expect(page.locator('#cell-view-status')).toHaveText('Not built yet.');
       await expect(page.locator('#selection-details')).toContainText('-26,368 / -512');
       // Elmhurst may read the saved world or, once republished, its tiles/v2 package (2026-11-11 recovery).
-      await expect(page.locator('#cell-blocks')).toHaveAttribute('href',/^\.\/blocks\.html\?block=-26240,-384&radius=8(&base=https%3A%2F%2Fhuggingface\.co%2Fdatasets%2FEricSpencer00%2Fearthcraft%2Fresolve%2F[0-9a-f]{40}%2Ftiles%2Fv2%2F-52_-1%2Fregion%2F&layout=flat-auto)?$/);
+      await expect(page.locator('#cell-blocks')).toHaveAttribute('href',/^\.\/blocks\.html\?area=-26368,-512,256(&base=https%3A%2F%2Fhuggingface\.co%2Fdatasets%2FEricSpencer00%2Fearthcraft%2Fresolve%2F[0-9a-f]{40}%2Ftiles%2Fv2%2F-52_-1%2Fregion%2F&layout=flat-auto)?$/);
       await expect(page.locator('#mapnote')).toContainText('Elmhurst · cell');
       await expect(page.locator('body')).toHaveAttribute('data-camera','idle',{timeout:15000});
       const accessibility=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();

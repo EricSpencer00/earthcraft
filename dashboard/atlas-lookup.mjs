@@ -78,10 +78,10 @@ export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeou
   return {repos,json,tileRepo};
 }
 
-// A viewer link for a published atlas tile: the whole tile, centred on its middle.
+// A viewer link for a published atlas tile: exactly the tile's 512 m square.
 export function viewerHref(repo,located,{view='iso'}={}){
   const q=new URLSearchParams({base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto',
-    block:`${located.tile.tx*512+256},${located.tile.tz*512+256}`,radius:'16',view});
+    area:`${located.tile.tx*512},${located.tile.tz*512},512`,view});
   return `./blocks.html?${q}`;
 }
 
