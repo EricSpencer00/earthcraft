@@ -7,7 +7,10 @@ export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
 // tile is in the plan but not on the dataset; or the page is not planned yet and the gateway can have
 // it planned first (requestPlan).
 export const buildable=(result,gateway=GATEWAY_URL)=>
-  (['missing','queued','planned'].includes(result?.status)&&Boolean(result.plan))||(result?.status==='unplanned'&&Boolean(gateway));
+  (['missing','queued','planned'].includes(result?.status)&&Boolean(result.plan))||(result?.status==='unplanned'&&Boolean(gateway))
+  ||(result?.status==='outdated'&&!result.runner&&Boolean(result.plan||result.replan&&gateway));
+// A fresh plan comes first: for a page nobody planned, or one planned before the current trees and colour.
+export const needsPlan=result=>result?.status==='unplanned'||result?.status==='outdated'&&Boolean(result.replan);
 export const PLAN_POLL_MS=30e3,PLAN_WAIT_MS=40*60e3;
 
 // Ask the gateway to plan a page nobody has planned. {status:'planning'|'planned'|'known'} or throws.

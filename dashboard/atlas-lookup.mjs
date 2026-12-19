@@ -1,9 +1,10 @@
 // Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
-import {locate} from './atlas.mjs?v=atlas-3';
+import {locateAll} from './atlas.mjs?v=atlas-4';
 import {frameForward} from './frame.mjs';
 import {CHICAGO,EARTH_LEDGER} from './layers.mjs?v=layers-1';
+import {staleParts,lacking} from './atlas-versions.mjs?v=versions-1';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
 const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
@@ -75,7 +76,25 @@ export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeou
     }
     return null;
   }
-  return {repos,json,tileRepo};
+  // Tile folders published under a page root in any shard (Hub tree listing, at most 4 pages of results a shard).
+  async function tileFolders(root){
+    const out=new Set();
+    for(const repo of await repos()){
+      let url=`${HUB}/api/datasets/${repo}/tree/main/${root}`;
+      for(let page=0;url&&page<4;page++){
+        const response=await get(url,{cache:'no-cache'});
+        if(response.status===404)break;
+        if(!response.ok)throw Error(`The dataset answered ${response.status} for ${root}.`);
+        for(const item of await response.json()){
+          const name=String(item?.path||'').split('/').pop();
+          if(item?.type==='directory'&&/^-?\d+_-?\d+$/.test(name))out.add(name);
+        }
+        url=/<([^>]+)>;\s*rel="next"/.exec(response.headers?.get('link')||'')?.[1]||null;
+      }
+    }
+    return out;
+  }
+  return {repos,json,tileRepo,tileFolders};
 }
 
 // A viewer link for a published atlas tile: exactly the tile's 512 m square.
@@ -85,8 +104,10 @@ export function viewerHref(repo,located,{view='iso'}={}){
   return `./blocks.html?${q}`;
 }
 
-// {status, located, ...}: published (repo, href) | queued (page being built) | missing (page done, tile failed)
-// | planned (page planned on request, tile not built) | sea | deferred (reason) | unplanned (page not reached yet).
+// {status, located, ...}: published (repo, href) | outdated (built before the current layers: repo, href, stale,
+// replan when its page needs a fresh plan first) | queued (page being built, or rebuilt by the runner) | missing
+// (page done, tile failed) | planned (page planned on request, tile not built) | sea | deferred (reason)
+// | unplanned (page not reached yet, or planned before the current layers). Current means atlas-versions.mjs.
 export async function lookupTile(lon,lat,reader=atlasReader()){
   // The Chicago metric tiles are the same ground the Chicago buttons show, so a published frame tile wins.
   const frame=locateInFrame(lon,lat);
@@ -94,19 +115,26 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
     const repo=await reader.tileRepo(`${frame.root}/${frame.tile.id}`);
     if(repo)return {status:'published',located:frame,repo,href:viewerHref(repo,frame)};
   }
-  const located=locate(lon,lat);
-  if(located.polar)return {status:'deferred',located,reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
-  const folder=`${located.root}/${located.tile.id}`;
-  const repo=await reader.tileRepo(folder);
-  if(repo)return {status:'published',located,repo,href:viewerHref(repo,located)};
-  const ledger=await reader.json(LEDGER);
-  const entry=ledger?.data?.pages?.[located.id];
+  const pages=locateAll(lon,lat);
+  if(pages[0].polar)return {status:'deferred',located:pages[0],reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
+  // Near a page edge the same ground is a tile of each page whose halo reaches it: a published copy answers.
+  const repos=await Promise.all(pages.map(page=>reader.tileRepo(`${page.root}/${page.tile.id}`)));
+  const at=Math.max(0,repos.findIndex(Boolean)),located=pages[at],repo=repos[at],folder=`${located.root}/${located.tile.id}`;
+  const [ledger,plan]=await Promise.all([reader.json(LEDGER),reader.json(`${located.root}/plan.json`)]);
+  const entry=ledger?.data?.pages?.[located.id],stalePlan=Boolean(plan)&&staleParts(plan.data).length>0;
+  if(repo){
+    const stale=staleParts((await reader.json(`${folder}/tile.json`))?.data?.layers);
+    if(!stale.length)return {status:'published',located,repo,href:viewerHref(repo,located)};
+    // A page the runner has reached is rebuilt by the runner; otherwise a visitor can rebuild it (after a fresh plan).
+    return {status:'outdated',located,repo,href:viewerHref(repo,located),stale,runner:Boolean(entry),
+      replan:stalePlan||!plan,plan:stalePlan?null:plan?.data||null};
+  }
   if(entry?.state==='sea')return {status:'sea',located};
   if(entry?.state==='deferred')return {status:'deferred',located,reason:String(entry.reason||'')};
-  const plan=await reader.json(`${located.root}/plan.json`);
   if(!entry){
-    // Not reached by the runner. A visitor's request may have planned it (atlas_page.py prepare).
-    if(plan){
+    // Not reached by the runner. A visitor's request may have planned it (atlas_page.py prepare); a plan made
+    // before the current trees and colour is asked for again, so nothing is built without them.
+    if(plan&&!stalePlan){
       const inPlan=plan.data?.tiles?.some(tile=>tile.id===located.tile.id);
       return inPlan?{status:'planned',located,plan:plan.data}:{status:'sea',located,plan:plan.data};
     }
@@ -117,7 +145,7 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
   }
   const planned=plan?.data?.tiles?.some(tile=>tile.id===located.tile.id);
   if(plan&&!planned)return {status:'sea',located,plan:plan.data};
-  if(entry.state==='active'||!plan)return {status:'queued',located,plan:plan?.data||null};
+  if(entry.state==='active'||!plan||stalePlan)return {status:'queued',located,plan:stalePlan?null:plan?.data||null};
   return {status:'missing',located,plan:plan.data};
 }
 
@@ -126,6 +154,7 @@ export function describe(result,name){
   const where=name?`${name}`:'This place';
   switch(result.status){
     case 'published':return `${where} is built.`;
+    case 'outdated':return `${where} is built without ${lacking(result.stale).join(' or ')}.${result.runner?' It is rebuilt with them soon.':''}`;
     case 'queued':return `${where} is being built now. Check back within the hour.`;
     case 'missing':return `${where} is not built yet. Its last build failed and will be retried.`;
     case 'planned':return `${where} is not built yet. You can build it in your browser.`;

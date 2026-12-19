@@ -1,6 +1,8 @@
 """contribution_build builds a requested set of tiles and publishes them in one commit.
 
-Tiles already on the dataset are skipped, and one tile's failure does not hold back the others."""
+Tiles already on the dataset with every current layer are skipped; one built before the current trees or
+colour is built again, and one tile's failure does not hold back the others."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,10 +15,10 @@ PAGE, ROOT = 'ec1/b0600/c1472', 'tiles/atlas/v3/ec1/b0600/c1472'
 
 class FakeHub:
     def __init__(self, published):
-        self.published = published
+        self.published = published  # {path: tile.json layers}
 
     def find(self, path):
-        return ('repo', b'{}') if path in self.published else (None, None)
+        return ('repo', json.dumps({'layers': self.published[path]}).encode()) if path in self.published else (None, None)
 
 
 class FakePackage:
@@ -47,15 +49,16 @@ class ContributionBuildTest(unittest.TestCase):
         def publish(staging, dest, **kwargs):
             commits.append((dest, sorted(p.parent.name for p in Path(staging).rglob('tile.json'))))
 
-        hub = FakeHub({f'{ROOT}/2_2/tile.json'})
+        current, stale = cb.atlas_page.versions(), {**cb.atlas_page.versions(), 'canopy': None, 'colour': None}
+        hub = FakeHub({f'{ROOT}/2_2/tile.json': current, f'{ROOT}/4_4/tile.json': stale})
         with tempfile.TemporaryDirectory() as work, \
                 mock.patch.object(cb.browser_build, 'build_tile', build_tile), \
                 mock.patch.object(cb.browser_build, 'export', export):
-            summary = cb.build(PAGE, ['1_1', '2_2', '3_3', '9_9'], work, repo='r', hub=hub, publish=publish,
+            summary = cb.build(PAGE, ['1_1', '2_2', '3_3', '4_4', '9_9'], work, repo='r', hub=hub, publish=publish,
                                log=lambda *a, **k: None)
             self.assertFalse(Path(work).exists(), 'scratch removed')
-        self.assertEqual(commits, [(ROOT, ['1_1', '3_3'])])
-        self.assertEqual((summary['built'], summary['skipped'], summary['failed']), (2, 1, 1))
+        self.assertEqual(commits, [(ROOT, ['1_1', '3_3', '4_4'])])
+        self.assertEqual((summary['built'], summary['skipped'], summary['failed']), (3, 1, 1))
 
 
 if __name__ == '__main__':

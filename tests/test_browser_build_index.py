@@ -51,5 +51,23 @@ class FetchWayIndexTest(unittest.TestCase):
             self.assertEqual((indexes / f'{bb.WAY_INDEX}.json').read_bytes(), b'LOCAL')
 
 
+class StalePlanTest(unittest.TestCase):
+    def test_a_plan_without_current_trees_and_colour_is_refused(self):
+        # ec1/b0896/c0488 (Detroit) was planned with bilinear terrain and no trees or colour; tiles built from it
+        # shipped without them. A stale plan must stop the build, not quietly drop layers.
+        import json
+        import atlas_page
+        with tempfile.TemporaryDirectory() as tmp:
+            control = Path(tmp) / 'work' / 'control'
+            (control / 'indexes').mkdir(parents=True)
+            plan = {'tile_prefix': ROOT, 'tiles': [{'id': '1_12'}], 'frame': {}, **atlas_page.versions(),
+                    'terrain': 'bilinear-v1', 'canopy': None, 'colour': None}
+            (control / 'plan.json').write_text(json.dumps(plan))
+            for ext in ('sqlite', 'json'):
+                (control / 'indexes' / f'{bb.WAY_INDEX}.{ext}').write_bytes(b'x')
+            with self.assertRaisesRegex(bb.StalePlan, 'canopy, colour, terrain'):
+                bb.build_tile('ec1/b0619/c1928', '1_12', Path(tmp) / 'work', Path(tmp) / 'cache', hub=hub_with({}))
+
+
 if __name__ == '__main__':
     unittest.main()

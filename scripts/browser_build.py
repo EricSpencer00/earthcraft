@@ -166,6 +166,10 @@ def palette():
     return {block: [float(v) for v in value] for block, value in sorted(texture_colors().items())}
 
 
+class StalePlan(ValueError):
+    """The page was planned before the current terrain, water, land cover, trees or colour (atlas_page.versions)."""
+
+
 def index_names(plan):
     """The page index files a plan's tiles read: the way index, and its land cover, trees and colour when the plan has them."""
     names = [f'{WAY_INDEX}.sqlite', f'{WAY_INDEX}.json']
@@ -225,6 +229,10 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
         plan = json.loads(raw)
         fetch_way_index(hub, page, root, indexes, plan)
         (control / 'plan.json').write_text(json.dumps(plan))
+    # A stale plan builds a tile without trees or colour; refuse it so the page is planned again (prepare upgrades it).
+    stale = atlas_page.stale_parts(plan)
+    if stale:
+        raise StalePlan(f'{page} was planned before the current {", ".join(stale)}; it needs a fresh plan')
     tile = next((entry for entry in plan['tiles'] if entry['id'] == tile_id), None)
     if tile is None:
         raise LookupError(f'{tile_id} is not a land tile of {page}')
@@ -297,7 +305,7 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
                  'journal_stages': ['sources', 'geometry'], 'prior_evidence': {},
                  'seconds': round(time.monotonic() - started, 1), 'phase_seconds': phases}
     package = package_tile(tile, tile_root, receipts=receipts, delivered=world, lq=None,
-                           plan_sha256=digest(plan), frame_sha256=digest(frame), generator=generator,
+                           plan_sha256=digest(plan), frame_sha256=digest(frame), generator=generator, plan=plan,
                            prefixes={cache: 'cache:', control: 'control:', rg.ROOT: 'repo:'}, notes=[])
     phase('package')
     reader.close()

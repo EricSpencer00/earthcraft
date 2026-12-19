@@ -97,13 +97,34 @@ export function pageEnvelope(address){
 // polar is true for pages the atlas defers (beyond 85 degrees: no terrain source there).
 export function locate(lon,lat){
   lon=canonicalLongitude(lon,lat);
-  const page=addressFor(lon,lat),bounds=pageBounds(page);
+  return locateOn(addressFor(lon,lat),lon,lat);
+}
+function locateOn(page,lon,lat){
+  const bounds=pageBounds(page);
   const polar=page.band===0||page.band===BAND_COUNT-1||Math.max(Math.abs(bounds.south),Math.abs(bounds.north))>WEB_MERCATOR_LIMIT;
   const result={page,id:pageId(page),root:pageRoot(page),bounds,polar};
   if(page.band===0||page.band===BAND_COUNT-1)return result;
   const envelope=pageEnvelope(page),[easting,northing]=pageProjection(page)(lon,lat);
   const x=easting-envelope.west,z=envelope.north-northing,tx=Math.floor(x/TILE_M),tz=Math.floor(z/TILE_M);
   return {...result,envelope,x,z,tile:{tx,tz,id:`${tx}_${tz}`}};
+}
+
+// Every page that builds ground at a point: its own page first, then neighbours whose 512 m halo reaches it.
+// A tile near a page edge exists twice, so a published copy on either page is the same ground.
+export function locateAll(lon,lat){
+  const own=locate(lon,lat);
+  if(own.polar||!own.tile)return [own];
+  const step=2*HALO_M/111320,seen=new Set([own.id]),found=[own];
+  for(const [dx,dy] of [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]){
+    const lat2=Math.max(-89,Math.min(89,lat+dy*step)),lon2=lon+dx*step/Math.max(.01,Math.cos(lat*RAD));
+    const page=addressFor(canonicalLongitude(lon2,lat2),lat2),id=pageId(page);
+    if(seen.has(id))continue;seen.add(id);
+    const other=locateOn(page,canonicalLongitude(lon,lat),lat);
+    if(other.polar||!other.tile)continue;
+    const {envelope:e,x,z}=other;
+    if(x>=0&&z>=0&&x<e.east-e.west&&z<e.north-e.south)found.push(other);
+  }
+  return found;
 }
 
 // Inverse of pageProjection: page metres to WGS84, by Newton steps from the page centre (sub-millimetre).

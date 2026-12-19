@@ -1,12 +1,15 @@
 // Whole-Earth atlas progress, read live from the ledger the hourly runs publish
 // (tiles/atlas/v3/ec1/ledger.json, newest shard first). The Chicago snapshot on the map is a
 // separate, older world; without this the atlas pages the runs build every hour never show.
-import {pageBounds} from './atlas.mjs?v=atlas-3';
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-9';
+import {pageBounds} from './atlas.mjs?v=atlas-4';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-10';
+import {staleParts} from './atlas-versions.mjs?v=versions-1';
 
 const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;
 // Pages the map draws, and what each means to a visitor. Sea, empty and deferred pages have nothing to show.
+// A complete page built before the current trees or colour (atlas-versions.mjs) is 'basic', never plain 'built'.
 export const SHOWN={complete:'built',active:'building'};
+export const pageState=entry=>entry?.state==='complete'&&staleParts(entry).length?'basic':SHOWN[entry?.state];
 
 export function address(id){
   const m=PAGE.exec(String(id));
@@ -15,11 +18,11 @@ export function address(id){
 
 // {built, building, tiles, latest: {id, at}} from a ledger's pages; tiles counts built pages only.
 export function summarize(ledger){
-  const out={built:0,building:0,skipped:0,tiles:0,latest:null};
+  const out={built:0,current:0,building:0,skipped:0,tiles:0,latest:null};
   for(const [id,entry] of Object.entries(ledger?.pages||{})){
     if(!address(id)||!entry)continue;
     if(entry.state==='complete'){
-      out.built++;out.tiles+=Number(entry.tiles)||0;
+      out.built++;out.tiles+=Number(entry.tiles)||0;if(!staleParts(entry).length)out.current++;
       const at=Date.parse(entry.updated_utc);
       if(Number.isFinite(at)&&(!out.latest||at>out.latest.at))out.latest={id,at};
     }else if(entry.state==='active')out.building++;
@@ -32,7 +35,7 @@ export function summarize(ledger){
 export function pagesGeoJSON(ledger){
   const features=[];
   for(const [id,entry] of Object.entries(ledger?.pages||{})){
-    const page=address(id),state=SHOWN[entry?.state];
+    const page=address(id),state=pageState(entry);
     if(!page||!state)continue;
     let b;
     try{b=pageBounds(page);}catch{continue;}
@@ -55,7 +58,7 @@ export function extent(collection){
 export function sentence(summary,now=Date.now()){
   if(!summary.built&&!summary.building)return 'Whole Earth: no atlas pages finished yet.';
   const pages=n=>`${n.toLocaleString('en-US')} page${n===1?'':'s'}`;
-  let text=`Whole Earth: ${pages(summary.built)} built (${summary.tiles.toLocaleString('en-US')} tiles)`;
+  let text=`Whole Earth: ${pages(summary.built)} built (${summary.tiles.toLocaleString('en-US')} tiles), ${summary.current.toLocaleString('en-US')} with trees and colour`;
   if(summary.building)text+=`, ${pages(summary.building)} in progress`;
   text+='.';
   if(summary.latest){

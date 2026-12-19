@@ -1,6 +1,6 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-9';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-10';
 import {CHICAGO,EARTH,COMMIT} from './layers.mjs?v=layers-1';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';

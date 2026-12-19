@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import {locate} from '../dashboard/atlas.mjs';
+import {locate,locateAll} from '../dashboard/atlas.mjs';
 import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
+import {VERSIONS} from '../dashboard/atlas-versions.mjs';
+import {buildable,needsPlan} from '../dashboard/contribute-tile.mjs';
 
 // A fake Hub: repos maps repo -> {path: content}; a path whose content is true is a file only.
 function hub(repos,{log=[]}={}){
@@ -34,7 +36,7 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
 {
   // Published in shard 2: newest shard first, link to its region folder, centred on the block.
   const log=[];
-  const reader=atlasReader({fetch:hub({[BASE_REPO]:{},[shardRepo(2)]:{[`${folder}/tile.json`]:{}}},{log})});
+  const reader=atlasReader({fetch:hub({[BASE_REPO]:{},[shardRepo(2)]:{[`${folder}/tile.json`]:{layers:VERSIONS}}},{log})});
   assert.deepEqual(await reader.repos(),[shardRepo(2),BASE_REPO]);
   const result=await lookupTile(lon,lat,reader);
   assert.equal(result.status,'published');
@@ -54,7 +56,7 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
 {
   // The ledger is read from the newest shard that has it; the plan decides land or sea.
   const ledger=state=>({pages:{[at.id]:{state,reason:'ground too high'}}});
-  const plan=ids=>({tiles:ids.map(id=>({id}))});
+  const plan=ids=>({...VERSIONS,tiles:ids.map(id=>({id}))});
   const cases=[
     [{[BASE_REPO]:{}},'unplanned'],
     // Planned on a visitor's request (atlas_page.py prepare), before the runner reaches it.
@@ -71,8 +73,13 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
     // An old 'sea' ledger in the base repo, a newer 'active' one in shard 2: the newer one counts.
     [{[BASE_REPO]:{[LEDGER]:ledger('sea')},[shardRepo(2)]:{[LEDGER]:ledger('active'),[`${at.root}/plan.json`]:plan([at.tile.id])}},'queued'],
   ];
+  // Planned before the current trees and colour (Detroit, ec1/b0896/c0488): asked for again, never built from.
+  const stale={...plan([at.tile.id]),canopy:null,colour:null};
+  cases.push([{[BASE_REPO]:{[`${at.root}/plan.json`]:stale}},'unplanned']);
+  cases.push([{[BASE_REPO]:{[LEDGER]:ledger('complete'),[`${at.root}/plan.json`]:stale}},'queued']);
   for(const [repos,status] of cases){
     const result=await lookupTile(lon,lat,atlasReader({fetch:hub(repos)}));
+    if(repos[BASE_REPO]?.[`${at.root}/plan.json`]===stale)assert.ok(!buildable(result,null),'a stale plan is never built from');
     assert.equal(result.status,status,JSON.stringify(repos));
     assert.equal(result.href,undefined);
     assert.ok(describe(result,'Wrigley Field').startsWith('Wrigley Field'));
@@ -126,3 +133,29 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   assert.deepEqual(await atlasReader({fetch:site({ok:true,status:200,json:async()=>['evil/repo']}),shardList:'https://site/shards.json'}).repos(),[BASE_REPO]);
 }
 console.log('atlas lookup passed');
+
+{
+  // Built before the current trees and colour: outdated, never shown as plain 'built'. Off the runner's ledger
+  // a visitor rebuilds it, after a fresh plan when the page's plan is stale too.
+  const plan={...VERSIONS,tiles:[{id:at.tile.id}]},tile={layers:{...VERSIONS,canopy:null,colour:null}};
+  const repos=extra=>({[BASE_REPO]:{[`${folder}/tile.json`]:tile,...extra}});
+  const fresh=await lookupTile(lon,lat,atlasReader({fetch:hub(repos({[`${at.root}/plan.json`]:plan}))}));
+  assert.deepEqual([fresh.status,fresh.stale,fresh.replan,fresh.runner],['outdated',['canopy','colour'],false,false]);
+  assert.ok(fresh.href&&buildable(fresh,null)&&!needsPlan(fresh));
+  assert.equal(describe(fresh,'Ally Detroit Center'),'Ally Detroit Center is built without trees or ground colour.');
+  const stalePlan=await lookupTile(lon,lat,atlasReader({fetch:hub(repos({[`${at.root}/plan.json`]:{...plan,canopy:null}}))}));
+  assert.ok(stalePlan.replan&&needsPlan(stalePlan)&&buildable(stalePlan)&&!buildable(stalePlan,null));
+  const runner=await lookupTile(lon,lat,atlasReader({fetch:hub(repos({[`${at.root}/plan.json`]:plan,[LEDGER]:{pages:{[at.id]:{state:'complete'}}}}))}));
+  assert.ok(runner.runner&&!buildable(runner));assert.match(describe(runner,'X'),/rebuilt with them soon/);
+}
+{
+  // Ally Detroit Center sits 25 m inside page c0487, in the halo of c0488: the tile published on c0488 answers.
+  const [lon2,lat2]=[-83.0466,42.3297],pages=locateAll(lon2,lat2),[own,east]=pages;
+  assert.deepEqual(pages.map(p=>`${p.id} ${p.tile.id}`),['ec1/b0896/c0487 33_12','ec1/b0896/c0488 1_12']);
+  const result=await lookupTile(lon2,lat2,atlasReader({fetch:hub({[BASE_REPO]:{[`${east.root}/${east.tile.id}/tile.json`]:{layers:VERSIONS},
+    [`${own.root}/plan.json`]:{...VERSIONS,tiles:[{id:own.tile.id}]}}})}));
+  assert.deepEqual([result.status,result.located.id],['published',east.id]);
+  assert.match(result.href,/c0488%2F1_12%2Fregion/);
+  assert.equal(locateAll(-83.1,42.3).length,1);
+}
+console.log('Outdated tiles and stale plans passed');
