@@ -1,4 +1,5 @@
 """Atlas pages: addressing, placement, page order, planning and Overture tag mapping (offline)."""
+import json
 from pathlib import Path
 import sys
 import sqlite3
@@ -26,6 +27,16 @@ class AtlasPageTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_one_version_contract(self):
+        # The site reads the same versions the runner builds with; tile manifests declare the same keys.
+        module = (Path(__file__).resolve().parents[1] / 'dashboard/atlas-versions.mjs').read_text()
+        site = json.loads(module.split('Object.freeze(', 1)[1].split(');', 1)[0])
+        self.assertEqual(site, atlas_page.versions(), 'copy atlas_page.py versions into dashboard/atlas-versions.mjs')
+        self.assertEqual(sorted(atlas_page.versions()), sorted(regional_tiles.LAYER_KEYS))
+        self.assertEqual(atlas_page.stale_parts(atlas_page.versions()), [])
+        self.assertEqual(atlas_page.stale_parts({**atlas_page.versions(), 'canopy': None, 'terrain': 'bilinear-v1'}),
+                         ['canopy', 'terrain'])
 
     def test_parse_page_forms_agree(self):
         address = atlas.address_for(*SF)

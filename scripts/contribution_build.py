@@ -44,8 +44,9 @@ def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=pri
     staging.mkdir(parents=True)
     built, skipped, failed = [], [], []
     for tile in tiles:
-        if hub.find(f'{root}/{tile}/tile.json')[1] is not None:
-            skipped.append(tile)  # the runner or an earlier contribution got there first
+        published = hub.find(f'{root}/{tile}/tile.json')[1]
+        if published is not None and not atlas_page.stale_parts(json.loads(published).get('layers') or {}):
+            skipped.append(tile)  # the runner or an earlier contribution got there first, with every current layer
             continue
         try:
             package = browser_build.build_tile(page, tile, work / 'build' / tile, cache, hub=hub, revision=revision,

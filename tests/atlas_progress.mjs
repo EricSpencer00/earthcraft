@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import {address,summarize,pagesGeoJSON,extent,sentence,loadProgress} from '../dashboard/atlas-progress.mjs';
 import {pageBounds} from '../dashboard/atlas.mjs';
 import {LEDGER,HUB,BASE_REPO,shardRepo} from '../dashboard/atlas-lookup.mjs';
+import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 
 const ledger={pages:{
-  'ec1/b0881/c1541':{state:'complete',tiles:1064,updated_utc:'2026-12-09T17:40:00Z'},
+  'ec1/b0881/c1541':{state:'complete',tiles:1064,updated_utc:'2026-12-09T17:40:00Z',...VERSIONS},
+  // Built before the current trees and colour, as 330 of 333 pages were on Dec 19: basic, not plain built.
+
   'ec1/b0881/c1542':{state:'complete',tiles:900,updated_utc:'2026-12-11T18:45:00Z'},
   'ec1/b0620/c1927':{state:'active',tiles:700,stages:{complete:10,pending:1390}},
   'ec1/b0001/c0001':{state:'deferred',reason:'polar'},
@@ -19,11 +22,12 @@ assert.equal(summary.built,2);
 assert.equal(summary.building,1);
 assert.equal(summary.skipped,2);
 assert.equal(summary.tiles,1964);   // built pages only
+assert.equal(summary.current,1);
 assert.equal(summary.latest.id,'ec1/b0881/c1542');
 
 const pages=pagesGeoJSON(ledger);
 assert.deepEqual(pages.features.map(f=>[f.properties.id,f.properties.state]).sort(),
-  [['ec1/b0620/c1927','building'],['ec1/b0881/c1541','built'],['ec1/b0881/c1542','built']]);
+  [['ec1/b0620/c1927','building'],['ec1/b0881/c1541','built'],['ec1/b0881/c1542','basic']]);
 const b=pageBounds({band:881,column:1541}),ring=pages.features.find(f=>f.properties.id==='ec1/b0881/c1541').geometry.coordinates[0];
 assert.deepEqual(ring[0],[b.west,b.south]);
 assert.deepEqual(ring.at(-1),ring[0]);
@@ -32,7 +36,7 @@ assert.ok(w<e&&s<n);
 assert.equal(extent({features:[]}),null);
 
 const now=Date.parse('2026-12-11T19:00:00Z');
-assert.equal(sentence(summary,now),'Whole Earth: 2 pages built (1,964 tiles), 1 page in progress. Last page finished 15 min ago.');
+assert.equal(sentence(summary,now),'Whole Earth: 2 pages built (1,964 tiles), 1 with trees and colour, 1 page in progress. Last page finished 15 min ago.');
 assert.equal(sentence(summarize({pages:{}}),now),'Whole Earth: no atlas pages finished yet.');
 assert.match(sentence({...summary,latest:{id:'x',at:now-5*3600e3}},now),/5 h ago\.$/);
 

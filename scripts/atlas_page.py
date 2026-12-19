@@ -191,6 +191,18 @@ def page_order(seeds, *, max_ring=None):
 PAGE_LAYERS = {'cover': atlas_cover, 'canopy': atlas_canopy, 'colour': atlas_colour}
 
 
+def versions():
+    """The current version of each part of an atlas page. Plans, ledger entries, tile manifests (layers) and the
+    site (dashboard/atlas-versions.json, checked by tests) all compare against this one definition."""
+    return {'terrain': TERRAIN_VERSION, 'water': atlas_water.VERSION,
+            **{key: layer.VERSION for key, layer in PAGE_LAYERS.items()}}
+
+
+def stale_parts(record):
+    """The parts of a plan, ledger entry or tile's layers that are missing or not current."""
+    return sorted(key for key, version in versions().items() if record.get(key) != version)
+
+
 def current_layers(record):
     """True when a plan or ledger entry carries every page layer at its current version."""
     return all(record.get(key) == layer.VERSION for key, layer in PAGE_LAYERS.items())
@@ -421,8 +433,7 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
     published = read_json(dataset, f'{root}/plan.json')
     if published is not None:
         plan = published
-        if (plan.get('terrain') != TERRAIN_VERSION or plan.get('water') != atlas_water.VERSION
-                or not current_layers(plan)):
+        if stale_parts(plan):
             # An older page being rebuilt: the new plan hash makes its published tiles ineligible for
             # adoption, so every tile is built again with the current terrain, water, land cover and trees.
             stale = [layer for key, layer in PAGE_LAYERS.items() if plan.get(key) != layer.VERSION]
@@ -1023,6 +1034,7 @@ def build_parser():
     page.add_argument('--lonlat', nargs=2, type=float, required=True)
     nxt = sub.add_parser('next', help='the next pages the ledger has not finished')
     nxt.add_argument('--count', type=int, default=5)
+    sub.add_parser('versions', help='the current version of each page part, as JSON (dashboard/atlas-versions.json)')
     plan = sub.add_parser('plan', help='plan one page into a local folder (no upload)')
     plan.add_argument('--page', required=True)
     plan.add_argument('--out', type=Path, required=True)
@@ -1062,6 +1074,9 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.command == 'versions':
+        print(json.dumps(versions(), indent=1, sort_keys=True))
+        return 0
     if args.command == 'page':
         address = atlas.address_for(*args.lonlat)
         manifest = atlas.page_manifest(address)

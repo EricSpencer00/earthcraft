@@ -4,10 +4,11 @@ import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {CHICAGO,LAKE} from './layers.mjs?v=layers-1';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-9';
-import {pageInverse} from './atlas.mjs?v=atlas-3';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-5';
-import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-4';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-10';
+import {pageInverse,locate} from './atlas.mjs?v=atlas-4';
+import {staleParts,lacking} from './atlas-versions.mjs?v=versions-1';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-6';
+import {buildable,needsPlan,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-5';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -206,13 +207,16 @@ function fitGeography(){
 // Whole-Earth atlas pages from the hourly runs' ledger: the overview line, and the pages on the map.
 let atlasProgress=null,atlasProgressTimer=0;
 const ATLAS_PROGRESS_MS=10*60*1000;
+// Built with the current trees and colour: green. Built without them (atlas-versions.mjs): amber, as Chicago's
+// lower detail level. Being built: gray.
+const pageFill=()=>['match',['get','state'],'building',color('gray'),'basic',color('amber'),color('green')];
 function drawAtlasPages(){
   if(!geoMap||!atlasProgress)return;
   if(!geoMap.isStyleLoaded()){geoMap.once('idle',drawAtlasPages);return;}
   const source=geoMap.getSource('atlas-pages');
   if(source){source.setData(atlasProgress.pages);return;}
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
-  const fill=['match',['get','state'],'building',color('amber'),color('green')];
+  const fill=pageFill();
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
   // Like Chicago's cells: one flat tint, no outlines or seams. The basemap's water is drawn again over it, so
   // sea and lakes inside a page stay water without reading any page's 512 m tile plan.
@@ -222,6 +226,38 @@ function drawAtlasPages(){
   const water=geoMap.getStyle().layers.find(layer=>layer.id==='water');
   if(water)geoMap.addLayer({...water,id:'atlas-water'},below);
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':2,'line-opacity':['interpolate',['linear'],['zoom'],4,1,6,0,9,0,10,.8]}},below);  // a dot zoomed out; the built area's edge zoomed in
+  geoMap.addSource('loose-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  geoMap.addLayer({id:'loose-tiles-fill',type:'fill',source:'loose-tiles',paint:{'fill-color':fill,'fill-opacity':.45,'fill-antialias':false}},below);
+  geoMap.on('moveend',drawLooseTiles);drawLooseTiles();
+}
+// Tiles on pages the runner's ledger does not list yet (built by visitors, like downtown Detroit's), drawn tile by
+// tile once zoomed in, each green or amber by the layers its tile.json declares.
+let looseShown=false;
+const loosePages=new Map(),LOOSE_ZOOM=10,LOOSE_TILE_READS=150;
+function loosePage(located){
+  if(!loosePages.has(located.id))loosePages.set(located.id,(async()=>{
+    const plan=await atlasData.json(`${located.root}/plan.json`);
+    if(!plan)return [];
+    const names=[...await atlasData.tileFolders(located.root)],stalePlan=staleParts(plan.data).length>0;
+    const states=await Promise.all(names.map((id,i)=>stalePlan||i>=LOOSE_TILE_READS?'basic'
+      :atlasData.json(`${located.root}/${id}/tile.json`).then(tile=>staleParts(tile?.data?.layers).length?'basic':'built',()=>'basic')));
+    return names.map((id,i)=>{const [tx,tz]=id.split('_').map(Number);
+      return {...targetOutline({...located,tile:{tx,tz}}),properties:{id,state:states[i]}};});
+  })().catch(()=>{loosePages.delete(located.id);return [];}));
+  return loosePages.get(located.id);
+}
+async function drawLooseTiles(){
+  const source=geoMap?.getSource('loose-tiles');
+  if(!source||!atlasProgress||geoMap.getZoom()<LOOSE_ZOOM)return;
+  const listed=new Set(atlasProgress.pages.features.map(f=>f.properties.id)),seen=new Map(),{width,height}=geoMap.getCanvas().getBoundingClientRect();
+  for(let i=0;i<=4;i++)for(let j=0;j<=4;j++){
+    const {lng,lat}=geoMap.unproject([width*i/4,height*j/4]),at=locate(lng,lat);
+    if(!at.polar&&!listed.has(at.id))seen.set(at.id,at);
+  }
+  const features=(await Promise.all([...seen.values()].map(loosePage))).flat();
+  if(features.length||looseShown)source.setData({type:'FeatureCollection',features});
+  looseShown=features.length>0;
+  $('legend-atlas-basic').hidden=!features.some(f=>f.properties.state==='basic')&&!atlasProgress.pages.features.some(f=>f.properties.state==='basic');
 }
 // The map opens on everything built (Chicago and the whole-Earth pages) until the visitor moves it.
 let mapMoved=false;
@@ -238,6 +274,7 @@ async function refreshAtlasProgress(){
     $('atlas-progress').textContent=sentence(atlasProgress.summary);
     $('atlas-show').hidden=!atlasProgress.pages.features.length;
     $('legend-atlas').hidden=!atlasProgress.pages.features.length;
+    $('legend-atlas-basic').hidden=!atlasProgress.pages.features.some(f=>f.properties.state==='basic');
     const first=!geoMap?.getSource('atlas-pages');
     drawAtlasPages();
     if(first&&!new URLSearchParams(location.search).size)fitEverything();
@@ -268,8 +305,8 @@ async function answerAt(lng,lat,name,token){
     if(token!==searchToken)return;
     if(geographic())clearSelection();
     if(result.status!=='published'&&result.located?.tile&&sentRecently(result.located)){showResult(`${name} is being added. It joins the map within the hour.`);showTarget(result.located);return;}
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat]}:null);
-    if(result.status==='published')previewAtlasTile(result,lng,lat,name);
+    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat],result}:null);
+    if(['published','outdated'].includes(result.status))previewAtlasTile(result,lng,lat,name);
   }catch(error){if(token===searchToken)showResult(error.message);}
 }
 // Tiles this browser sent to be added: coming back before they land says so instead of offering the build again.
@@ -288,7 +325,8 @@ function previewAtlasTile(result,lng,lat,name){
   selectedIndex=null;
   $('selection-title').textContent=name;
   const details=$('selection-details');details.replaceChildren();
-  for(const [label,value] of [['Size','512 × 512 m'],['Location',lat.toFixed(4)+'°, '+lng.toFixed(4)+'°']]){
+  const detail=result.stale?.length?'No '+lacking(result.stale).join(' or '):'Trees and colour';
+  for(const [label,value] of [['Size','512 × 512 m'],['Location',lat.toFixed(4)+'°, '+lng.toFixed(4)+'°'],['Detail',detail]]){
     const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
     dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
   }
@@ -610,9 +648,11 @@ function openBuildCard(build){
   if(building)return;
   pendingBuild=build;
   const {name,status,located}=build;
+  const outdated=status==='outdated';
   $('build-title').textContent=name;
-  $('build-lede').textContent='Not built yet. Your browser can build it now.';
-  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent='Build it';builtTile=null;
+  $('build-lede').textContent=outdated?`Built without ${lacking(build.result.stale).join(' or ')}. Your browser can rebuild it with them.`
+    :'Not built yet. Your browser can build it now.';
+  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent=outdated?'Rebuild it':'Build it';builtTile=null;
   $('build-card').hidden=false;
   showTarget(located);
   if(geoMap&&located){const [lng,lat]=build.lonlat;mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
@@ -630,21 +670,22 @@ function ticking(update){
 $('build-close').onclick=closeBuildCard;
 $('build-start').onclick=async()=>{
   if(!pendingBuild||building)return;
-  let {located,name,status,lonlat}=pendingBuild;
+  let {located,name,status,lonlat,result:found}=pendingBuild;
   building=true;builtTile=null;$('build-start').hidden=true;$('build-close').disabled=true;$('build-result').hidden=true;
-  const names=status==='unplanned'?['Map the area','Build the blocks']:['Build the blocks'];
+  const planFirst=needsPlan(found)||status==='unplanned';
+  const names=planFirst?['Map the area','Build the blocks']:['Build the blocks'];
   const step=buildSteps(names);let at=0,stop=()=>{};
   $('build-lede').textContent='Keep this tab open.';
   try{
-    if(status==='unplanned'){
+    if(planFirst){
       // Mapping runs on our runner, usually a few minutes; the clock shows it is still going.
       stop=ticking(time=>step(0,'active',`Roads, buildings and terrain · ${time}`));
       await requestPlan({page:located.id,lonlat});
       const until=Date.now()+PLAN_WAIT_MS;let result;
       do{await new Promise(resolve=>setTimeout(resolve,PLAN_POLL_MS));result=await lookupTile(lonlat[0],lonlat[1],atlasData);}
-      while(result.status==='unplanned'&&Date.now()<until);
+      while(needsPlan(result)&&Date.now()<until);
       stop();
-      if(result.status==='unplanned')throw Error('Mapping is taking longer than usual. Try again later.');
+      if(needsPlan(result))throw Error('Mapping is taking longer than usual. Try again later.');
       if(!buildable(result))throw Error(describe(result,name));
       located=result.located;step(0,'done');at=1;
     }

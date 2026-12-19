@@ -284,8 +284,12 @@ class Package:
         return sum(item['bytes'] for item in self.items)
 
 
+# The parts of an atlas page a tile is built from (atlas_page.versions); a tile.json declares them as layers.
+LAYER_KEYS = ('canopy', 'colour', 'cover', 'terrain', 'water')
+
+
 def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, frame_sha256, generator,
-                 prefixes=None, baselines=(), notes=None):
+                 prefixes=None, baselines=(), notes=None, plan=None):
     """Write tiles/v2/<tile>/ under root/package and return the Package (nothing uploaded yet).
 
     receipts: {stage: receipt dict as generated}. delivered: world directory
@@ -380,6 +384,8 @@ def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, 
         'attribution': attribution(json.dumps(receipts, default=str) + used_sources(root)), 'path_conventions': PATH_CONVENTIONS,
         'privacy': 'Generator-only regions: no players, entities, block entities or scheduled ticks (audited).',
         'notes': notes or []}
+    if plan and 'terrain' in plan:  # an atlas page: say which terrain, water, land cover, trees and colour it holds
+        manifest['layers'] = {key: plan.get(key) for key in LAYER_KEYS}
     raw = canonical(assert_portable(mapping.rewrite(manifest), 'tile.json'))
     (package / 'tile.json').write_bytes(raw)
     digest = sha_bytes(raw)

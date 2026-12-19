@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {handle,Quota} from '../gateway/src/gateway.mjs';
 import {checkPackedRegion,UploadError} from '../gateway/src/checks.mjs';
 import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from '../gateway/src/decoys.mjs';
+import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 
 const SITE='https://ericspencer.us',PAGE='ec1/b0865/c0309',ROOT='tiles/atlas/v3/ec1/b0865/c0309',TILE='7_-2';
 const BASE='EricSpencer00/earthcraft',SHARD2=`${BASE}-shard-2`;
@@ -39,6 +40,9 @@ function fakeServices(state,dispatched=[]){
     }
     if((m=u.pathname.match(/^\/datasets\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/))){
       if(m[2]==='tiles/atlas/v3/ec1/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
+      if(m[2].endsWith('/tile.json'))return state.published?.[m[1]]?.includes(m[2])
+        ?Response.json({layers:state.stale?.includes(m[2])?{...VERSIONS,canopy:null}:VERSIONS}):new Response('',{status:404});
+      if(m[2].endsWith('/plan.json')&&state.published?.[m[1]]?.includes(m[2]))return Response.json({...VERSIONS,...(state.stalePlan?{canopy:null}:{})});
       const plan=Object.entries(state.plans||{[PAGE]:state.plan}).find(([page])=>m[2]===`tiles/atlas/v3/${page}/plan.json`)?.[1];
       return plan&&m[1]===BASE?Response.json(plan):new Response('',{status:404});
     }
@@ -53,7 +57,7 @@ function memoryQuota(){
   return {data,ns:{idFromName:name=>name,get:()=>({fetch:(url,init)=>object.fetch(new Request(url,init))})}};
 }
 const tiles=n=>Array.from({length:n},(_,i)=>({id:`${i}_${i%7}`}));
-const plan={tile_prefix:ROOT,tiles:[{id:TILE},...tiles(200)]};
+const plan={...VERSIONS,tile_prefix:ROOT,tiles:[{id:TILE},...tiles(200)]};
 const environment=(extra={})=>({GH_TOKEN:'gh_secret',IP_SALT:'salt',QUOTA:memoryQuota().ns,...extra});
 async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',origin=SITE,dispatched=[]}={}){
   const text=JSON.stringify(body);
@@ -107,7 +111,7 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   assert.deepEqual([first.status,first.body.tiles],[202,DECOYS]);
   assert.equal((await send(env,{page:PAGE,more:true},{dispatched})).status,202);
   assert.equal(dispatched.length,2);assert.ok(dispatched.every(r=>r.inputs.tiles.split(',').length===DECOYS));
-  const full={plan:{tile_prefix:ROOT,tiles:[{id:'1_1'}]},published:{[BASE]:[`${ROOT}/1_1/tile.json`]}};
+  const full={plan:{...VERSIONS,tile_prefix:ROOT,tiles:[{id:'1_1'}]},published:{[BASE]:[`${ROOT}/1_1/tile.json`]}};
   assert.match((await send(environment(),{page:PAGE,more:true},{state:full})).body.error,/Every tile/);
 }
 {
@@ -129,7 +133,8 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   const cases=[
     [{plan,published:{[BASE]:[`${ROOT}/${TILE}/tile.json`]}},{},409,/already built/],
     [{},{},409,/not planned/],
-    [{plan:{tile_prefix:ROOT,tiles:[{id:'8_-2'}]}},{},409,/open sea/],
+    [{plan:{...plan,canopy:null,colour:null}},{},409,/fresh plan/],
+    [{plan:{...VERSIONS,tile_prefix:ROOT,tiles:[{id:'8_-2'}]}},{},409,/open sea/],
     [{plan},{page:'ec1/b0000/c0000'},422,/Polar/],
     [{plan},{tile:'7-2'},422,/tile must/],
     [{plan,githubStatus:404},{},502,/GitHub/],
@@ -139,6 +144,9 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
     const result=await send(env,{page:PAGE,tile:TILE,...where},{state});
     assert.equal(result.status,status,JSON.stringify(result.body));assert.match(result.body.error,message);
   }
+  // A tile built before the current trees and colour is built again.
+  const tilePath=`${ROOT}/${TILE}/tile.json`;
+  assert.equal((await send(environment(),{page:PAGE,tile:TILE},{state:{plan,published:{[BASE]:[tilePath]},stale:[tilePath]}})).status,202);
   const env=environment();
   assert.equal((await send(env,{page:PAGE,tile:TILE},{state:{plan,githubStatus:500}})).status,502);
   assert.equal((await send(env,{page:PAGE,tile:TILE})).status,202,'released after a failed dispatch');
@@ -180,6 +188,12 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   assert.equal((await ask({page:'ec1/b0865/c0311'},{state:{published:{[BASE]:['tiles/atlas/v3/ec1/b0865/c0311/skip.json']}}})).body.status,'planned');
   assert.equal((await ask({page:'ec1/b0865/c0312'},{state:{ledger:{pages:{'ec1/b0865/c0312':{state:'complete'}}}}})).body.status,'known');
   assert.equal(dispatched.length,1);
+  // A plan made before the current trees and colour (ec1/b0896/c0488, Detroit) is planned again.
+  const stalePage='ec1/b0865/c0316',stalePath=`tiles/atlas/v3/${stalePage}/plan.json`;
+  const fresh=environment(),staleRuns=[];
+  const replanned=await send(fresh,{page:stalePage},{path:'/v1/pages',state:{published:{[SHARD2]:[stalePath]},stalePlan:true},dispatched:staleRuns});
+  assert.deepEqual([replanned.body.status,staleRuns.length],['planning',1]);
+  assert.equal((await send(fresh,{page:stalePage},{path:'/v1/pages',state:{published:{[SHARD2]:[stalePath]}},ip:'198.51.100.11'})).body.status,'planned');
   // Bad input, other origins, no token.
   assert.equal((await ask({page:'ec1/b0000/c0001'})).status,422);
   assert.equal((await ask({page:PAGE,lonlat:[500,1]})).status,422);

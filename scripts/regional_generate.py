@@ -1397,7 +1397,7 @@ class Worker:
                 package = package_tile(tile, root, receipts=receipts, delivered=delivered, lq=lq,
                                        plan_sha256=self.plan_sha, frame_sha256=digest(self.frame), generator=generator,
                                        prefixes={self.cache_root: 'cache:', self.control: 'control:', ROOT: 'repo:'},
-                                       notes=notes)
+                                       notes=notes, plan=self.plan)
                 phase.lap('package')
             if 'appearance' in failures and package.manifest['quality'] == 'LQ':
                 published = self.published_quality(job['tile'])

@@ -10,6 +10,7 @@ import {parsePage,parseTile,sha256,UploadError} from './checks.mjs';
 import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from './decoys.mjs';
 import {hub,HubError} from './hub.mjs';
 import {EARTH_LEDGER} from '../../dashboard/layers.mjs';
+import {staleParts} from '../../dashboard/atlas-versions.mjs';
 
 export const VERSION='gateway-5';
 export const API_PREFIX='/earthcraft/api';
@@ -79,9 +80,14 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
       for(const repo of repos)for(const path of await hf.exists(repo,paths))found.add(path.split('/').at(-2));
       return found;
     };
-    if(tile&&(await built([tile.id])).size)throw new UploadError('That tile is already built.',409);
+    // A tile built before the current trees or colour is built again; a current one is refused.
+    if(tile&&(await built([tile.id])).size){
+      const published=await hf.readJson(repos,`${page.root}/${tile.id}/tile.json`);
+      if(!staleParts(published?.data?.layers).length)throw new UploadError('That tile is already built.',409);
+    }
     const plan=await hf.readJson(repos,`${page.root}/plan.json`);
     if(!plan)throw new UploadError('That page is not planned yet.',409);
+    if(staleParts(plan.data).length)throw new UploadError('That page needs a fresh plan first.',409);
     if(tile&&!plan.data?.tiles?.some(t=>t.id===tile.id))throw new UploadError('That tile is open sea.',409);
     const count=body?.simple===true?SIMPLE_DECOYS:DECOYS;
     // Shuffled once, then checked in batches until enough are unbuilt (a mostly built page needs more batches).
@@ -130,10 +136,11 @@ async function planPage(request,env,{allowed,headers,fetcher,now}){
     const hf=hub({fetch:fetcher}),repos=await hf.repos();
     const ledger=await hf.readJson(repos,LEDGER);
     if(ledger?.data?.pages?.[page.id])return json(200,{status:'known',page:page.id},headers);
-    for(const name of ['plan.json','skip.json']){
-      const path=`${page.root}/${name}`;
-      for(const repo of repos)if((await hf.exists(repo,[path])).has(path))return json(200,{status:'planned',page:page.id},headers);
-    }
+    // A plan made before the current terrain, trees or colour is planned again (atlas_page.py prepare upgrades it).
+    const plan=await hf.readJson(repos,`${page.root}/plan.json`);
+    if(plan&&!staleParts(plan.data).length)return json(200,{status:'planned',page:page.id},headers);
+    const skip=`${page.root}/skip.json`;
+    if(!plan)for(const repo of repos)if((await hf.exists(repo,[skip])).has(skip))return json(200,{status:'planned',page:page.id},headers);
     const grant=await quota(env,'reserve',{scope:'page',visitor:await visitorOf(request,env),key,now:now(),
       perVisitor:Number(env.PAGES_PER_VISITOR_PER_HOUR||2),global:Number(env.PAGES_PER_HOUR||10),lockMs:PLAN_LOCK_MS});
     if(!grant.ok){
