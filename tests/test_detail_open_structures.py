@@ -30,6 +30,42 @@ def _world(rows=16, cols=16, H=12, ground=2, top=6):
     return {'vol': vol, 'names': names, 'ylo': 0, 'ground_y': np.full((rows, cols), ground)}
 
 
+class SparseColumnTest(unittest.TestCase):
+    def _footprint(self):
+        fp = np.zeros((12, 12), dtype=bool)
+        fp[1:11, 1:11] = True
+        return fp
+
+    def test_ferris_wheel_columns_are_sparse(self):
+        # Two legs and a ring of cells reaching 60 m; the rest of the footprint is open ground.
+        fp = self._footprint()
+        h = np.zeros((12, 12))
+        h[2:10, 2] = 60.0      # left leg
+        h[2:10, 9] = 60.0      # right leg
+        h[2, 2:10] = 60.0      # top of the ring
+        self.assertTrue(bd.sparse_column(h, fp))
+
+    def test_solid_building_is_not_sparse(self):
+        fp = self._footprint()
+        h = np.where(fp, 12.0, 0.0)
+        self.assertFalse(bd.sparse_column(h, fp))
+
+    def test_a_single_tall_scan_cell_is_not_a_structure(self):
+        fp = self._footprint()
+        h = np.zeros((12, 12))
+        h[5, 5] = 30.0
+        self.assertFalse(bd.sparse_column(h, fp))
+
+    def test_low_structures_are_not_sparse(self):
+        fp = self._footprint()
+        h = np.zeros((12, 12))
+        h[2:10, 2] = 5.0       # under min_height everywhere
+        self.assertFalse(bd.sparse_column(h, fp))
+
+    def test_empty_footprint_is_not_sparse(self):
+        self.assertFalse(bd.sparse_column(np.full((12, 12), 60.0), np.zeros((12, 12), dtype=bool)))
+
+
 class OpenStructureClassifierTest(unittest.TestCase):
     def test_tagged_open_structures(self):
         self.assertTrue(bd.open_structure({'attraction': 'big_wheel', 'building': 'yes'}))

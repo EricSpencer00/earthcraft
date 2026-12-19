@@ -63,6 +63,24 @@ def open_structure(tags):
     return tags.get('attraction') == 'big_wheel' or tags.get('man_made') in OPEN_STRUCTURE_MAN_MADE
 
 
+def sparse_column(height, footprint, min_height=8.0, max_fill=0.25, min_tall=3):
+    """True when a footprint's scan column is mostly empty: a few cells reach well above the ground while most stay low.
+
+    `height` is the scan top above ground, per cell. An ordinary building's roof fills its footprint, so most cells
+    are tall. A Ferris wheel's legs and ring, a mast or a crane leave most of the footprint open. A lone tall cell
+    (scan noise) does not count, because at least `min_tall` cells must reach `min_height`.
+    """
+    footprint = np.asarray(footprint, dtype=bool)
+    if not footprint.any():
+        return False
+    cells = np.asarray(height, dtype=float)[footprint]
+    cells = cells[~np.isnan(cells)]
+    tall = int((cells >= min_height).sum())
+    if tall < min_tall:
+        return False
+    return tall / cells.size <= max_fill
+
+
 def closed_volume(top, footprint, ground):
     """Boolean occupancy [rows, cols, y] (as a dict of column -> (lo, hi) spans) for a closed shell."""
     rows, cols = footprint.shape
