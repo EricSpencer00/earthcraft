@@ -7,7 +7,7 @@ import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
 import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-11';
 import {pageInverse,locate} from './atlas.mjs?v=atlas-5';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-7';
+import {loadProgress,extent,tour,ago} from './atlas-progress.mjs?v=progress-8';
 import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-6';
 
 const $=id=>document.getElementById(id);
@@ -132,15 +132,11 @@ const BUCKET_DEG=0.01,bucketKey=(lng,lat)=>Math.floor(lng/BUCKET_DEG)+','+Math.f
 // These geographic anchors match configs/cities.json; the Minecraft frame stays unchanged.
 const places={chicago:{name:'Chicago',coordinates:[-87.62443,41.8972]},elmhurst:{name:'Elmhurst',coordinates:[-87.9403418,41.8994745]},loyola:{name:'Loyola University Chicago',coordinates:[-87.65798,41.99922]},sanfrancisco:{name:'Alamo Square, San Francisco',coordinates:[-122.4347,37.7764]}};
 
-function setPanel(open,section=document.body.dataset.section||'world'){
+function setPanel(open,section=document.body.dataset.section||'cell'){
   const changed=section!==document.body.dataset.section;
   document.body.dataset.panel=open?'open':'closed';
   document.body.dataset.section=section;
-  $('panel-toggle').setAttribute('aria-expanded',String(open));
-  for(const id of ['world','cell','about','browse']){
-    $(id+'-panel').hidden=id!==section;
-    if(id==='world'||id==='cell')$('tab-'+id).setAttribute('aria-pressed',String(id===section));
-  }
+  for(const id of ['cell','about','browse'])$(id+'-panel').hidden=id!==section;
   if(changed)document.querySelector('.panel-content').scrollTop=0;
 }
 function scheduleDraw(){
@@ -196,9 +192,9 @@ function prepareGeography(){
 function fitGeography(){
   if(!geoMap||!geoBounds)return;
   if(atlasProgress?.pages.features.length&&!mapMoved){fitEverything();return;}
-  const desktop=innerWidth>=1024,panel=desktop&&document.body.dataset.panel==='open';
+  const panel=innerWidth>=1024&&document.body.dataset.panel==='open';
   geoMap.fitBounds([[geoBounds[0],geoBounds[1]],[geoBounds[2],geoBounds[3]]],{
-    padding:{top:document.querySelector('.map-tools').getBoundingClientRect().height+24,bottom:110,left:panel?$('details-panel').getBoundingClientRect().right+24:24,right:72},duration:0,maxZoom:14
+    padding:{top:document.querySelector('.map-tools').getBoundingClientRect().height+24,bottom:48,left:24,right:panel?$('details-panel').getBoundingClientRect().width+72:72},duration:0,maxZoom:14
   });
   for(const id of Object.keys(places))$('place-'+id).setAttribute('aria-pressed','false');
   updateZoomButtons();scheduleDraw();
@@ -210,11 +206,12 @@ const ATLAS_PROGRESS_MS=10*60*1000;
 // Built with the current trees and colour: green. Built without them (atlas-versions.mjs): amber, as Chicago's
 // lower detail level. Being built: gray.
 const pageFill=()=>['match',['get','state'],'building',color('gray'),'basic',color('amber'),color('green')];
+const dots=()=>({type:'FeatureCollection',features:tour(atlasProgress.pages).map(p=>({type:'Feature',properties:{id:p.id,state:p.state,tiles:p.tiles,at:p.at},geometry:{type:'Point',coordinates:p.center}}))});
 function drawAtlasPages(){
   if(!geoMap||!atlasProgress)return;
   if(!geoMap.isStyleLoaded()){geoMap.once('idle',drawAtlasPages);return;}
   const source=geoMap.getSource('atlas-pages');
-  if(source){source.setData(atlasProgress.pages);return;}
+  if(source){source.setData(atlasProgress.pages);geoMap.getSource('atlas-dots')?.setData(dots());return;}
   const labels=geoMap.getStyle().layers.find(layer=>layer.type==='symbol')?.id;
   const fill=pageFill();
   geoMap.addSource('atlas-pages',{type:'geojson',data:atlasProgress.pages});
@@ -226,6 +223,10 @@ function drawAtlasPages(){
   const water=geoMap.getStyle().layers.find(layer=>layer.id==='water');
   if(water)geoMap.addLayer({...water,id:'atlas-water'},below);
   geoMap.addLayer({id:'atlas-pages-line',type:'line',source:'atlas-pages',paint:{'line-color':fill,'line-width':2,'line-opacity':['interpolate',['linear'],['zoom'],4,1,6,0,9,0,10,.8]}},below);  // a dot zoomed out; the built area's edge zoomed in
+  // Each page as a dot zoomed out, where its 16 km square is a pixel or two.
+  geoMap.addSource('atlas-dots',{type:'geojson',data:dots()});
+  geoMap.addLayer({id:'atlas-pages-dot',type:'circle',source:'atlas-dots',maxzoom:9,paint:{'circle-color':fill,'circle-radius':['interpolate',['linear'],['zoom'],2,3.5,6,6,9,8],
+    'circle-stroke-color':'#fff','circle-stroke-width':1,'circle-opacity':['interpolate',['linear'],['zoom'],7,1,9,0],'circle-stroke-opacity':['interpolate',['linear'],['zoom'],7,1,9,0]}},labels);
   geoMap.addSource('loose-tiles',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   geoMap.addLayer({id:'loose-tiles-fill',type:'fill',source:'loose-tiles',paint:{'fill-color':fill,'fill-opacity':.45,'fill-antialias':false}},below);
   geoMap.on('moveend',drawLooseTiles);drawLooseTiles();
@@ -257,7 +258,7 @@ async function drawLooseTiles(){
   const features=(await Promise.all([...seen.values()].map(loosePage))).flat();
   if(features.length||looseShown)source.setData({type:'FeatureCollection',features});
   looseShown=features.length>0;
-  $('legend-atlas-basic').hidden=!features.some(f=>f.properties.state==='basic')&&!atlasProgress.pages.features.some(f=>f.properties.state==='basic');
+  if(features.some(f=>f.properties.state==='basic'))$('legend-atlas-basic').hidden=false;
 }
 // The map opens on everything built (Chicago and the whole-Earth pages) until the visitor moves it.
 let mapMoved=false;
@@ -271,42 +272,100 @@ async function refreshAtlasProgress(){
   clearTimeout(atlasProgressTimer);
   try{
     atlasProgress=await loadProgress();
-    $('atlas-progress').textContent=sentence(atlasProgress.summary);
-    $('atlas-show').hidden=!atlasProgress.pages.features.length;
-    $('legend-atlas').hidden=!atlasProgress.pages.features.length;
-    $('legend-atlas-basic').hidden=!atlasProgress.pages.features.some(f=>f.properties.state==='basic');
+    renderProgress();
     const first=!geoMap?.getSource('atlas-pages');
     drawAtlasPages();
     if(first&&!new URLSearchParams(location.search).size)fitEverything();
   }catch{
-    if(!atlasProgress)$('atlas-progress').textContent='Whole-Earth progress could not be read just now.';
+    if(!atlasProgress)$('atlas-progress').textContent='Progress could not be read just now.';
   }
   atlasProgressTimer=setTimeout(()=>{if(document.visibilityState==='visible')refreshAtlasProgress();else document.addEventListener('visibilitychange',refreshAtlasProgress,{once:true});},ATLAS_PROGRESS_MS);
 }
-// Outside the Chicago map its layer tabs and counts mean nothing: only built and building pages show.
+// The progress card: places built across the Earth, and a tour that flies to each, newest first.
+let stops=[],stop=-1;
+function renderProgress(){
+  const {summary,pages}=atlasProgress,count=n=>n.toLocaleString();
+  stops=tour(pages);
+  $('progress-count').textContent=summary.built?`${count(summary.built)} place${summary.built===1?'':'s'} built`:'Whole Earth';
+  const parts=[];
+  if(summary.tiles)parts.push(`${count(summary.tiles)} tiles`);
+  if(summary.building)parts.push(`${count(summary.building)} building now`);
+  if(summary.latest)parts.push(`newest ${ago(summary.latest.at)}`);
+  $('atlas-progress').textContent=parts.join(' · ')||'Nothing built yet.';
+  $('tour').hidden=!stops.length;
+  const states=new Set(pages.features.map(f=>f.properties.state));
+  $('legend-atlas-basic').hidden=!states.has('basic');$('legend-atlas-building').hidden=!states.has('building');
+}
+// The nearest place name the street map shows around a point, or null.
+function placeLabel(lng,lat){
+  // isStyleLoaded() is false while tiles load; the labels already drawn are enough.
+  let features=[];
+  try{features=geoMap.queryRenderedFeatures({layers:geoMap.getStyle().layers.filter(l=>/^label_(other|village|town|city)/.test(l.id)).map(l=>l.id)});}catch{return null;}
+  const at=geoMap.project([lng,lat]);let best=null,distance=Infinity;
+  for(const feature of features){
+    const name=feature.properties['name:en']||feature.properties['name:latin']||feature.properties.name,c=feature.geometry.coordinates;
+    if(!name||feature.geometry.type!=='Point')continue;
+    const p=geoMap.project(c),d=Math.hypot(p.x-at.x,p.y-at.y);
+    if(d<distance){distance=d;best=name;}
+  }
+  return distance<240?best:null;
+}
+const coordinates=(lng,lat)=>`${Math.abs(lat).toFixed(3)}° ${lat<0?'S':'N'}, ${Math.abs(lng).toFixed(3)}° ${lng<0?'W':'E'}`;
+function tourTo(index){
+  if(!stops.length||!geoMap)return;
+  stop=(index+stops.length)%stops.length;
+  const place=stops[stop];mapMoved=true;
+  $('tour-go').textContent=`${stop+1} of ${stops.length}`;
+  $('tour-note').textContent=place.state==='building'?'Building now…':'Flying…';
+  geoMap.flyTo({center:place.center,zoom:11,duration:matchMedia('(prefers-reduced-motion: reduce)').matches?0:2200,essential:true});
+  geoMap.once('idle',()=>{
+    if(stops[stop]!==place)return;
+    const name=placeLabel(...place.center)||coordinates(...place.center);
+    const what=place.state==='building'?'building now':`${place.tiles.toLocaleString()} tiles · ${ago(place.at)}`;
+    $('tour-note').textContent=`${name} · ${what}`;
+  });
+}
+$('tour-go').onclick=()=>tourTo(stop<0?0:stop);
+$('tour-prev').onclick=()=>tourTo(stop-1);
+$('tour-next').onclick=()=>tourTo(stop+1);
+// Outside the Chicago map its layers and counts mean nothing: only the whole-Earth key shows.
 function markAway(){
   if(!geoMap||!geoBounds)return;
-  const {lng,lat}=geoMap.getCenter();
-  document.body.dataset.away=String(geoMap.getZoom()>7&&!(lng>=geoBounds[0]&&lng<=geoBounds[2]&&lat>=geoBounds[1]&&lat<=geoBounds[3]));
+  const b=geoMap.getBounds(),[w,so,e,n]=geoBounds;
+  // Chicago's own key only when Chicago is on screen and big enough to read.
+  document.body.dataset.away=String(geoMap.getZoom()<7.5||b.getWest()>e||b.getEast()<w||b.getSouth()>n||b.getNorth()<so);
 }
-// A whole-Earth page under the pointer, from the drawn atlas layer.
-function atlasPageAt(point){
-  if(!geoMap||!atlasProgress)return false;
-  const {lng,lat}=geoMap.unproject(point);
-  return atlasProgress.pages.features.some(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return lng>=w&&lng<=e&&lat>=s&&lat<=n;});
+// A whole-Earth page under the pointer (its dot zoomed out, its square zoomed in), or null.
+function pageFeature(point){
+  if(!geoMap?.getLayer('atlas-pages-fill'))return null;
+  const layers=['atlas-pages-dot','atlas-pages-fill','loose-tiles-fill'].filter(id=>geoMap.getLayer(id));
+  return geoMap.queryRenderedFeatures([[point.x-3,point.y-3],[point.x+3,point.y+3]],{layers})[0]||null;
+}
+// The 512 m tile under the pointer, outlined, once tiles are big enough to aim at.
+let hovered='';
+function hoverTile(lngLat){
+  const at=lngLat&&locate(lngLat.lng,lngLat.lat),key=at&&!at.polar?`${at.id}/${at.tile.id}`:'';
+  if(key===hovered||!geoMap?.isStyleLoaded())return;
+  hovered=key;
+  const data={type:'FeatureCollection',features:key?[targetOutline(at)]:[]};
+  if(geoMap.getSource('hover-tile')){geoMap.getSource('hover-tile').setData(data);return;}
+  geoMap.addSource('hover-tile',{type:'geojson',data});
+  geoMap.addLayer({id:'hover-tile-line',type:'line',source:'hover-tile',paint:{'line-color':color('ink'),'line-width':1.5}});
 }
 // A click on a whole-Earth page answers like a search for that spot: the tile there, in 3D.
-function openAtlasTile({lng,lat}){return answerAt(lng,lat,`${lat.toFixed(4)}, ${lng.toFixed(4)}`,++searchToken);}
+function openAtlasTile({lng,lat}){$('map-tip').hidden=true;return answerAt(lng,lat,`${lat.toFixed(4)}, ${lng.toFixed(4)}`,++searchToken,true);}
 // Search and map clicks answer a whole-Earth spot the same way: what is there, and a built tile in 3D.
-async function answerAt(lng,lat,name,token){
-  showResult(name+': checking the whole-Earth atlas…');
+async function answerAt(lng,lat,name,token,clicked=false){
+  showResult(clicked?'':name+': checking…');
   try{
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     if(geographic())clearSelection();
     if(result.status!=='published'&&result.located?.tile&&sentRecently(result.located)){showResult(`${name} is being added. It joins the map within the hour.`);showTarget(result.located);return;}
-    showResult(describe(result,name),result.href||null,buildable(result)?{located:result.located,name,status:result.status,lonlat:[lng,lat],result}:null);
-    if(['published','outdated'].includes(result.status))previewAtlasTile(result,lng,lat,name);
+    const shown=['published','outdated'].includes(result.status),build=buildable(result)?{located:result.located,name:/^-?\d/.test(name)&&placeLabel(lng,lat)||name,status:result.status,lonlat:[lng,lat],result}:null;
+    // A click on a built tile answers in the panel alone; a search also answers under the box.
+    if(clicked&&shown&&!build)showResult('');else showResult(describe(result,name),result.href||null,build);
+    if(shown)previewAtlasTile(result,lng,lat,name);
   }catch(error){if(token===searchToken)showResult(error.message);}
 }
 // Tiles this browser sent to be added: coming back before they land says so instead of offering the build again.
@@ -323,15 +382,12 @@ function rememberSent(located){
 function previewAtlasTile(result,lng,lat,name){
   const {located,repo}=result,token=++cellToken;
   selectedIndex=null;
-  $('selection-title').textContent=name;
-  const details=$('selection-details');details.replaceChildren();
+  $('selection-title').textContent=/^-?\d/.test(name)?placeLabel(lng,lat)||name:name;
   const detail=result.full?'Full quality':result.stale?.length?'Basic, no '+lacking(result.stale).join(' or '):'Basic';
-  for(const [label,value] of [['Size','512 × 512 m'],['Location',lat.toFixed(4)+'°, '+lng.toFixed(4)+'°'],['Detail',detail]]){
-    const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
-    dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
-  }
-  details.hidden=false;$('cell').hidden=true;$('clear-selection').hidden=false;
-  $('cell-blocks').href=result.href;$('cell-actions').hidden=false;document.querySelector('.viewer-link').href=result.href;
+  $('selection-sub').textContent=`512 × 512 m tile · ${detail}`;
+  facts([['Location',coordinates(lng,lat)],['Tile',located.tile.id.replace('_',', ')]]);
+  $('cell').hidden=true;
+  $('selection-coords').hidden=false;$('cell-blocks').href=result.href;$('cell-actions').hidden=false;$('cell-view').hidden=true;document.querySelector('.viewer-link').href=result.href;
   const full=$('full-build');full.hidden=!fullBuildable(result);full.disabled=false;full.textContent='Build in full quality';
   full.onclick=async()=>{
     full.disabled=true;full.textContent='Asking…';
@@ -345,6 +401,14 @@ function previewAtlasTile(result,lng,lat,name){
 // The details panel's 3D view of a cell or tile (area), or of the blocks around x/z. window.__earthcraftPreview reports each outcome (as
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
+function facts(rows){
+  const details=$('selection-details');details.replaceChildren();
+  for(const [label,value] of rows){
+    const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
+  }
+  $('selection-coords').hidden=!rows.length;
+}
 function showCell(canvas,options){
   cellPreview??=import('./cell-preview.mjs?v=area-2');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
@@ -359,13 +423,8 @@ function drawCell(token,options,empty='No blocks stored here.'){
   }).catch(error=>{
     if(token!==cellToken)return;console.warn(error);
     view.dataset.state='error';report({status:'error',error:String(error?.message||error)});
-    status.textContent='The 3D view could not be drawn here. Use Open in 3D viewer.';
+    status.textContent='The 3D view could not be drawn here. Use Open in 3D.';
   });
-}
-function showAtlasPages(){
-  const box=atlasProgress&&extent(atlasProgress.pages);
-  if(!geoMap||!box)return;
-  geoMap.fitBounds(box,{padding:48,maxZoom:9,duration:0});
 }
 
 async function initializeBasemap(){
@@ -393,16 +452,26 @@ async function initializeBasemap(){
       if(!geographic())return;
       const cell=cellAtLocation(event.lngLat);
       if(cell){selectIndex(cell.index);return;}
+      // Zoomed out a page is a dot: fly in to it. Zoomed in, a click opens the tile under it.
+      const page=geoMap.getZoom()<9&&pageFeature(event.point);
+      if(page){const at=stops.findIndex(s=>s.id===page.properties.id);if(at>=0){tourTo(at);return;}}
       void openAtlasTile(event.lngLat);
     });
     geoMap.on('mousemove',event=>{
       if(!geographic())return;
-      const cell=cellAtLocation(event.lngLat),index=cell?.index??null;
-      geoMap.getCanvas().style.cursor=cell||atlasPageAt(event.point)?'pointer':'';
+      const cell=cellAtLocation(event.lngLat),index=cell?.index??null,page=!cell&&pageFeature(event.point);
+      geoMap.getCanvas().style.cursor=cell||page?'pointer':'';
       if(index!==hoverIndex){hoverIndex=index;scheduleDraw();}
+      hoverTile(page&&geoMap.getZoom()>=LOOSE_ZOOM?event.lngLat:null);
+      const tip=$('map-tip'),p=page?.properties;
+      tip.hidden=!p;
+      if(p){
+        tip.textContent=geoMap.getZoom()<9?(p.state==='building'?'Building now':`${Number(p.tiles||0).toLocaleString()} tiles · ${ago(p.at)}`)+' · click to fly in':'Click to see this tile in 3D';
+        tip.style.transform=`translate(${event.point.x+14}px,${event.point.y+14}px)`;
+      }
     });
     geoMap.on('moveend',()=>{if(document.body.dataset.section==='browse')cellBrowser?.refresh();markAway();});
-    geoMap.on('mouseout',()=>{hoverIndex=null;scheduleDraw();});
+    geoMap.on('mouseout',()=>{hoverIndex=null;scheduleDraw();$('map-tip').hidden=true;hoverTile(null);});
     geoMap.on('error',()=>{
       document.body.dataset.basemap='unavailable';
       $('basemap-state').hidden=false;
@@ -580,13 +649,10 @@ function drawGeography(ctx,cssWidth,cssHeight){
 
 function setLayer(layer){
   mapLayer=layer;
-  for(const name of ['build','appearance','detail'])$('layer-'+name).setAttribute('aria-pressed',String(layer===name));
+  for(const name of ['build','detail'])$('layer-'+name).setAttribute('aria-pressed',String(layer===name));
   if(atlas){renderLegend(atlas.source==='published',atlas.counts,atlas.area.id==='live');drawAtlas();}
-  if(layer==='appearance'&&atlas?.source==='published'){
-    const complete=atlas.appearance_done;
-    setMapMessage(number(complete)+' cells with surface detail · '+number(atlas.area.tiles)+' in total');
-  }else if(layer==='detail'&&atlas?.source==='published'){
-    setMapMessage(live()?'Chicago tiles by detail':hasDetail()?'Detail level of each 512 m tile':'Detail levels are not available yet');
+  if(layer==='detail'&&atlas?.source==='published'){
+    setMapMessage(hasDetail()?'Chicago · '+number(atlas.area.tiles)+' cells':'Detail levels are not available yet');
   }else if(atlas)renderAtlas();
 }
 
@@ -596,7 +662,7 @@ function goToPlace(id){
   for(const name of Object.keys(places))$('place-'+name).setAttribute('aria-pressed',String(name===id));
   geoMap.easeTo({center:place.coordinates,zoom:13,duration:0});
   const cell=cellAtLocation({lng:place.coordinates[0],lat:place.coordinates[1]});
-  if(cell){showResult('');selectIndex(cell.index);setMapMessage(place.name+' · cell '+atlas.id(cell.index));}
+  if(cell){showResult('');selectIndex(cell.index,place.name);}
   else{clearSelection();answerAt(...place.coordinates,place.name,++searchToken);}
 }
 
@@ -758,7 +824,7 @@ $('location-search').onsubmit=async event=>{
     const cell=geographic()?cellAtLocation({lng,lat}):null;
     if(cell){
       mapMoved=true;geoMap.easeTo({center:location.coordinates,zoom:13,duration:0});
-      selectIndex(cell.index);
+      selectIndex(cell.index,shortName(location.name||$('location-query').value));
       showResult('');
       return;
     }
@@ -890,35 +956,8 @@ function publishedAtlas(data){
 
 function renderSnapshot(){
   if(!snapshot)return;
-  const rollup=snapshot.rollup||{},local=snapshot.local||{};
   if(snapshot.source==='public')$('area').value=atlas?.area.id==='world'?'world':'published';
-  $('phase').textContent=snapshot.regions?.[0]?.label||'Chicago area';
-  $('connection').textContent=snapshot.source==='local'?'Local build connected':'Published snapshot';
   document.body.dataset.feed=snapshot.source;
-  $('updated').textContent=snapshot.updated_utc?(snapshot.source==='public'?'Snapshot published ':'Map updated ')+dateLabel(snapshot.updated_utc):'';
-  $('rollup').textContent=stateLabel(rollup.state);
-  $('geometry').textContent=countLabel(rollup.generated_tiles);
-  $('sources').textContent=countLabel(local.source_tiles_complete);
-  $('appearance').textContent=countLabel(local.stages?.appearance?.complete);
-  const world=atlas?.area.id==='world'?snapshot.generated_world:null;
-  if(world){
-    $('phase').textContent='Chicago area';
-    $('geometry').textContent=number(world.unique_cells);
-    $('sources').textContent=number(world.scan_upgrade_parent_tiles);
-    $('appearance').textContent=number(world.photo_colored_cells);
-    $('rollup').textContent='Built';
-  }
-  $('geometry-label').textContent=world?'Cells built':'Terrain & buildings';
-  $('sources-label').textContent=world?'Tiles with extra scan detail':'Data ready';
-  $('appearance-label').textContent=world?'Cells with photo color':'Surface detail';
-  $('record-note').textContent=world?'Saved-world footprint snapshot, separate from new AWS publications. Each cell is a '+number(world.cell_size_m||256)+' m square. Select one to see its blocks.':'Historical build record, separate from current AWS publications. Green cells have terrain and buildings.';
-  $('auto-control').hidden=snapshot.source==='public';
-  $('recovery').textContent=snapshot.source==='local'
-    ?'Source files are reused between tiles. Interrupted work resumes from its last checkpoint.'
-    :'';
-  const stageNames={sources:'Map data',geometry:'Terrain & buildings',appearance:'Surface detail',game_verify:'Minecraft check'};
-  $('log').textContent=Object.entries(local.stages||{}).map(([stage,counts])=>(stageNames[stage]||stateLabel(stage))+': '+(Object.entries(counts).map(([state,count])=>stateLabel(state)+' '+number(count)).join(', ')||'No jobs')).join('\n')||'No stage counts recorded';
-  $('footer-state').textContent=new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
   $('warning').hidden=true;
 }
 
@@ -1063,23 +1102,15 @@ function renderAtlas(){
   cellBrowser?.setData(atlas,snapshot);
   $('browse-open').disabled=!atlas;
   // The layer's own line (mapnote) heads the legend; this line only speaks when there is something to add.
-  $('coverage-note').textContent=!atlas?'Map unavailable':atlas.area.id==='world'?'':'Build progress';$('coverage-note').hidden=!$('coverage-note').textContent;
   if(!atlas){
     geoSignature='';geoCells=[];document.body.dataset.map='grid';$('map-attribution').hidden=true;
-    for(const id of ['place-chicago','place-elmhurst','place-loyola','layer-appearance','layer-detail'])$(id).disabled=true;
+    for(const id of ['place-chicago','place-elmhurst','place-loyola','layer-detail'])$(id).disabled=true;
     $('grid-size').textContent='Unavailable';
-    $('grid-count').textContent='This view has no map yet.';
-    $('chunk-count').textContent='Unavailable';
-    $('border').textContent='Unavailable';
-    $('leases').textContent='Unavailable';
     setMapMessage('No map is available right now.');
     $('mapwrap').setAttribute('aria-busy','false');
     $('map').getContext('2d').clearRect(0,0,$('map').width,$('map').height);
     $('map-summary').textContent='No cells are available in this view.';
     $('map-title').textContent='No cells recorded';
-    $('map-unit').textContent='Generation cells';
-    $('map-caption').textContent='This snapshot has no recorded generation cells.';
-    $('map-updated').textContent='';
     $('map-scale').textContent='';
     mapMetrics=null;
     $('map').setAttribute('aria-label','No generation cells recorded.');
@@ -1090,10 +1121,11 @@ function renderAtlas(){
   }
   const {area,counts}=atlas;
   prepareGeography();
+  if(!geographic())document.body.dataset.away='false';  // the flat grid is all Chicago
   for(const id of ['place-chicago','place-elmhurst','place-loyola','place-sanfrancisco'])$(id).disabled=!geographic();
-  $('layer-appearance').disabled=atlas.source!=='published';$('layer-detail').disabled=atlas.source!=='published';
+  $('layer-detail').disabled=atlas.source!=='published';
   if(atlas.source!=='published'){
-    mapLayer='build';$('layer-build').setAttribute('aria-pressed','true');$('layer-appearance').setAttribute('aria-pressed','false');$('layer-detail').setAttribute('aria-pressed','false');
+    mapLayer='build';$('layer-build').setAttribute('aria-pressed','true');$('layer-detail').setAttribute('aria-pressed','false');
   }
   const widthBlocks=area.width_chunks*16,heightBlocks=area.height_chunks*16;
   const isPublished=atlas.source==='published',live=area.id==='live',queue=area.id==='queue';
@@ -1101,40 +1133,11 @@ function renderAtlas(){
   if(isPublished){
     const world=area.id==='world'?snapshot.generated_world:null;
     $('grid-size').textContent=number(area.tiles)+' cells';
-    $('grid-count').textContent=distanceLabel(widthBlocks)+' × '+distanceLabel(heightBlocks)+' · '+number(area.cell_size_blocks)+' m per cell.';
-    $('chunk-count').textContent=number(mapped)+' cells';
-    $('border').textContent='Published grid';
-    $('leases').textContent='Snapshot';
-    $('map-unit').textContent=number(area.cell_size_blocks)+' m cells';
     $('map-title').textContent=world?'What’s built':'Build progress';
-    $('map-caption').textContent='Each square covers '+number(area.cell_size_blocks)+' × '+number(area.cell_size_blocks)+' metres. Green means terrain and buildings are built.';
-    if(world){
-      $('map-caption').textContent='Each square covers '+number(area.cell_size_blocks)+' × '+number(area.cell_size_blocks)+' metres of the Chicago area. Select one to see it up close or in 3D.';
-      $('border').textContent='Existing world frame';
-      $('chunk-count').textContent=number(world.native_tiles)+' tiles';
-    }
-    const detailed=atlas.appearance_done;
-    setMapMessage(mapLayer==='appearance'?number(detailed)+' cells with surface detail · '+number(area.tiles)+' in total':world?number(area.tiles)+' cells built':built===area.tiles?number(built)+' cells built':number(area.tiles)+' cells · '+number(built)+' built');
+    setMapMessage(world?'Chicago · '+number(area.tiles)+' cells built':built===area.tiles?number(built)+' cells built':number(area.tiles)+' cells · '+number(built)+' built');
   }else{
     $('grid-size').textContent=distanceLabel(widthBlocks)+' × '+distanceLabel(heightBlocks);
-    $('grid-count').textContent=queue
-      ?number(area.tiles)+' tiles in the Chicago plan · one square is one '+area.cell_label+'.'
-      :live
-        ?number(counts.green)+' chunks imported into Minecraft · one square is one '+area.cell_label+'.'
-        :number(area.tiles)+' original generation tiles · one square is one '+area.cell_label+'.';
-    $('chunk-count').textContent=number(mapped)+' '+area.cell_label+(mapped===1?'':'s');
-    $('map-unit').textContent=number(area.cell_size_blocks)+' m '+(live?'Minecraft chunks':'generation cells');
     $('map-title').textContent=({live:'In Minecraft',queue:'Build queue',installed:'Original footprint'})[area.id]||area.label;
-    const workers=atlas.active_worker_owners||0,deferred=atlas.deferred_tiles||0,oldLeases=atlas.superseded_leases||0;
-    $('leases').textContent=workers
-      ?number(workers)+' workers'+(deferred?' · '+number(deferred)+' deferred':'')+(oldLeases?' · '+number(oldLeases)+' expiring':'')
-      :deferred?number(deferred)+' waiting':'None active';
-    const border=atlas.border;
-    $('border').textContent=border?(border.synced?'Matches plan':'Target '+distanceLabel(border.expected.size)):'Not checked';
-    $('map-caption').textContent=live
-      ?'Green chunks have been imported into the world. The Water Tower marks the coordinate origin.'
-      :queue?'Build stages across the Chicago plan. Select a square for its status.'
-        :'A record of the first installed area.';
     const minecraft=atlas.minecraft_import;
     setMapMessage(live&&minecraft?.needs_minecraft_relaunch
       ?number(counts.green)+' chunks imported · Minecraft import paused'
@@ -1143,12 +1146,10 @@ function renderAtlas(){
         :live?number(counts.green)+' chunks imported into Minecraft.'
           :number(area.tiles)+' original tiles across '+distanceLabel(atlas.overlays?.installed?.width_blocks||0)+' × '+distanceLabel(atlas.overlays?.installed?.height_blocks||0)+'.');
     if(live&&minecraft?.needs_minecraft_relaunch){
-      $('connection').textContent='Build running · Import paused';
       $('warning').hidden=false;
       $('warning').textContent='Reopen Earthcraft in Minecraft to resume imports.';
     }
   }
-  $('map-updated').textContent=atlas.updated_utc?'Updated '+dateLabel(atlas.updated_utc):'';
   $('map-summary').textContent=number(counts.white)+' queued, '+number(counts.gray)+' with data ready, '+number(counts.green)+(live?' imported':' built')+' cells, '+number(counts.active)+' in progress, '+number(counts.failed)+' needing review.';
   if(area.id==='world')$('map-summary').textContent=number(area.tiles)+' cells built, each '+number(area.cell_size_blocks)+' m square.';
   $('map').setAttribute('aria-label',`${$('map-title').textContent}. ${$('map-summary').textContent} Use arrow keys to inspect cells.`);
@@ -1214,23 +1215,15 @@ async function refresh(){
     if(live()&&!layerChosen&&mapLayer==='build'&&atlas?.source==='published')setLayer('detail');
   }catch(error){
     document.body.dataset.feed='error';
-    $('connection').textContent='Snapshot unavailable';
     $('warning').hidden=false;
     $('warning').textContent=atlas?'The map could not be updated. The last loaded map is still shown. Use Refresh to try again.':'The map could not be loaded. Check your connection and use Refresh to try again.';
     $('mapwrap').setAttribute('aria-busy','false');
     if(!snapshot){
-      $('phase').textContent='Map unavailable';
       $('grid-size').textContent='Unavailable';
       $('map-title').textContent='Map unavailable';
-      $('map-caption').textContent='The map will appear once it can be loaded.';
       $('map-summary').textContent='Map unavailable. Use Refresh to try again.';
       $('map').setAttribute('aria-label','Map unavailable. Use Refresh to try again.');
-      for(const id of ['geometry','sources','appearance','chunk-count','border','leases','rollup'])$(id).textContent='Not recorded';
       for(const id of ['legend-queued','legend-source','legend-finished','legend-installed','legend-running','legend-failed','legend-water'])$(id).hidden=true;
-      $('selection-title').textContent='No cell selected';
-      $('cell').textContent='Load the map to look at cells.';
-      $('log').textContent='No build details loaded';
-      $('footer-state').textContent='Not loaded';
       updateZoomButtons();
     }
     if(!atlas)setMapMessage('Map unavailable. Use Refresh to try again.');
@@ -1257,38 +1250,35 @@ function indexAtPointer(event){
   return row*mapMetrics.width+column;
 }
 
+let selectedName='';
 function renderSelection(){
-  const details=$('selection-details');details.replaceChildren();
-  details.hidden=true;$('clear-selection').hidden=selectedIndex===null;$('cell-actions').hidden=true;$('cell-view').hidden=true;
+  $('selection-coords').hidden=true;$('cell-actions').hidden=true;$('cell-view').hidden=true;$('selection-sub').textContent='';
   document.querySelector('.viewer-link').href='./blocks.html';
   const token=++cellToken;
   if(selectedIndex===null||!atlas){
-    $('selection-title').textContent='Choose a cell';
-    $('cell').hidden=false;$('cell').textContent='Select a square on the map to see it up close. You can also use the arrow keys.';
+    $('selection-title').textContent='Choose a place';
+    $('cell').hidden=false;$('cell').textContent='Select a square on the map to see it up close.';
     return;
   }
   const width=atlas.area.width_cells,column=selectedIndex%width,row=Math.floor(selectedIndex/width);
   const code=atlas.cells[selectedIndex],record=atlas.record?.(selectedIndex),size=atlas.area.cell_size_blocks;
   const blockX=atlas.area.left_block+column*size,blockZ=atlas.area.top_block+row*size;
-  const unit=size===16?'Chunk':'Cell';
   const id=atlas.id?.(selectedIndex)||Math.floor(blockX/size)+'_'+Math.floor(blockZ/size);
-  $('selection-title').textContent=unit+' '+id.replace('_',', ');
-  const rows=[['Size',number(size)+' × '+number(size)+' m']];
-  if(record&&Number.isFinite(record.latitude)&&Number.isFinite(record.longitude))rows.push(['Location',record.latitude.toFixed(4)+'°, '+record.longitude.toFixed(4)+'°']);
-  rows.push(['World X / Z',number(blockX)+' / '+number(blockZ)]);
+  const located=record&&Number.isFinite(record.latitude)&&Number.isFinite(record.longitude);
+  // A place, not a grid number: the name searched for, else the nearest name on the street map.
+  $('selection-title').textContent=selectedName||(located&&placeLabel(record.longitude,record.latitude))||(located?coordinates(record.longitude,record.latitude):'Cell '+id.replace('_',', '));
+  const level=hasDetail()&&atlas.source==='published'?detailLevel(selectedIndex):null;
+  const label=(live()&&Object.fromEntries(LIVE_LEVELS)[level])||level;
+  $('selection-sub').textContent=[number(size)+' × '+number(size)+' m',isLake(selectedIndex)&&!hasPackage(selectedIndex)?'Lake Michigan':null,label&&label!=='queued'?label[0].toUpperCase()+label.slice(1):null].filter(Boolean).join(' · ');
+  const rows=[];
+  if(located)rows.push(['Location',coordinates(record.longitude,record.latitude)]);
+  rows.push(['Cell',id.replace('_',', ')],['World X / Z',number(blockX)+' / '+number(blockZ)]);
   if(isLake(selectedIndex)&&!hasPackage(selectedIndex))rows.push(['Built from','Lake Michigan bathymetry (NOAA)']);
-  if(hasDetail()&&atlas.source==='published'){
-    const level=detailLevel(selectedIndex);
-    rows.push(['Detail',(live()&&Object.fromEntries(LIVE_LEVELS)[level])||level||'not checked yet']);
-  }
-  for(const [label,value] of rows){
-    const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
-    dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
-  }
-  details.hidden=false;
+  if(hasDetail()&&atlas.source==='published')rows.push(['Detail',label||'not checked yet']);
+  facts(rows);
   if(code<0||code===0&&atlas.image){$('cell').hidden=false;$('cell').textContent='Not built yet.';return;}
   $('cell').hidden=true;
-  // The viewer and the preview load exactly the square the map outlines, by the numbers shown above.
+  // The viewer and the preview load exactly the square the map outlines.
   const source=blockSource(selectedIndex),area=[blockX,blockZ,size];
   const tile=source?`&base=${encodeURIComponent(source.base)}&layout=${source.layout}`:'';
   $('cell-blocks').href=`./blocks.html?area=${area.join(',')}${tile}`;$('cell-actions').hidden=false;$('full-build').hidden=true;
@@ -1298,11 +1288,12 @@ function renderSelection(){
 
 function clearSelection(){
   selectedIndex=null;hoverIndex=null;renderSelection();
-  if(document.body.dataset.section==='cell')setPanel(innerWidth>=1024,'world');
+  selectedName='';
+  if(document.body.dataset.section==='cell')setPanel(false,'cell');
   if(atlas)drawAtlas();
 }
-function selectIndex(index){
-  searchToken++;selectedIndex=index;renderSelection();setPanel(true,'cell');
+function selectIndex(index,name=''){
+  searchToken++;selectedIndex=index;selectedName=name;renderSelection();setPanel(true,'cell');
   document.querySelector('.panel-content').scrollTop=0;
   if(geographic()){
     const record=atlas.record?.(index);
@@ -1311,7 +1302,7 @@ function selectIndex(index){
       if(innerWidth<1024){
         const available=$('details-panel').getBoundingClientRect().top-$('map').getBoundingClientRect().top;
         geoMap.panBy([point.x-innerWidth/2,point.y-(available/2+28)],{duration:0});
-      }else if(point.x<$('details-panel').getBoundingClientRect().right+24||point.y<0||point.x>innerWidth||point.y>$('map').clientHeight)geoMap.panTo([record.longitude,record.latitude],{duration:0});
+      }else if(point.x<24||point.x>$('details-panel').getBoundingClientRect().left-24||point.y<0||point.y>$('map').clientHeight)geoMap.panTo([record.longitude,record.latitude],{duration:0});
     }
   }
   drawAtlas();
@@ -1351,16 +1342,12 @@ $('map').addEventListener('keydown',event=>{
 $('zoom-in').onclick=()=>changeZoom(1);
 $('zoom-out').onclick=()=>changeZoom(-1);
 $('zoom-reset').onclick=()=>{if(geographic()){mapMoved=false;fitGeography();}else{zoom=1;updateZoomButtons();drawAtlas();}};
-$('panel-toggle').onclick=()=>setPanel(document.body.dataset.panel!=='open');
-$('panel-close').onclick=()=>{setPanel(false);$('panel-toggle').focus();};
+$('panel-close').onclick=()=>{if(document.body.dataset.section==='cell')clearSelection();else setPanel(false);$('map').focus();};
 $('about-open').onclick=()=>setPanel(true,'about');
-for(const id of ['world','cell'])$('tab-'+id).onclick=()=>setPanel(true,id);
-for(const id of ['build','appearance','detail'])$('layer-'+id).onclick=()=>{layerChosen=true;setLayer(id);};
+for(const id of ['build','detail'])$('layer-'+id).onclick=()=>{layerChosen=true;setLayer(id);};
 for(const id of Object.keys(places))$('place-'+id).onclick=()=>goToPlace(id);
-$('clear-selection').onclick=()=>{clearSelection();$('map').focus();};
 $('refresh').onclick=refresh;
 $('area').onchange=refresh;
-$('auto').onchange=()=>{if($('auto').checked)refresh();};
 window.addEventListener('resize',resizeCanvas);
 document.fonts.ready.then(()=>{if(atlas)drawAtlas();});
 const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
@@ -1369,16 +1356,15 @@ if(!localHost){
   // The public site keeps one way to find a place (search) and one view; the developer views,
   // the cell browser and the Chicago shortcuts stay on a local server.
   for(const option of $('area').options)if(!['world','published'].includes(option.value))option.disabled=true;
-  for(const element of [$('area').closest('label'),$('browse-open'),$('places-menu')])element.hidden=true;
+  document.querySelector('.dev-tools').hidden=true;
 }
-setPanel(false,'world');
+setPanel(false,'cell');
 initializeBasemap();
 refresh();
 loadDetail();
 refreshAtlasProgress();
-$('atlas-show').onclick=showAtlasPages;
 let ticks=0;
-setInterval(()=>{ticks+=1;if(snapshot?.source!=='public'&&$('auto').checked&&!document.hidden&&(!['world','published'].includes($('area').value)||ticks%6===0))refresh();},10000);
+setInterval(()=>{ticks+=1;if(snapshot?.source!=='public'&&!document.hidden&&(!['world','published'].includes($('area').value)||ticks%6===0))refresh();},10000);
 
 
 cellBrowser=installCellBrowser($('browse-panel'),{select:index=>{selectIndex(index);$('selection-title').tabIndex=-1;$('selection-title').focus({preventScroll:true});},visibleBounds:()=>{if(!geographic())return null;const bounds=geoMap.getBounds();return {west:bounds.getWest(),east:bounds.getEast(),south:bounds.getSouth(),north:bounds.getNorth()};}});

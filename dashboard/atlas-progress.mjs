@@ -40,7 +40,8 @@ export function pagesGeoJSON(ledger){
     if(!page||!state)continue;
     let b;
     try{b=pageBounds(page);}catch{continue;}
-    features.push({type:'Feature',properties:{id,state},geometry:{type:'Polygon',
+    const at=Date.parse(entry.updated_utc);
+    features.push({type:'Feature',properties:{id,state,tiles:Number(entry.tiles)||0,at:Number.isFinite(at)?at:0},geometry:{type:'Polygon',
       coordinates:[[[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]]]}});
   }
   return {type:'FeatureCollection',features};
@@ -55,6 +56,18 @@ export function extent(collection){
   return collection.features.length?[[w,s],[e,n]]:null;
 }
 
+// Built and building pages, newest first, each with its centre: the map's "fly to" order.
+export function tour(collection){
+  return collection.features.map(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return {...f.properties,center:[(w+e)/2,(s+n)/2]};})
+    .sort((a,b)=>(a.state==='building')-(b.state==='building')||b.at-a.at);
+}
+
+// "12 min ago", "3 h ago", "2 days ago".
+export function ago(at,now=Date.now()){
+  const minutes=Math.max(0,Math.round((now-at)/60000));
+  return minutes<90?`${minutes} min ago`:minutes<48*60?`${Math.round(minutes/60)} h ago`:`${Math.round(minutes/1440)} days ago`;
+}
+
 // One plain line for the overview panel.
 export function sentence(summary,now=Date.now()){
   if(!summary.built&&!summary.building)return 'Whole Earth: no atlas pages finished yet.';
@@ -63,9 +76,7 @@ export function sentence(summary,now=Date.now()){
   if(summary.building)text+=`, ${pages(summary.building)} in progress`;
   text+='.';
   if(summary.latest){
-    const minutes=Math.max(0,Math.round((now-summary.latest.at)/60000));
-    const ago=minutes<90?`${minutes} min ago`:minutes<48*60?`${Math.round(minutes/60)} h ago`:`${Math.round(minutes/1440)} days ago`;
-    text+=` Last page finished ${ago}.`;
+    text+=` Last page finished ${ago(summary.latest.at,now)}.`;
   }
   return text;
 }

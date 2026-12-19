@@ -7,9 +7,13 @@ fonts are vendored under `dashboard/assets/`.
 
 ## Pages
 
-- `index.html` — the map. It shows which 256 m cells are built, queued or
-  detailed, from `progress/world.json` and `progress/status.json`. Pick a cell
-  and choose **Open in 3D viewer**.
+- `index.html` — the map. Whole-Earth pages from the build ledgers draw as dots
+  zoomed out and as squares zoomed in; Chicago's 256 m cells come from
+  `progress/world.json` and `progress/status.json`. The progress card counts the
+  places and tiles built and flies to each place, newest first. Hovering a built
+  page outlines the 512 m tile under the pointer; a click opens it in the details
+  panel, titled with the nearest place name on the street map, with **Open in 3D**.
+  `nav.mjs` folds the nav on every page into a Menu button under 600 px.
 - `blocks.html` — the 3D block viewer. It reads region files straight from the
   dataset with HTTP Range requests and decodes the chunks in the browser.
   Block colours come from `block-colors.mjs`; no Minecraft textures are used.
