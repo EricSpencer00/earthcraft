@@ -10,12 +10,12 @@ import {createRangeServer,CSP} from './range_server.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const site=resolve(process.argv[2]||resolve(root,'site'));
-// Each place is searched as "lat, lon"; a whole-Earth tile's excerpt is 5 × 5 chunks, all inside its 512 m folder.
+// Each place is searched as "lat, lon"; the preview draws the whole square the map outlines: a 256 m cell or a 512 m tile.
 const PLACES=[
-  {name:'Chicago cell (256 m, tiles/v2)',query:'41.8789, -87.6359'},
-  {name:'whole-Earth tile near sea level',query:'-34.79501, -58.46424',chunks:25},
-  {name:'whole-Earth tile 6 m from its west edge',query:'-34.79496, -58.46697',chunks:25},
-  {name:'high-ground tile (sea level at Y -2048)',query:'-1.44692, 36.79249',chunks:25,below:-64},
+  {name:'Chicago cell (256 m, tiles/v2)',query:'41.8789, -87.6359',size:256},
+  {name:'whole-Earth tile near sea level',query:'-34.79501, -58.46424',size:512},
+  {name:'whole-Earth tile 6 m from its west edge',query:'-34.79496, -58.46697',size:512},
+  {name:'high-ground tile (sea level at Y -2048)',query:'-1.44692, 36.79249',size:512,below:-64},
 ];
 
 // The dataset and basemap are read from the network here, as on the live site.
@@ -37,7 +37,7 @@ try{
     const result=await page.evaluate(()=>window.__earthcraftPreview);
     assert.equal(result.status,'done',`${place.name}: ${JSON.stringify(result)}`);
     assert.ok(result.faces>500,`${place.name}: blocks drawn (${result.faces} faces)`);
-    if(place.chunks)assert.equal(result.chunks,place.chunks,`${place.name}: whole excerpt read`);
+    if(place.size){const [x,z,size]=result.area||[];assert.equal(size,place.size,`${place.name}: the whole square (${JSON.stringify(result.area)})`);assert.ok(x%size===0&&z%size===0,`${place.name}: aligned to the grid`);}
     if(place.below!==undefined)assert.ok(result.floorY<place.below,`${place.name}: floor follows the ground (${result.floorY})`);
     assert.equal(await page.locator('#cell-view').getAttribute('data-state'),'done');
     const canvas=page.locator('#cell-canvas'),png=await canvas.screenshot({path:resolve(root,`test-results/preview-${i}.png`)});
