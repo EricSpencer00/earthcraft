@@ -58,6 +58,37 @@ def roof_shapes_enabled():
     return os.environ.get(ROOF_SHAPES_ENV) == '1'
 
 
+# Wall material by building class (issue #158 step 1): every footprint without building:material was
+# stone_bricks, the grey box. Off unless EARTHCRAFT_CLASS_WALLS=1, for the same reason as roof shapes.
+CLASS_WALLS_ENV = 'EARTHCRAFT_CLASS_WALLS'
+CLASS_WALLS = {
+    **dict.fromkeys(('house', 'detached', 'semidetached_house', 'terrace', 'residential', 'apartments',
+                     'bungalow', 'dormitory', 'farm', 'cabin'), 'bricks'),
+    **dict.fromkeys(('commercial', 'office', 'retail', 'hotel', 'supermarket', 'kiosk'), 'white_concrete'),
+    **dict.fromkeys(('civic', 'government', 'public', 'school', 'university', 'college', 'kindergarten',
+                     'hospital', 'church', 'cathedral', 'chapel', 'mosque', 'temple', 'synagogue',
+                     'religious', 'museum'), 'sandstone'),
+    **dict.fromkeys(('industrial', 'warehouse', 'factory', 'manufacture', 'hangar', 'garage', 'garages',
+                     'shed', 'service', 'parking', 'transportation', 'train_station', 'storage_tank'),
+                    'light_gray_concrete'),
+}
+
+
+def class_walls_enabled():
+    return os.environ.get(CLASS_WALLS_ENV) == '1'
+
+
+def wall_material(tags):
+    """The wall block name for one building: its mapped building:material, else stone_bricks, or with
+    the class switch on, the block for its building class (a class not listed keeps stone_bricks)."""
+    default = 'stone_bricks'
+    if 'building:material' not in tags and class_walls_enabled():
+        default = CLASS_WALLS.get(tags.get('building'), default)
+    material = tags.get('building:material', default)
+    material = {'brick':'bricks','concrete':'gray_concrete'}.get(material,material)
+    return material if material in BLOCK else 'stone_bricks'
+
+
 def shaped_roof(mask, tags, bottom, min_height, height, low, high):
     """Per-cell roof top y and shell floor y of a sloped roof, or None for a flat one.
 
@@ -411,10 +442,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         low, high = math.floor(bottom+min_height), math.ceil(bottom+height)-1
         interior = rasterize([(geom.buffer(-1),1)], out_shape=(size,size), transform=Affine.identity()).astype(bool) if not geom.buffer(-1).is_empty else np.zeros_like(mask)
         wall = mask & ~interior
-        material = tags.get('building:material','stone_bricks')
-        material = {'brick':'bricks','concrete':'gray_concrete'}.get(material,material)
-        if material not in BLOCK:
-            material = 'stone_bricks'
+        material = wall_material(tags)
         buildings.append({'id':way['id'],'mask':mask,'wall':wall,'low':low,'high':high,'block':BLOCK[material],
                           'height':height,'ground_assumption':'median sampled terrain over footprint'})
         # Sloped roofs only on plain extruded shells; scanned surfaces and points keep their own tops.
