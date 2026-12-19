@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve, extname, sep} from 'node:path';
 import {chromium, expect} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const siteRoot=process.argv[2]?resolve(process.argv[2]):null;
@@ -308,6 +309,8 @@ try{
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
   // No visitor has asked for these pages to be planned either.
   await search.route(/https:\/\/huggingface\.co\/.*\/(plan|skip)\.json$/,route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
+  // Published tiles declare current layers (atlas-versions.mjs).
+  await search.route('https://huggingface.co/**/tile.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({layers:VERSIONS})}));
   await ready('published',search);
   await search.locator('#location-query').fill('Eiffel Tower');
   await search.locator('#location-query').press('Enter');
@@ -332,7 +335,7 @@ try{
   const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-4');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
-  await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({tiles:[{id:lagos.tile}]})}));
+  await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({...VERSIONS,tiles:[{id:lagos.tile}]})}));
   const requests=[];
   await search.route('**/v1/tiles',route=>{requests.push({url:route.request().url(),body:JSON.parse(route.request().postData())});
     return route.fulfill({status:202,headers:cors,body:JSON.stringify({status:'building',tiles:17,ids:Array.from({length:17},(_,i)=>`${i}_${i}`)})});});
