@@ -236,6 +236,33 @@ class VisitorPlanTests(unittest.TestCase):
         self.assertTrue(self.run_prepare(None))
 
 
+class FullTilesTests(unittest.TestCase):
+    """atlas_page.py full: chosen tiles of a planned page through the detail lane's generator."""
+
+    def run_full(self, tiles, surveys=3):
+        plan = {'tiles': [{'id': '1_12'}, {'id': '2_5'}]}
+        args = mock.Mock(page='ec1/b0896/c0488', tiles=tiles, repo='r', work=tempfile.mkdtemp(), cache_cap='6GiB',
+                         footprint_cap='14GiB', min_free='3GiB', tile_cap='4GiB')
+        with mock.patch.object(atlas_page, 'reader'), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
+                mock.patch.object(atlas_page, 'survey_hook', return_value={'surveys': surveys}), \
+                mock.patch.object(atlas_page.subprocess, 'call', return_value=0) as call:
+            code = atlas_page.full_tiles(args, log=lambda *a, **k: None)
+        return code, call.call_args[0][0] if call.called else None
+
+    def test_runs_the_detail_generator_on_the_chosen_tiles_only(self):
+        _, command = self.run_full('2_5,1_12')
+        self.assertEqual(command[command.index('--tiles') + 1], '1_12,2_5')
+        self.assertEqual(command[command.index('--lane') + 1], 'base')
+        for flag in atlas_page.DETAIL_FLAGS:
+            self.assertIn(flag, command)
+
+    def test_no_lidar_publishes_nothing_and_unknown_tiles_are_refused(self):
+        self.assertEqual(self.run_full('1_12', surveys=0), (0, None))
+        with self.assertRaises(SystemExit):
+            self.run_full('9_9')
+
+
 class RunCapsTests(unittest.TestCase):
     def test_default_caps_fit_the_worker_budget_for_any_worker_count(self):
         import regional_generate

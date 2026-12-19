@@ -994,6 +994,42 @@ def detail(args, log=print):
     return 0
 
 
+def full_tiles(args, log=print):
+    """Chosen tiles of a planned page at full quality (the detail lane's generator, limited to those tiles).
+
+    For pages the runner has not reached, such as one a visitor planned. Publishes nothing where no LiDAR
+    survey reaches the page. Never writes the ledger or detail.json: the page's other tiles stay as they are."""
+    address = parse_page(args.page)
+    tiles = sorted({t.strip() for t in args.tiles.split(',') if t.strip()})
+    dataset = reader(args.repo)
+    work = Path(args.work).resolve()
+    scratch, control = work / 'scratch', work / 'control'
+    plan, skip = prepare_page(address, control, work / 'terrain-sample-cache', dataset=dataset, repo=args.repo,
+                              scratch=scratch, python=sys.executable, log=log)
+    if skip is not None:
+        log(json.dumps({'event': 'atlas_full_skipped', 'page': address.id, **skip}), flush=True)
+        return 0
+    unknown = sorted(set(tiles) - {tile['id'] for tile in plan['tiles']})
+    if unknown:
+        raise SystemExit(f'Not tiles of {address.id}: {", ".join(unknown)}')
+    summary = survey_hook(plan, control, address, log)
+    if not summary or not summary.get('surveys'):
+        log(json.dumps({'event': 'atlas_full_no_lidar', 'page': address.id}), flush=True)
+        return 0
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'))
+    command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_generate.py'),
+               '--control', str(control), '--frame', str(control / 'frame.json'), '--scratch', str(scratch),
+               '--lane', 'base', '--tiles', ','.join(tiles), '--index-dir', str(control / 'indexes'),
+               '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap, '--min-free', args.min_free,
+               '--tile-cap', args.tile_cap, '--batch-tiles', str(min(len(tiles), 6)), '--no-wait', '--nice', '0',
+               *DETAIL_FLAGS]
+    code = subprocess.call(command, env=env)
+    states = detail_stages(control) if (control / 'jobs.sqlite').exists() else {}
+    log(json.dumps({'event': 'atlas_full_done', 'page': address.id, 'tiles': len(tiles), 'exit': code,
+                    'appearance': states}), flush=True)
+    return 0 if code == 0 and states.get('complete', 0) == len(tiles) else 1
+
+
 def detail_stages(control):
     """{state: count} of the page's appearance stage (stage 2)."""
     with closing(sqlite3.connect(f'file:{Path(control) / "jobs.sqlite"}?mode=ro', uri=True)) as db:
@@ -1050,6 +1086,14 @@ def build_parser():
                            '(control plane only; the publishing path never runs it)')
     deep = sub.add_parser('detail', help='rebuild finished pages at full quality where 3DEP LiDAR covers them')
     deep.add_argument('--page', action='append', help='only this page (repeatable)')
+    full = sub.add_parser('full', help="rebuild chosen tiles of a planned page at full quality (LiDAR, NAIP)")
+    full.add_argument('--page', required=True)
+    full.add_argument('--tiles', required=True, help='comma-separated tile ids on that page')
+    full.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-full')
+    full.add_argument('--cache-cap', default='6GiB')
+    full.add_argument('--footprint-cap', default='14GiB')
+    full.add_argument('--min-free', default='3GiB')
+    full.add_argument('--tile-cap', default='4GiB')
     run_parser = sub.add_parser('run', help='build pages until the time budget is spent')
     for go in (run_parser, deep):
         go.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas')
@@ -1106,6 +1150,8 @@ def main(argv=None):
         return prepare(args)
     if args.command == 'detail':
         return detail(args)
+    if args.command == 'full':
+        return full_tiles(args)
     return run(args)
 
 
