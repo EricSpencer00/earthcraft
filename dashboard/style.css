@@ -207,7 +207,9 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .build-steps li { position: relative; padding: 6px 0 6px 26px; color: var(--muted); }
 .build-steps li::before { content: ''; position: absolute; left: 4px; top: 12px; width: 10px; height: 10px; border: 2px solid var(--control-line); border-radius: 50%; }
 .build-steps li[data-state=active] { color: var(--ink); font-weight: 600; }
-.build-steps li[data-state=active]::before { border-color: var(--amber); background: var(--amber); }
+.build-steps li[data-state=active]::before { border-color: var(--amber); background: var(--amber); animation: build-pulse 1.2s ease-in-out infinite; }
+@keyframes build-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .build-steps li[data-state=active]::before { animation: none; } }
 .build-steps li[data-state=done]::before { border-color: var(--green); background: var(--green); }
 .build-steps li[data-state=failed] { color: var(--rust); }
 .build-steps li small { display: block; font-weight: 400; color: var(--muted); }

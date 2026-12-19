@@ -192,3 +192,12 @@ const m=meshChunk(world,2,2,{floorY:60});assert.ok(m.faces>1000&&m.blocks>1000,'
 const hit=raycast(world,[35.5,300,32.5],[0,-1,0],{floorY:60});assert.deepEqual([hit.x,hit.y,hit.z,hit.name],[35,80,32,'minecraft:stone_bricks']);
 assert.equal(world.top(35,32),80);
 console.log(`Mesher: culling, borders, floor, water and a real ${m.faces}-face chunk passed`);
+{
+  // A tile folder holds its own region; neighbouring regions come from sibling tile folders.
+  const tiles='https://example.org/d/resolve/main/tiles/v2/';
+  const c=new RegionClient({base:tiles+'-128_-3/region/',layout:'flat-auto'});
+  assert.equal(c.url(-128,-3),tiles+'-128_-3/region/r.-128.-3.mcp');
+  assert.equal(c.url(-127,-3),tiles+'-127_-3/region/r.-127.-3.mcp');
+  assert.equal(new RegionClient({base:'https://example.org/world/region/'}).url(1,2),'https://example.org/world/region/0/r.1.2.mca');
+  console.log('Tile folders: neighbouring regions read from sibling folders passed');
+}
