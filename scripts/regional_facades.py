@@ -31,6 +31,7 @@ from shapely import make_valid
 from shapely.geometry import Polygon
 from shapely.ops import transform as transform_geometry
 
+from detail_buildings import open_structure
 from detail_guard import WriteGuard
 from detail_layer import LayerBuilder
 
@@ -218,6 +219,8 @@ def plan(cells, shapes, ground, top, surface_key, grid_x0, grid_z0, palette, rec
     edits, buildings = [], {}
     for label in np.unique(cells['building']):
         info = shapes[label - 1][1]
+        if open_structure(info['tags']):
+            continue  # a Ferris wheel, tower, mast or crane: its legs are scan points, so no walls, windows or door
         sel = cells['building'] == label
         z, x, y = cells['z'][sel], cells['x'][sel], cells['y'][sel]
         dx, dz, corner = cells['dx'][sel], cells['dz'][sel], cells['corner'][sel]

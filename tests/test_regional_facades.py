@@ -58,6 +58,18 @@ class FacadeTests(unittest.TestCase):
         self.assertFalse(any(x in (5, 14) and z in (4, 11) for x, _, z in windows))  # corners stay solid
         self.assertEqual(sorted({y for _, y, _ in windows}), [72, 73, 76, 77])  # 4 m storeys: 2-high windows
 
+    def test_open_structure_gets_no_facade_edits(self):
+        """A big wheel or tower tagged as a building is not walled: no wall, window or door edits."""
+        vol, lab, ground, top, surface, shapes, ylo = scene()
+        solid = np.array([n != 'minecraft:air' for n in NAMES])
+        cells = rf.exposed(lab, ground, vol, solid, ylo)
+        wheel = [(shapes[0][0], {'id': 'osm/1', 'tags': {'building': 'yes', 'attraction': 'big_wheel'}})]
+        edits, buildings = rf.plan(cells, wheel, ground, top, surface, 0, 0, PALETTE)
+        self.assertEqual(edits, [])
+        self.assertNotIn('osm/1', buildings)
+        control, control_buildings = rf.plan(cells, shapes, ground, top, surface, 0, 0, PALETTE)
+        self.assertTrue(control and 'osm/1' in control_buildings)  # the same footprint as a house still gets facades
+
     def test_tagged_levels_and_colour_win(self):
         vol, lab, ground, top, surface, shapes, ylo = scene(levels=3, colour='red')
         solid = np.array([n != 'minecraft:air' for n in NAMES])
