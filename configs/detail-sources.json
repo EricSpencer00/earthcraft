@@ -71,6 +71,16 @@
       "for": "Sao Paulo buildings and terrain (#158 step 6)",
       "verified": true,
       "note": "Access read back 2026-12-18: https://ept-m3dc-pmsp.s3.sa-east-1.amazonaws.com/ept.json answers 200 (31.7e9 points, laszip); the laz-m3dc-pmsp bucket listing answers 200 with MDS_color_*.laz keys. Licence is not yet confirmed, so the source stays planned. Metadata read 2026-12-19: record f2ddd371 (MDS 2020) has access constraint 'semRestricoes' and use constraint 'License' only. The MDT 2020 record 9214d12b-6439-49b5-9e29-e17271b57c78 (Articulação MDT / MDS 2020) has the same fields and no licence text, so the MDT is not cleared either. The City's licence page (prefeitura.sp.gov.br, 'licença para uso de dados do geosampa') answered 403 to this client, so its CC BY-SA 4.0 statement could not be read here. The LiDAR point-cloud record is still unread. Owner or licence review is needed before any Sao Paulo product is used in published tiles."
+    },
+    {
+      "id": "ahn-netherlands-dsm-dtm",
+      "name": "AHN (Actueel Hoogtebestand Nederland) DSM and DTM, 0.5 m (Netherlands, #149)",
+      "access": "PDOK Atom feeds, keyless: https://service.pdok.nl/rws/actueel-hoogtebestand-nederland/atom/index.xml lists dsm_05m.xml and dtm_05m.xml, whose entries link Cloud Optimized GeoTIFF sheets (EPSG:28992) such as https://service.pdok.nl/rws/actueel-hoogtebestand-nederland/atom/downloads/dsm_05m/R_02EZ1.tif",
+      "licence": "CC0 1.0 (the feeds' rights element: https://creativecommons.org/publicdomain/zero/1.0/deed.nl). Attribution is not required by the licence; keep the source named in receipts anyway",
+      "status": "planned",
+      "for": "Netherlands atlas pages and upgrade lane (#149)",
+      "verified": true,
+      "note": "Access read back 2026-12-19: the index and dsm_05m feed answer 200/206, and a ranged GET of R_02EZ1.tif answers 206 image/tiff. Not yet read into the pipeline; the sample-tile check comes first. Coverage: national, EPSG:28992 sheets from the feed (the 1 km sheet size is not checked here), so sheets must be reprojected to the page grid. Heights are not checked here; the pipeline's Terrarium heights are not yet reconciled with them."
     }
   ]
 }
