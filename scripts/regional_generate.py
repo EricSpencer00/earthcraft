@@ -60,7 +60,7 @@ from regional_cache import CacheCapacityError, Footprint, SourceCache
 from regional_scans import acquire, discover, frozen_get
 from regional_sources import validate as validate_sources
 from regional_store import region_hashes
-from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, region_name, tile_prefix
+from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, redact_local_paths, region_name, tile_prefix
 from regional_tiles import set_prefix as set_tile_root
 import layers
 from verify_metric_world import verify
@@ -1393,7 +1393,8 @@ class Worker:
                              'generated_utc': utc_now(), 'journal_stages': job['stages'],
                              'prior_evidence': job.get('prior', {}), 'seconds': round(time.monotonic() - started, 1),
                              'phase_seconds': phase.seconds}
-                notes = [f'appearance failed: {type(e).__name__}: {str(e)[:200]}' for e in failures.values()]
+                notes = [f'appearance failed: {type(e).__name__}: {redact_local_paths(str(e))[:200]}'
+                         for e in failures.values()]
                 package = package_tile(tile, root, receipts=receipts, delivered=delivered, lq=lq,
                                        plan_sha256=self.plan_sha, frame_sha256=digest(self.frame), generator=generator,
                                        prefixes={self.cache_root: 'cache:', self.control: 'control:', ROOT: 'repo:'},

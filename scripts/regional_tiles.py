@@ -271,6 +271,27 @@ def assert_portable(value, name, home=None):
     return value
 
 
+def redact_local_paths(text, home=None):
+    """text with every absolute local path assert_portable would refuse cut to '<local>/<last name>'.
+
+    For free text such as an error message in tile.json notes. A quoted path runs to its closing quote
+    or the line end, so one with spaces (or cut short by truncation) is replaced whole; an unquoted
+    path ends at whitespace."""
+    home = home or str(Path.home())
+    start = '(?:' + '|'.join([LOCAL_PATH.pattern] + (
+        [r'(?<![\w:./-])' + re.escape(home) + r'(?=/|$|[^\w.-])'] if len(home) > 1 else [])) + ')'
+    run = re.compile(r"""(?<=['"])""" + start + r"""[^'"\n]*|""" + start + r"""[^\s'"]*""")
+
+    def short(match):
+        path = match.group(0)
+        if path.rstrip('/') == home:
+            return '<local>'
+        name = path.rsplit('/', 1)[-1]
+        return f'<local>/{name}' if name else '<local>/'
+    text = run.sub(short, text)
+    return text.replace(home, '<local>') if len(home) > 1 else text
+
+
 # --------------------------------------------------------------------------
 # Packaging
 
@@ -383,7 +404,7 @@ def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, 
         'plan_sha256': plan_sha256, 'frame_sha256': frame_sha256, 'generator': generator,
         'attribution': attribution(json.dumps(receipts, default=str) + used_sources(root)), 'path_conventions': PATH_CONVENTIONS,
         'privacy': 'Generator-only regions: no players, entities, block entities or scheduled ticks (audited).',
-        'notes': notes or []}
+        'notes': [redact_local_paths(mapping.text(note)) for note in notes or []]}
     if plan and 'terrain' in plan:  # an atlas page: say which terrain, water, land cover, trees and colour it holds
         manifest['layers'] = {key: plan.get(key) for key in LAYER_KEYS}
     raw = canonical(assert_portable(mapping.rewrite(manifest), 'tile.json'))

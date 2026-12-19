@@ -81,6 +81,30 @@ class PackagingTests(unittest.TestCase):
             self.assertLess(entry['bytes'], len(rebuilt))
             self.assertEqual(manifest['baselines'][-1]['region'], f'{base}/lq/region/r.3.-4.mcp')
 
+    def test_failure_notes_carry_no_local_path(self):
+        # An appearance failure message once named the client jar under the runner's home directory.
+        message = ("[Errno 2] No such file or directory: "
+                   "'/home/runner/Library/Application Support/minecraft/versions/1.21.10/1.21.10.jar'")
+        for text in (message, message[:80], 'read /root/work/a b.las and "/tmp/x y/z.json" then /Users/u/'):
+            for home in ('/home/runner', '/root'):
+                redacted = rt.redact_local_paths(text, home=home)
+                rt.assert_portable([redacted], 'notes', home=home)
+        self.assertEqual(rt.redact_local_paths(message, home='/home/runner'),
+                         "[Errno 2] No such file or directory: '<local>/1.21.10.jar'")
+        self.assertEqual(rt.redact_local_paths('ok cache:terrain/x https://example.invalid/var/x'),
+                         'ok cache:terrain/x https://example.invalid/var/x')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / '0_0'
+            receipts, delivered, _ = fake_tile_pass('0_0', root, Path(directory) / 'cache', scan=False)
+            note = f'appearance failed: FileNotFoundError: {message}'
+            package = rt.package_tile({'id': '0_0'}, root, receipts=receipts, delivered=delivered, plan_sha256='p',
+                                      frame_sha256='f', generator={}, prefixes={Path(directory) / 'cache': 'cache:'},
+                                      notes=[note, f'at {Path.home()}/x.json'])
+            self.assertEqual(package.manifest['notes'][0],
+                             "appearance failed: FileNotFoundError: [Errno 2] No such file or directory: "
+                             "'<local>/1.21.10.jar'")
+            self.assertEqual(package.manifest['notes'][1], 'at <local>/x.json')
+
     def test_gate_refuses_unmapped_local_paths_and_foreign_regions(self):
         with self.assertRaisesRegex(ValueError, 'Local path left'):
             rt.assert_portable({'note': 'read from /Volumes/External/Earthcraft/x'}, 'receipt')

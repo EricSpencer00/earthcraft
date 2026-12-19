@@ -28,7 +28,8 @@ from shapely.ops import transform as transform_geometry
 from building_audit import county_objects
 from city_save_update import read_region
 from ground_color import nearest_colors
-from material_router import choose_with_evidence, route, texture_colors
+import material_router
+from material_router import choose_with_evidence, route
 from osm_json_to_kml import building_tag
 from metric_world import BLOCK, PALETTE, packed, palette_indices, region_write, roof_shell_floor
 from photo_layer import NORMALS
@@ -175,13 +176,7 @@ def compile_layer(source_world, source, destination, roof_models=None):
     building_records = []; wall_blocks = [BLOCK['light_gray_concrete']]
     # A permitted photo provides a style swatch only for the building that owns
     # its anchor. Applying that swatch elsewhere on that building is disclosed.
-    swatch_colors = texture_colors().copy()
-    jar = Path.home()/'Library/Application Support/minecraft/versions/1.21.10/1.21.10.jar'
-    with zipfile.ZipFile(jar) as archive:
-        for block in ('sandstone', 'bricks', 'stone_bricks'):
-            texture = 'sandstone' if block == 'sandstone' else block
-            raw = archive.read(f'assets/minecraft/textures/block/{texture}.png')
-            swatch_colors[block] = np.asarray(Image.open(io.BytesIO(raw)).convert('RGB'), float).mean((0, 1))
+    swatch_colors = material_router.swatch_colors()  # the palette's appearance blocks and wall swatches
     swatches = sorted(k for k in swatch_colors if not k.endswith('stained_glass'))
     transform = Affine(1, 0, meta['west'], 0, -1, meta['north'])
     for obj in objects:

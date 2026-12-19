@@ -148,22 +148,17 @@ def _stub_osmium():
 def use_palette(path):
     """Mean texture colours from a JSON file instead of the Minecraft client jar (a browser has no jar).
 
-    verify_metric_world only renders a check image with them; they do not change any block."""
-    import numpy as np
+    Every reader of the palette (material_router's texture, swatch and facade colours) then takes them from it."""
     import material_router
-    import verify_metric_world
-    colours = {block: np.asarray(value, dtype=float) for block, value in json.loads(Path(path).read_text()).items()}
-
-    def texture_colors():
-        return dict(colours)
-    material_router.texture_colors = texture_colors
-    verify_metric_world.texture_colors = texture_colors
+    colours = material_router.read_palette(path)
+    material_router._palette = lambda: dict(colours)
 
 
 def palette():
-    """material_router.texture_colors() as JSON-ready lists, read from EARTHCRAFT_CLIENT_JAR."""
-    from material_router import texture_colors
-    return {block: [float(v) for v in value] for block, value in sorted(texture_colors().items())}
+    """material_router.palette_colors() (every block a build reads the colour of) as JSON-ready lists, read from
+    EARTHCRAFT_CLIENT_JAR."""
+    from material_router import palette_colors
+    return {block: [float(v) for v in value] for block, value in sorted(palette_colors().items())}
 
 
 class StalePlan(ValueError):
