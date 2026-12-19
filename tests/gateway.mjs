@@ -155,6 +155,8 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
     const ids=dispatched[0].inputs.tiles.split(',');assert.equal(ids.length,4);assert.ok(ids.includes(TILE));
     const full=await send(environment(),{page:PAGE,tile:TILE,quality:'full'},{state:{plan,published:{[BASE]:[tilePath]},full:[tilePath]}});
     assert.equal(full.status,409);assert.match(full.body.error,/full quality/);
+    const lq=await send(environment(),{page:PAGE,tile:TILE},{state:{plan,published:{[BASE]:[tilePath]},stale:[tilePath],full:[tilePath]}});
+    assert.equal(lq.status,409);assert.match(lq.body.error,/built at full quality/);
     const paris=await send(environment(),{page:'ec1/b0940/c0817',tile:'1_1',quality:'full'},{state:{plan}});
     assert.equal(paris.status,409);assert.match(paris.body.error,/LiDAR/);
   }

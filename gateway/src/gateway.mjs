@@ -93,6 +93,7 @@ async function requestTile(request,env,{allowed,headers,fetcher,now}){
       const published=(await hf.readJson(repos,`${page.root}/${tile.id}/tile.json`))?.data;
       const current=!staleParts(published?.layers).length;
       if(current&&!full)throw new UploadError('That tile is already built.',409);
+      if(!full&&isFull(published))throw new UploadError('That tile is built at full quality.',409);
       if(current&&isFull(published))throw new UploadError('That tile is already at full quality.',409);
     }
     const plan=await hf.readJson(repos,`${page.root}/plan.json`);

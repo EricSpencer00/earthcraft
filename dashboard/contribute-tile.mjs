@@ -8,7 +8,7 @@ export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
 // it planned first (requestPlan).
 export const buildable=(result,gateway=GATEWAY_URL)=>
   (['missing','queued','planned'].includes(result?.status)&&Boolean(result.plan))||(result?.status==='unplanned'&&Boolean(gateway))
-  ||(result?.status==='outdated'&&!result.runner&&Boolean(result.plan||result.replan&&gateway));
+  ||(result?.status==='outdated'&&!result.runner&&!result.full&&Boolean(result.plan||result.replan&&gateway));
 // A fresh plan comes first: for a page nobody planned, or one planned before the current trees and colour.
 export const needsPlan=result=>result?.status==='unplanned'||result?.status==='outdated'&&Boolean(result.replan);
 export const PLAN_POLL_MS=30e3,PLAN_WAIT_MS=40*60e3;
@@ -61,7 +61,7 @@ export const isSimple=files=>Object.entries(files).some(([name,bytes])=>name.end
 // Full quality (LiDAR, NAIP) is built by GitHub Actions (full-tiles.yml), never in the browser: offered for a
 // planned atlas tile not yet at full quality where LiDAR can reach.
 export const fullBuildable=(result,gateway=GATEWAY_URL)=>Boolean(gateway)&&!result?.located?.frame&&result?.lidar===true
-  &&!result.full&&['published','outdated'].includes(result.status);
+  &&(result.status==='outdated'||result.status==='published'&&!result.full);
 
 // A tile ({page, tile, simple}), with quality 'full' a full-quality rebuild of it, or, with more, another
 // batch of random tiles of the page.
