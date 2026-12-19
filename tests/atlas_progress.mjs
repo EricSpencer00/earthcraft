@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {address,summarize,pagesGeoJSON,extent,sentence,loadProgress} from '../dashboard/atlas-progress.mjs';
+import {address,summarize,pagesGeoJSON,extent,sentence,loadProgress,mergeLedgers} from '../dashboard/atlas-progress.mjs';
 import {pageBounds} from '../dashboard/atlas.mjs';
 import {LEDGER,HUB,BASE_REPO,shardRepo} from '../dashboard/atlas-lookup.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
@@ -41,10 +41,22 @@ assert.equal(sentence(summarize({pages:{}}),now),'Whole Earth: no atlas pages fi
 assert.match(sentence({...summary,latest:{id:'x',at:now-5*3600e3}},now),/5 h ago\.$/);
 
 // Reads the newest shard's ledger.
-const reader={json:async path=>{assert.equal(path,LEDGER);return {repo:shardRepo(2),data:ledger};}};
+const reader={json:async path=>{if(path!==LEDGER)return null;return {repo:shardRepo(2),data:ledger};}};
 const loaded=await loadProgress(reader);
 assert.equal(loaded.summary.built,2);
 assert.equal(loaded.pages.features.length,3);
+{
+  // Breadth jobs' pages join the runner's: the runner wins unless its entry is out of date and breadth's is current.
+  const current={state:'complete',tiles:9,...VERSIONS},old={state:'complete',tiles:9};
+  const runner={pages:{'ec1/b0100/c0001':current,'ec1/b0100/c0002':old,'ec1/b0100/c0003':{state:'active'},'ec1/b0100/c0004':old}};
+  const breadth={pages:{'ec1/b0100/c0001':{...current,tiles:1},'ec1/b0100/c0002':current,'ec1/b0100/c0003':current,
+    'ec1/b0100/c0004':{state:'partial',...VERSIONS},'ec1/b0100/c0005':{state:'partial',...VERSIONS}}};
+  const pages=mergeLedgers(runner,breadth).pages;
+  assert.deepEqual(Object.keys(pages).sort().map(id=>pages[id].state+(pages[id]===breadth.pages[id]?'*':'')),
+    ['complete','complete*','active','complete','partial*']);
+  const loaded=await loadProgress({json:async path=>path.endsWith('breadth-ledger.json')?{data:breadth}:{data:runner}});
+  assert.equal(loaded.pages.features.find(f=>f.properties.id==='ec1/b0100/c0005').properties.state,'building');
+}
 const empty=await loadProgress({json:async()=>null});
 assert.equal(empty.summary.built,0);
 assert.ok(HUB&&BASE_REPO);

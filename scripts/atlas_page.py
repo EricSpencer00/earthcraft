@@ -63,6 +63,9 @@ import global_projection as atlas  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 ATLAS_ROOT = layers.EARTH   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
 LEDGER = layers.EARTH_LEDGER
+BREADTH_LEDGER = layers.EARTH_BREADTH
+BREADTH_CHUNK = 256  # tiles a commit: a full page is ~5 commits, well inside the Hub's commit rate
+BREADTH = 'breadth.json'  # beside plan.json: a page built by breadth jobs, ahead of the runner
 # A page that `prepare` found nothing to build on (sea or deferred). The ledger stays the runner's alone;
 # this file only tells the site's address search, which otherwise would ask for the page again.
 PAGE_SKIP = 'skip.json'
@@ -1036,6 +1039,95 @@ def full_tiles(args, log=print):
     return 0 if code == 0 and states.get('complete', 0) == len(tiles) else 1
 
 
+def breadth_done(entry):
+    """A breadth record that needs no more work: sea, empty or deferred, or every tile built with the current layers."""
+    if entry.get('state') == 'complete':
+        return not stale_parts(entry)
+    return entry.get('state') in ('empty', 'sea', 'deferred')
+
+
+def breadth_pick(args, log=print):
+    """Pages for breadth jobs, in the runner's order: past its working front (--skip pages it has not finished),
+    neither done on its ledger nor built by an earlier breadth job. Prints a JSON list of page ids."""
+    dataset = reader(args.repo)
+    ledger = (read_json(dataset, LEDGER) or {}).get('pages', {})
+    built = {pid for pid, entry in (read_json(dataset, BREADTH_LEDGER) or {}).get('pages', {}).items() if breadth_done(entry)}
+    picked, front = [], 0
+    for address in page_order(load_seeds(args.seeds)):
+        if done(ledger.get(address.id, {})):
+            continue
+        front += 1
+        if front > args.skip and address.id not in built:
+            picked.append(address.id)
+            if len(picked) >= args.pages:
+                break
+    print(json.dumps(picked))
+    return 0
+
+
+def breadth_page(args, log=print):
+    """Plan one page and build every tile with the visitors' generator (LQ), BREADTH_CHUNK tiles a commit, until the budget
+    is spent. Never replaces a full-quality tile. Publishes breadth.json beside the plan and writes it to --record."""
+    import contribution_build
+    deadline = time.time() + args.budget_minutes * 60
+    address = parse_page(args.page)
+    dataset = reader(args.repo)
+    work = Path(args.work).resolve()
+    scratch = work / 'scratch'
+    plan, skip = prepare_page(address, work / 'control', work / 'terrain-sample-cache', dataset=dataset,
+                              repo=args.repo, scratch=scratch, python=sys.executable, log=log)
+    record = {'page': address.id, 'updated_utc': utc_now(), **versions()}
+    if skip is not None:
+        record.update({key: value for key, value in skip.items() if key in ('state', 'reason')})
+    else:
+        ids = [tile['id'] for tile in plan['tiles']]
+        counts, reached = {'built': 0, 'skipped': 0, 'failed': 0}, 0
+        for start in range(0, len(ids), BREADTH_CHUNK):
+            if time.time() >= deadline:
+                break
+            chunk = ids[start:start + BREADTH_CHUNK]
+            summary = contribution_build.build(address.id, chunk, work / 'contribution', repo=args.repo,
+                                               revision='breadth', log=log)
+            for key in counts:
+                counts[key] += summary[key]
+            reached = start + len(chunk)
+        finished = reached == len(ids) and not counts['failed']
+        record.update(state='complete' if finished else 'partial', tiles=len(ids), plan_sha256=plan_sha(plan), **counts)
+    staging = scratch / 'breadth-record'
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    if skip is not None:
+        (staging / PAGE_SKIP).write_text(json.dumps({'page': address.id, **skip, 'updated_utc': utc_now()}, sort_keys=True))
+    (staging / BREADTH).write_text(json.dumps(record, indent=1, sort_keys=True))
+    publish(staging, page_root(address), repo=args.repo, scratch=scratch / 'hf', python=sys.executable)
+    if args.record:
+        Path(args.record).write_text(json.dumps(record, sort_keys=True))
+    log(json.dumps({'event': 'atlas_breadth_page', **record}), flush=True)
+    return 0
+
+
+def breadth_index(args, log=print):
+    """Merge breadth records (--records DIR, one JSON each) into the breadth ledger the map reads."""
+    dataset = reader(args.repo)
+    ledger = read_json(dataset, BREADTH_LEDGER) or {'schema': 'earthcraft-atlas-breadth-v1', 'pages': {}}
+    added = 0
+    for path in sorted(Path(args.records).rglob('*.json')):
+        record = json.loads(path.read_text())
+        parse_page(record['page'])
+        ledger.setdefault('pages', {})[record['page']] = {k: v for k, v in record.items() if k != 'page'}
+        added += 1
+    if added:
+        ledger['updated_utc'] = utc_now()
+        staging = Path(args.work) / 'breadth-ledger'
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        (staging / Path(BREADTH_LEDGER).name).write_text(json.dumps(ledger, indent=1, sort_keys=True))
+        publish(staging, str(Path(BREADTH_LEDGER).parent), repo=args.repo, scratch=Path(args.work) / 'hf',
+                python=sys.executable)
+    log(json.dumps({'event': 'atlas_breadth_index', 'records': added, 'pages': len(ledger['pages'])}), flush=True)
+    return 0
+
+
 def detail_stages(control):
     """{state: count} of the page's appearance stage (stage 2)."""
     with closing(sqlite3.connect(f'file:{Path(control) / "jobs.sqlite"}?mode=ro', uri=True)) as db:
@@ -1092,6 +1184,17 @@ def build_parser():
                            '(control plane only; the publishing path never runs it)')
     deep = sub.add_parser('detail', help='rebuild finished pages at full quality where 3DEP LiDAR covers them')
     deep.add_argument('--page', action='append', help='only this page (repeatable)')
+    pick = sub.add_parser('breadth-pick', help="pages for breadth jobs, past the runner's working front")
+    pick.add_argument('--skip', type=int, default=30, help='unfinished pages left to the runner (default 30)')
+    pick.add_argument('--pages', type=int, default=20)
+    wide = sub.add_parser('breadth', help='plan one page and build all its tiles (LQ) off the runner')
+    wide.add_argument('--page', required=True)
+    wide.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-breadth')
+    wide.add_argument('--budget-minutes', type=float, default=320)
+    wide.add_argument('--record', type=Path, default=None, help='also write the page record here')
+    index = sub.add_parser('breadth-index', help='merge breadth records into the breadth ledger')
+    index.add_argument('--records', type=Path, required=True)
+    index.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-breadth-index')
     full = sub.add_parser('full', help="rebuild chosen tiles of a planned page at full quality (LiDAR, NAIP)")
     full.add_argument('--page', required=True)
     full.add_argument('--tiles', required=True, help='comma-separated tile ids on that page')
@@ -1158,6 +1261,12 @@ def main(argv=None):
         return detail(args)
     if args.command == 'full':
         return full_tiles(args)
+    if args.command == 'breadth-pick':
+        return breadth_pick(args)
+    if args.command == 'breadth':
+        return breadth_page(args)
+    if args.command == 'breadth-index':
+        return breadth_index(args)
     return run(args)
 
 

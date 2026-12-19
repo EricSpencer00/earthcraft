@@ -1,0 +1,105 @@
+name: Build the atlas in breadth
+
+# Pages past the runner's working front, planned and built (LQ, the visitors' generator) on GitHub's runners,
+# one page a job, so the whole Earth fills in while the runner and the full-quality lane add detail.
+# Records go to tiles/atlas/v3/ec1/breadth-ledger.json, which the map reads beside the runner's ledger.
+#
+# Needs ATLAS_HF_TOKEN (or GATEWAY_HF_TOKEN): a Hugging Face token that can write to the dataset.
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      pages:
+        description: "Pages this run builds"
+        default: "16"
+      skip:
+        description: "Unfinished pages left to the runner"
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: breadth
+  cancel-in-progress: false
+
+env:
+  HF_TOKEN: ${{ secrets.ATLAS_HF_TOKEN || secrets.GATEWAY_HF_TOKEN }}
+
+jobs:
+  pick:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      pages: ${{ steps.pick.outputs.pages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - run: python -m pip install -r requirements-atlas.txt
+      - id: pick
+        env:
+          PAGES: ${{ inputs.pages || '16' }}
+          SKIP: ${{ inputs.skip || '30' }}
+        run: |
+          [[ "$PAGES" =~ ^[0-9]{1,3}$ && "$SKIP" =~ ^[0-9]{1,5}$ ]] || { echo "::error::pages and skip are numbers"; exit 1; }
+          echo "pages=$(python scripts/atlas_page.py breadth-pick --pages "$PAGES" --skip "$SKIP")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: pick
+    if: needs.pick.outputs.pages != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        page: ${{ fromJSON(needs.pick.outputs.pages) }}
+    steps:
+      - name: Free disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - run: python -m pip install -r requirements-atlas.txt
+      - name: Plan and build the page
+        env:
+          PAGE: ${{ matrix.page }}
+        run: |
+          [ -n "$HF_TOKEN" ] || { echo "::error::Neither ATLAS_HF_TOKEN nor GATEWAY_HF_TOKEN is set."; exit 1; }
+          python scripts/atlas_page.py breadth --page "$PAGE" --work "$RUNNER_TEMP/breadth" --budget-minutes 320 \
+            --record "$RUNNER_TEMP/record.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: breadth-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/record.json
+          if-no-files-found: ignore
+
+  index:
+    needs: [pick, build]
+    if: always() && needs.pick.outputs.pages != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - run: python -m pip install -r requirements-atlas.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: breadth-*
+          path: records
+      - run: python scripts/atlas_page.py breadth-index --records records --work "$RUNNER_TEMP/breadth-index"
