@@ -190,7 +190,12 @@ export class RegionClient{
   }
   url(rx,rz){
     const flat=this.layout==='flat'||this.layout==='flat-auto'&&this.formats.get(rx+','+rz)==='mca';
-    return new URL(flat?`r.${rx}.${rz}.mca`:this.layout==='bucketed'?regionPath(rx,rz):`r.${rx}.${rz}.mcp`,this.base).href;
+    return new URL(flat?`r.${rx}.${rz}.mca`:this.layout==='bucketed'?regionPath(rx,rz):`r.${rx}.${rz}.mcp`,this.folder(rx,rz)).href;
+  }
+  // A tile folder (…/<tx>_<tz>/region/) holds its own 512 m region; its neighbours are its sibling folders.
+  folder(rx,rz){
+    const m=this.layout!=='bucketed'&&/\/(-?\d+)_(-?\d+)\/region\/$/.exec(this.base);
+    return m&&(Number(m[1])!==rx||Number(m[2])!==rz)?this.base.slice(0,m.index)+`/${rx}_${rz}/region/`:this.base;
   }
   slot(signal){
     signal?.throwIfAborted();

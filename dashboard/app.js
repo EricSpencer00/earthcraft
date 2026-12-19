@@ -610,11 +610,9 @@ function openBuildCard(build){
   if(building)return;
   pendingBuild=build;
   const {name,status,located}=build;
-  $('build-title').textContent=`${name} isn’t built yet`;
-  $('build-lede').textContent=status==='unplanned'
-    ?'Build this 512 m tile in your browser. Nobody has mapped this region yet, so that comes first (a few minutes); the blocks then take about a minute. Keep this tab open.'
-    :'Build this 512 m tile in your browser. It takes about a minute; keep this tab open.';
-  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent='Build this place';builtTile=null;
+  $('build-title').textContent=name;
+  $('build-lede').textContent='Not built yet. Your browser can build it now.';
+  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent='Build it';builtTile=null;
   $('build-card').hidden=false;
   showTarget(located);
   if(geoMap&&located){const [lng,lat]=build.lonlat;mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
@@ -624,21 +622,29 @@ function buildSteps(names){
   const list=$('build-steps');list.replaceChildren(...names.map(name=>{const li=document.createElement('li');li.textContent=name;li.append(document.createElement('small'));return li;}));
   return (index,state,note='')=>{const li=list.children[index];if(!li)return;li.dataset.state=state;li.querySelector('small').textContent=note;};
 }
+// A ticking clock on a long step, so a wait never looks frozen.
+function ticking(update){
+  const start=Date.now(),tick=()=>{const s=Math.floor((Date.now()-start)/1000);update(`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`);};
+  tick();const timer=setInterval(tick,1000);return ()=>clearInterval(timer);
+}
 $('build-close').onclick=closeBuildCard;
 $('build-start').onclick=async()=>{
   if(!pendingBuild||building)return;
   let {located,name,status,lonlat}=pendingBuild;
   building=true;builtTile=null;$('build-start').hidden=true;$('build-close').disabled=true;$('build-result').hidden=true;
   const names=status==='unplanned'?['Map the area','Build the blocks']:['Build the blocks'];
-  const step=buildSteps(names);let at=0;
+  const step=buildSteps(names);let at=0,stop=()=>{};
+  $('build-lede').textContent='Keep this tab open.';
   try{
     if(status==='unplanned'){
-      step(0,'active','Mapping roads, buildings and terrain for this region…');
+      // Mapping runs on our runner, usually a few minutes; the clock shows it is still going.
+      stop=ticking(time=>step(0,'active',`Roads, buildings and terrain · ${time}`));
       await requestPlan({page:located.id,lonlat});
       const until=Date.now()+PLAN_WAIT_MS;let result;
       do{await new Promise(resolve=>setTimeout(resolve,PLAN_POLL_MS));result=await lookupTile(lonlat[0],lonlat[1],atlasData);}
       while(result.status==='unplanned'&&Date.now()<until);
-      if(result.status==='unplanned')throw Error('Mapping this region is taking longer than usual. Try again later.');
+      stop();
+      if(result.status==='unplanned')throw Error('Mapping is taking longer than usual. Try again later.');
       if(!buildable(result))throw Error(describe(result,name));
       located=result.located;step(0,'done');at=1;
     }
@@ -652,8 +658,8 @@ $('build-start').onclick=async()=>{
     $('build-send').hidden=false;$('build-send').disabled=false;$('build-more').hidden=true;$('build-result').hidden=false;
     // The whole tile, the same square the map outlines.
     showCell($('build-preview'),{area:[located.tile.tx*512,located.tile.tz*512,512],...localSource(built.files)}).catch(error=>console.warn(error));
-  }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
-  finally{building=false;$('build-close').disabled=false;}
+  }catch(error){step(at,'failed',error.message);$('build-lede').textContent='';$('build-start').hidden=false;$('build-start').textContent='Try again';}
+  finally{stop();building=false;$('build-close').disabled=false;}
 };
 $('build-send').onclick=async()=>{
   if(!builtTile||building)return;

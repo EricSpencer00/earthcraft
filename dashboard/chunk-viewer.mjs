@@ -4,7 +4,7 @@
 // area=X,Z,size (blocks, as the map gives a cell or tile) loads exactly that square instead of chunk and radius.
 // qa=1 adds a fixed-size, chrome-free deterministic capture that sets window.__earthcraftRender.
 import * as THREE from './assets/vendor/three/three.module.min.js';
-import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-1';
+import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
 import {LakeClient} from './lake.mjs?v=lake-1';
 import {CHICAGO} from './layers.mjs?v=layers-1';
@@ -66,6 +66,16 @@ export function windowChunks({x,z,n}){
   return out.sort((a,b)=>Math.hypot(a[0]-mx,a[1]-mz)-Math.hypot(b[0]-mx,b[1]-mz)||a[1]-b[1]||a[0]-b[0]);
 }
 export const spiral=(center,radius)=>windowChunks(radiusWindow(center,radius));
+// Surroundings: rings of RING chunks a side are added around the square asked for, up to MAX_SPAN chunks across.
+export const RING=8,MAX_SPAN=128;
+// Faces this browser can keep on screen. Software rendering draws only the square asked for; phones and
+// small-memory machines get less than desktops. The frame-time check in grow() stops sooner on a slow GPU.
+export function faceBudget(gl,nav=globalThis.navigator,coarse=globalThis.matchMedia?.('(pointer: coarse)').matches){
+  const info=gl?.getExtension?.('WEBGL_debug_renderer_info'),name=info?String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)):'';
+  if(/swiftshader|llvmpipe|software|basic render/i.test(name))return 0;
+  const memory=nav?.deviceMemory||4;
+  return coarse||memory<4?1.5e6:memory<8?4e6:8e6;
+}
 // Viewer bounds of a window, relative to its centre chunk's corner (the mesh origin).
 export function windowBounds(w,floorY,top){
   const [cx,cz]=windowCenter(w);
@@ -111,7 +121,7 @@ export class ChunkViewer{
   frame(street=null,points=null){
     // Fit into the part of the canvas no toolbar, panel or readout covers.
     const inset=this.inset(),w=Math.max(80,this.width-inset.left-inset.right),h=Math.max(80,this.height-inset.top-inset.bottom);
-    const b=this.bounds,center=b.getCenter(new THREE.Vector3()),size=b.getSize(new THREE.Vector3());
+    const b=this.focus||this.bounds,center=b.getCenter(new THREE.Vector3()),size=b.getSize(new THREE.Vector3());
     if(this.view==='street'){if(street)this.eye.copy(street);return;}
     if(this.view==='orbit'){
       // Bounding-sphere fit; very tall towers count up to 1.2× the horizontal half-extent.
@@ -171,6 +181,16 @@ export class ChunkViewer{
     const ray=this.ray(clientX,clientY),box=this.bounds.clone().expandByScalar(1);let start=ray.origin.clone();
     if(!box.containsPoint(start)){const hit=ray.intersectBox(box,new THREE.Vector3());if(!hit)return null;start=hit.addScaledVector(ray.direction,-.01);}
     return raycast(world,[start.x,start.y,start.z],[ray.direction.x,ray.direction.y,ray.direction.z],{maxDistance:box.getSize(new THREE.Vector3()).length()+4,floorY,offsetX:originX,offsetZ:originZ});
+  }
+  // The square asked for, outlined at ground height and drawn over everything, once surroundings load around it.
+  setOutline(box,y){
+    if(this.outline){this.scene.remove(this.outline);this.outline.geometry.dispose();this.outline=null;}
+    if(!box)return;
+    const p=[[box.min.x,box.min.z],[box.max.x,box.min.z],[box.max.x,box.max.z],[box.min.x,box.max.z]],v=[];
+    for(let i=0;i<4;i++){const a=p[i],b=p[(i+1)%4];v.push(a[0],y,a[1],b[0],y,b[1]);}
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
+    this.outline=new THREE.LineSegments(g,this.outlineMaterial??=new THREE.LineBasicMaterial({color:0x101410,depthTest:false,transparent:true}));
+    this.outline.renderOrder=3;this.scene.add(this.outline);this.requestRender();
   }
   showHighlight(hit,originX,originZ){this.highlight.visible=!!hit;if(hit)this.highlight.position.set(hit.x-originX+.5,hit.y+.5,hit.z-originZ+.5);this.requestRender();}
   // Pointer and keyboard camera controls.
@@ -269,7 +289,7 @@ export function installBlocksPage(doc=document){
   }
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('viewer-status').textContent='The graphics context was lost. Reload the page to draw the blocks again.';});
   const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES}),registry=new BlockRegistry();
-  let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
+  let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,faces:0,blocks:0,loaded:0,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
   viewer.setView(params.view,{yaw:params.yaw,pitch:params.pitch??DEFAULT_PITCH[params.view]});
   const setStatus=text=>{$('viewer-status').textContent=text;};
   const regionName=([rx,rz])=>client.url(rx,rz).split('/').pop();
@@ -297,12 +317,12 @@ export function installBlocksPage(doc=document){
       else{ctx.fillStyle=COVER[s];ctx.fillRect(x,y,cell,cell);}
       ctx.strokeStyle='#ffffff';ctx.lineWidth=1;ctx.strokeRect(x+.5,y+.5,cell-1,cell-1);
     }
-    ctx.strokeStyle='#26332c';ctx.lineWidth=2;ctx.strokeRect((state.center[0]-w.x)*cell+1,(state.center[1]-w.z)*cell+1,cell-2,cell-2);
+    const f=state.focus||w;ctx.strokeStyle='#26332c';ctx.lineWidth=2;ctx.strokeRect((f.x-w.x)*cell+1,(f.z-w.z)*cell+1,f.n*cell-2,f.n*cell-2);
     const summary=`${fmt(n*n)} chunks requested: ${fmt(counts.loaded)} loaded, ${fmt(counts.absent)} not stored, ${fmt(counts['no-region'])} without a region file, ${fmt(counts.error)} unreadable${counts.pending?', '+fmt(counts.pending)+' reading':''}.`;
     $('coverage-summary').textContent=summary;c.setAttribute('aria-label','Chunk coverage grid, north up. '+summary);return counts;
   }
   // Selecting a square moves the same window so that square is its centre.
-  $('coverage').addEventListener('click',e=>{const c=$('coverage'),rect=c.getBoundingClientRect(),w=state.win,i=Math.floor((e.clientX-rect.left)/rect.width*w.n),j=Math.floor((e.clientY-rect.top)/rect.height*w.n),dx=w.x+i-state.center[0],dz=w.z+j-state.center[1];if(dx||dz)load({...w,x:w.x+dx,z:w.z+dz},{area:state.area});});
+  $('coverage').addEventListener('click',e=>{const c=$('coverage'),rect=c.getBoundingClientRect(),w=state.win,f=state.focus,i=Math.floor((e.clientX-rect.left)/rect.width*w.n),j=Math.floor((e.clientY-rect.top)/rect.height*w.n),dx=w.x+i-state.center[0],dz=w.z+j-state.center[1];if(dx||dz)load({...f,x:f.x+dx,z:f.z+dz},{area:state.area});});
 
   function streetEye(){
     // Stand at street level in the most open spot near the centre of the chosen chunk.
@@ -316,9 +336,9 @@ export function installBlocksPage(doc=document){
   }
   function contentPoints(){
     // Column tops on a 4-block stride plus the floor corners, for tight orthographic framing.
-    const out=[],x0=state.win.x*16,z0=state.win.z*16,n=state.win.n*16;
+    const out=[],f=state.focus||state.win,x0=f.x*16,z0=f.z*16,n=f.n*16;
     for(let z=0;z<=n;z+=4)for(let x=0;x<=n;x+=4){const t=world.top(x0+Math.min(x,n-1),z0+Math.min(z,n-1));if(t!==null)out.push(x0+x-state.originX,t+1,z0+z-state.originZ);}
-    for(const c of world.chunks.values())if(c.sections.size)for(const [x,z] of [[0,0],[16,0],[0,16],[16,16]])out.push(c.cx*16+x-state.originX,state.floorY,c.cz*16+z-state.originZ);
+    for(const c of world.chunks.values())if(c.sections.size&&c.cx>=f.x&&c.cz>=f.z&&c.cx<f.x+f.n&&c.cz<f.z+f.n)for(const [x,z] of [[0,0],[16,0],[0,16],[16,16]])out.push(c.cx*16+x-state.originX,state.floorY,c.cz*16+z-state.originZ);
     return out;
   }
   function setView(view,{reframe=true}={}){
@@ -327,7 +347,7 @@ export function installBlocksPage(doc=document){
     if(reframe)viewer.frame(view==='street'?streetEye():null,contentPoints());viewer.requestRender();syncUrl();
   }
   function syncUrl(){
-    if(params.qa)return;const q=new URLSearchParams(),w=state.win;
+    if(params.qa)return;const q=new URLSearchParams(),w=state.focus;
     if(state.area)q.set('area',[w.x*16,w.z*16,w.n*16].join(','));else{q.set('chunk',state.center.join(','));q.set('radius',String(state.radius));}
     q.set('view',viewer.view);
     if(params.custom)q.set('base',params.base);else if(params.revision!==PINNED_REVISION)q.set('revision',params.revision);
@@ -340,24 +360,26 @@ export function installBlocksPage(doc=document){
     $('stat-blocks').textContent=fmt(blocks);$('stat-faces').textContent=fmt(faces);$('stat-requests').textContent=fmt(client.stats.requests);$('stat-bytes').textContent=bytes(client.stats.bytes);
     const unknown=[...registry.unknown];$('unknown-blocks').hidden=!unknown.length;$('unknown-blocks').textContent=unknown.length?'Drawn in a neutral color (no table entry): '+unknown.join(', ')+'.':'';
   }
+  const faceOf=new Map();
   async function mesh(signal,{reframe=false}={}){
-    viewer.clearChunks();viewer.showHighlight(null);pinned=null;let blocks=0,faces=0,i=0;
+    viewer.clearChunks();faceOf.clear();if(reframe)viewer.setOutline(null);viewer.showHighlight(null);pinned=null;let blocks=0,faces=0,i=0;
     let top=state.floorY+8;for(const c of world.chunks.values())for(const t of c.tops)if(t+1>top)top=t+1;
-    viewer.bounds.set(...windowBounds(state.win,state.floorY,top));
+    viewer.bounds.set(...windowBounds(state.win,state.floorY,top));viewer.focus=new THREE.Box3(...windowBounds(state.focus,state.floorY,top));
     if(reframe)viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());  // chunks appear at their final size
     for(const [cx,cz] of windowChunks(state.win)){
       if(!world.get(cx,cz))continue;
-      const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});blocks+=m.blocks;faces+=m.faces;viewer.setChunk(cx+','+cz,m);
+      const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});blocks+=m.blocks;faces+=m.faces;viewer.setChunk(cx+','+cz,m);faceOf.set(cx+','+cz,{faces:m.faces,blocks:m.blocks});
       if(++i%12===0&&!params.qa){viewer.requestRender();await nextFrame();if(signal?.aborted)return null;}
     }
+    state.faces=faces;state.blocks=blocks;
     return {blocks,faces};
   }
   // The square in the map's terms: its north-west block X, Z and its size in metres.
-  const place=()=>{const w=state.win;return `X ${fmt(w.x*16)}, Z ${fmt(w.z*16)} · ${fmt(w.n*16)} × ${fmt(w.n*16)} m`;};
+  const place=()=>{const w=state.focus;return `X ${fmt(w.x*16)}, Z ${fmt(w.z*16)} · ${fmt(w.n*16)} × ${fmt(w.n*16)} m`;};
   async function load(win,{reframe=true,floor=null,area=false}={}){
     session?.abort();const controller=new AbortController(),signal=controller.signal;session=controller;
     const center=windowCenter(win),radius=win.n>>1;
-    state={...state,win,area,center,radius,floor,originX:center[0]*16,originZ:center[1]*16,statuses:new Map(),errors:[]};
+    state={...state,win,focus:win,area,center,radius,floor,originX:center[0]*16,originZ:center[1]*16,statuses:new Map(),errors:[]};
     $('goto-x').value=String(center[0]);$('goto-z').value=String(center[1]);$('goto-radius').value=String(radius);
     if(![...$('goto-radius').options].some(o=>o.value===String(radius))){const o=doc.createElement('option');o.value=o.textContent=String(radius);$('goto-radius').append(o);$('goto-radius').value=String(radius);}
     const coords=windowChunks(win),regions=[...new Map(coords.map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()];
@@ -384,13 +406,64 @@ export function installBlocksPage(doc=document){
       setStatus(message);wrap.setAttribute('aria-busy','false');
       viewer.renderNow();if(params.qa){await nextFrame();await nextFrame();}
       if(signal.aborted)return;
+      state.loaded=counts.loaded;
       report({status:counts.loaded===0&&state.errors.length?'error':'done',chunks_requested:coords.length,chunks_loaded:counts.loaded,blocks:result.blocks,faces:result.faces,missing,errors:state.errors.length,
         error:state.errors[0]||null,floor_y:state.floorY,view:viewer.view,yaw:viewer.yaw,pitch:viewer.pitch,center_chunk:center,radius,window:win,regions:regions.map(regionName),base:params.base,requests:client.stats.requests,bytes:client.stats.bytes,unknown_blocks:[...registry.unknown]});
+      if(!params.qa&&counts.loaded)await grow(signal,message);
     }catch(error){
       if(signal.aborted)return;
       const message=error?.message||String(error);setStatus('The blocks could not be read: '+message);wrap.setAttribute('aria-busy','false');drawCoverage();
       report({status:'error',error:message,chunks_requested:coords.length,chunks_loaded:0,blocks:0,missing:0});
     }finally{if(session===controller)session=null;}
+  }
+
+  // After the square asked for is drawn, surroundings fill in ring by ring while this browser has room:
+  // the face budget (estimated from what is drawn so far) and the frame time on this GPU. The square stays
+  // framed, outlined in the coverage grid and in the URL; the surroundings only add context.
+  const budget=params.qa?0:faceBudget(viewer.renderer.getContext());
+  async function grow(signal,message){
+    let frameMs=0;
+    // Outline the square at its median ground height.
+    const tops=[];for(const [cx,cz] of windowChunks(state.focus))for(const t of world.get(cx,cz)?.tops||[])if(t!==-32768)tops.push(t);
+    tops.sort((a,b)=>a-b);const groundY=(tops[tops.length>>1]??state.floorY)+1;
+    while(budget&&!signal.aborted){
+      const w=state.win,next={x:w.x-RING,z:w.z-RING,n:w.n+2*RING};
+      const ring=windowChunks(next).filter(c=>!state.statuses.has(c.join(',')));
+      if(next.n>MAX_SPAN||frameMs>28||state.faces+state.faces/Math.max(1,state.loaded)*ring.length>budget)break;
+      for(const c of ring)state.statuses.set(c.join(','),'pending');
+      state.win=next;drawCoverage();
+      let added=0;
+      await client.loadChunks(ring,{signal,onChunk(r){
+        if(signal.aborted)return;
+        if(r.chunk){world.set(prepareChunk(r.chunk,registry));added++;}
+        state.statuses.set(r.cx+','+r.cz,r.status==='ok'?'loaded':r.status);
+      }});
+      if(signal.aborted)return;
+      drawCoverage();
+      if(!added)break;  // nothing stored around here: stop asking
+      state.loaded+=added;
+      let remeshed=false;
+      if(!state.floor){// lower ground around the square (a river valley, the lake) would float above the cut
+        const low=autoFloor(world);
+        if(low<state.floorY){state.floorY=low;$('floor-y').value=String(low);const result=await mesh(signal);if(!result)return;remeshed=true;}
+      }
+      // The old edge is re-meshed too: its outer walls now face loaded neighbours.
+      const edge=windowChunks(w).filter(([cx,cz])=>cx===w.x||cz===w.z||cx===w.x+w.n-1||cz===w.z+w.n-1);
+      let i=0;
+      for(const [cx,cz] of remeshed?[]:[...edge,...ring]){
+        if(!world.get(cx,cz))continue;const key=cx+','+cz;
+        const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});
+        state.faces+=m.faces-(faceOf.get(key)?.faces||0);state.blocks+=m.blocks-(faceOf.get(key)?.blocks||0);faceOf.set(key,{faces:m.faces,blocks:m.blocks});viewer.setChunk(key,m);
+        if(++i%24===0){viewer.requestRender();await nextFrame();if(signal.aborted)return;}
+      }
+      let top=viewer.bounds.max.y;for(const [cx,cz] of ring)for(const t of world.get(cx,cz)?.tops||[])if(t+1>top)top=t+1;
+      viewer.bounds.set(...windowBounds(next,state.floorY,top));
+      const gl=viewer.renderer.getContext(),t0=performance.now();viewer.renderNow();gl.finish();frameMs=performance.now()-t0;
+      viewer.setOutline(viewer.focus,groundY);
+      setStatus(`${place()} · surroundings to ${fmt(next.n*16)} m · ${fmt(state.loaded)} chunks · ${fmt(state.blocks)} blocks above Y ${state.floorY}.`);
+      $('stat-blocks').textContent=fmt(state.blocks);$('stat-faces').textContent=fmt(state.faces);
+    }
+    if(!signal.aborted)report({...window.__earthcraftRender,grown:{span_chunks:state.win.n,chunks_loaded:state.loaded,faces:state.faces,blocks:state.blocks,budget,frame_ms:Math.round(frameMs)}});
   }
 
   installControls(viewer,canvas,{onHover,onTap,onKey(k){

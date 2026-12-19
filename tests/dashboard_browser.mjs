@@ -322,8 +322,8 @@ try{
   await search.locator('#location-query').fill('Lagos Island');
   await search.locator('#location-query').press('Enter');
   // A region nobody has mapped: the build card offers to map it and build here.
-  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos isn’t built yet');
-  await expect(search.locator('#build-lede')).toContainText('Nobody has mapped this region yet');
+  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
+  await expect(search.locator('#build-lede')).toHaveText('Not built yet. Your browser can build it now.');
   await expect(search.locator('#search-status')).toHaveText('');
   await expect(search.locator('#search-open')).toBeHidden();
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
@@ -348,7 +348,7 @@ try{
   // The builder card: the place, one action, then a preview only this visitor sees. Nothing is sent until
   // they add it, and then only the tile's name.
   await expect(search.locator('#build-card')).toBeVisible();
-  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos isn’t built yet');
+  await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
   await search.locator('#build-start').click();
   await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
   await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');
