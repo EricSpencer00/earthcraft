@@ -181,6 +181,7 @@ figcaption { margin-top: 6px; color: var(--muted); font-size: 12px; }
 #cell-actions p { flex-basis:100%; margin:2px 0 8px; }
 #cell-actions a { display:inline-flex; align-items:center; min-height:44px; padding:8px 12px; border:1px solid var(--control-line); border-radius:2px; text-decoration:none; }
 #cell-actions a:hover { background:var(--wash); }
+#cell-actions #full-build { min-height:44px; padding:8px 12px; }
 #cell-actions #cell-blocks { color:var(--accent-ink); background:var(--green); border-color:var(--green); font-weight:600; }
 #cell-actions #cell-blocks:hover { color:var(--accent-ink); background:#1f4a32; }
 @media(max-width:700px) { .places-menu { order:1; margin-left:auto; } .location-search { width:calc(100% - 124px); order:1; } .layer-switch { order:2; } #search-status { flex-basis:100%; } }

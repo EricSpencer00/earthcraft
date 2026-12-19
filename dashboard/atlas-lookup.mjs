@@ -4,7 +4,7 @@
 import {locateAll} from './atlas.mjs?v=atlas-4';
 import {frameForward} from './frame.mjs';
 import {CHICAGO,EARTH_LEDGER} from './layers.mjs?v=layers-1';
-import {staleParts,lacking} from './atlas-versions.mjs?v=versions-1';
+import {staleParts,lacking,isFull,lidarAt} from './atlas-versions.mjs?v=versions-2';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
 const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
@@ -123,10 +123,11 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
   const [ledger,plan]=await Promise.all([reader.json(LEDGER),reader.json(`${located.root}/plan.json`)]);
   const entry=ledger?.data?.pages?.[located.id],stalePlan=Boolean(plan)&&staleParts(plan.data).length>0;
   if(repo){
-    const stale=staleParts((await reader.json(`${folder}/tile.json`))?.data?.layers);
-    if(!stale.length)return {status:'published',located,repo,href:viewerHref(repo,located)};
+    const tile=(await reader.json(`${folder}/tile.json`))?.data,stale=staleParts(tile?.layers);
+    const quality={full:isFull(tile),lidar:lidarAt(lon,lat)};
+    if(!stale.length)return {status:'published',located,repo,href:viewerHref(repo,located),...quality};
     // A page the runner has reached is rebuilt by the runner; otherwise a visitor can rebuild it (after a fresh plan).
-    return {status:'outdated',located,repo,href:viewerHref(repo,located),stale,runner:Boolean(entry),
+    return {status:'outdated',located,repo,href:viewerHref(repo,located),stale,runner:Boolean(entry),...quality,
       replan:stalePlan||!plan,plan:stalePlan?null:plan?.data||null};
   }
   if(entry?.state==='sea')return {status:'sea',located};

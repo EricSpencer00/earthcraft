@@ -41,7 +41,8 @@ function fakeServices(state,dispatched=[]){
     if((m=u.pathname.match(/^\/datasets\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/))){
       if(m[2]==='tiles/atlas/v3/ec1/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
       if(m[2].endsWith('/tile.json'))return state.published?.[m[1]]?.includes(m[2])
-        ?Response.json({layers:state.stale?.includes(m[2])?{...VERSIONS,canopy:null}:VERSIONS}):new Response('',{status:404});
+        ?Response.json({layers:state.stale?.includes(m[2])?{...VERSIONS,canopy:null}:VERSIONS,
+          quality:state.full?.includes(m[2])?'scan-points-and-roof':'LQ'}):new Response('',{status:404});
       if(m[2].endsWith('/plan.json')&&state.published?.[m[1]]?.includes(m[2]))return Response.json({...VERSIONS,...(state.stalePlan?{canopy:null}:{})});
       const plan=Object.entries(state.plans||{[PAGE]:state.plan}).find(([page])=>m[2]===`tiles/atlas/v3/${page}/plan.json`)?.[1];
       return plan&&m[1]===BASE?Response.json(plan):new Response('',{status:404});
@@ -143,6 +144,19 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
     const env=environment();
     const result=await send(env,{page:PAGE,tile:TILE,...where},{state});
     assert.equal(result.status,status,JSON.stringify(result.body));assert.match(result.body.error,message);
+  }
+  // Full quality: a current LQ tile, or one on a stale plan (the lane re-plans), goes to full-tiles.yml among
+  // three decoys; a tile already at full quality, or a page no LiDAR reaches, is refused.
+  {
+    const tilePath=`${ROOT}/${TILE}/tile.json`,dispatched=[];
+    const sent=await send(environment(),{page:PAGE,tile:TILE,quality:'full'},{state:{plan:{...plan,canopy:null},published:{[BASE]:[tilePath]}},dispatched});
+    assert.equal(sent.status,202,JSON.stringify(sent.body));assert.equal(sent.body.quality,'full');
+    assert.equal(dispatched[0].workflow,'full-tiles.yml');
+    const ids=dispatched[0].inputs.tiles.split(',');assert.equal(ids.length,4);assert.ok(ids.includes(TILE));
+    const full=await send(environment(),{page:PAGE,tile:TILE,quality:'full'},{state:{plan,published:{[BASE]:[tilePath]},full:[tilePath]}});
+    assert.equal(full.status,409);assert.match(full.body.error,/full quality/);
+    const paris=await send(environment(),{page:'ec1/b0940/c0817',tile:'1_1',quality:'full'},{state:{plan}});
+    assert.equal(paris.status,409);assert.match(paris.body.error,/LiDAR/);
   }
   // A tile built before the current trees and colour is built again.
   const tilePath=`${ROOT}/${TILE}/tile.json`;

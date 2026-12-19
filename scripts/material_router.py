@@ -41,7 +41,13 @@ SURFACE_KEYS = {
 
 @lru_cache(maxsize=1)
 def texture_colors():
-    """Read the installed palette once per worker, not once per tile."""
+    """Read the installed palette once per worker, not once per tile.
+
+    EARTHCRAFT_TEXTURE_PALETTE names the same mean colours as JSON (dashboard/py/texture-palette.json, made by
+    browser_build.py palette), for machines without the client jar such as GitHub's runners."""
+    palette = os.environ.get('EARTHCRAFT_TEXTURE_PALETTE')
+    if palette:
+        return {block: np.asarray(value, dtype=float) for block, value in json.loads(Path(palette).read_text()).items()}
     configured = os.environ.get('EARTHCRAFT_CLIENT_JAR')
     jar = (Path(configured).expanduser() if configured else
            Path.home() / 'Library/Application Support/minecraft/versions/1.21.10/1.21.10.jar')

@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-tiles-${{ inputs.page }}
+  group: full-tiles-${{ inputs.page }}-${{ inputs.tiles }}
   cancel-in-progress: false
 
 jobs:
