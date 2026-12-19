@@ -1,8 +1,9 @@
 """Roof top heights for one building footprint, by OSM/Overture roof:shape.
 
 A pure grid function: given the footprint as a boolean mask, a roof shape and the roof height in
-metres, return the roof top per cell (NaN outside the footprint). Nothing calls it yet: the
-building layer keeps its flat roof until the page model version is bumped (issue #158, step 1).
+metres, return the roof top per cell (NaN outside the footprint). metric_world calls it only when
+EARTHCRAFT_ROOF_SHAPES=1; the building layer keeps its flat roof by default until the page model
+version is bumped (issue #158, step 1).
 Shapes: flat, gabled, hipped, pyramidal, dome. Unknown shapes are flat, as OSM does.
 """
 
