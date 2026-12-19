@@ -268,6 +268,60 @@ class FullTilesTests(unittest.TestCase):
             self.run_full('9_9')
 
 
+class BreadthTests(unittest.TestCase):
+    """Breadth jobs: pages past the runner's front, built off its ledger, recorded in the breadth ledger."""
+
+    def dataset(self, files):
+        class Dataset:
+            def read(self, path, limit=None):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return json.dumps(files[path])
+
+            def info(self, paths):
+                return {p: 1 for p in paths if p in files}
+        return Dataset()
+
+    def pick(self, ledger, breadth, skip, pages=3):
+        order = [atlas_page.parse_page(f'ec1/b0100/c{i:04d}') for i in range(10)]
+        out = []
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset(
+                {atlas_page.LEDGER: {'pages': ledger}, atlas_page.BREADTH_LEDGER: {'pages': breadth}})), \
+                mock.patch.object(atlas_page, 'page_order', return_value=iter(order)), \
+                mock.patch.object(atlas_page, 'load_seeds', return_value=[]), \
+                mock.patch('builtins.print', side_effect=out.append):
+            atlas_page.breadth_pick(mock.Mock(repo='r', seeds=None, skip=skip, pages=pages))
+        return json.loads(out[0])
+
+    def test_pick_leaves_the_runner_its_front_and_skips_pages_built_in_breadth(self):
+        current = {'state': 'complete', **atlas_page.versions()}
+        ledger = {'ec1/b0100/c0000': current, 'ec1/b0100/c0001': {'state': 'complete'}}  # c0001 is stale: unfinished
+        breadth = {'ec1/b0100/c0004': current, 'ec1/b0100/c0005': {'state': 'partial', **atlas_page.versions()}}
+        self.assertEqual(self.pick(ledger, breadth, skip=2),
+                         ['ec1/b0100/c0003', 'ec1/b0100/c0005', 'ec1/b0100/c0006'])
+
+    def test_a_page_is_built_in_chunks_and_recorded(self):
+        plan = {'tiles': [{'id': f'{i}_0'} for i in range(atlas_page.BREADTH_CHUNK + 5)]}
+        calls, published = [], []
+        work = tempfile.mkdtemp()
+        args = mock.Mock(page='ec1/b0100/c0003', repo='r', work=work, budget_minutes=60, record=Path(work) / 'r.json')
+
+        def build(page, tiles, work, **kwargs):
+            calls.append(len(tiles))
+            return {'built': len(tiles) - 1, 'skipped': 1, 'failed': 0}
+        with mock.patch.object(atlas_page, 'reader'), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
+                mock.patch('contribution_build.build', build), \
+                mock.patch.object(atlas_page, 'publish', lambda staging, *a, **k: published.extend(
+                    p.name for p in Path(staging).iterdir())):
+            atlas_page.breadth_page(args, log=lambda *a, **k: None)
+        record = json.loads(args.record.read_text())
+        self.assertEqual(calls, [atlas_page.BREADTH_CHUNK, 5])
+        self.assertEqual((record['state'], record['built'], record['skipped']), ('complete', len(plan['tiles']) - 2, 2))
+        self.assertEqual(atlas_page.stale_parts(record), [])
+        self.assertEqual(published, [atlas_page.BREADTH])
+
+
 class RunCapsTests(unittest.TestCase):
     def test_default_caps_fit_the_worker_budget_for_any_worker_count(self):
         import regional_generate

@@ -1,14 +1,15 @@
 // Whole-Earth atlas progress, read live from the ledger the hourly runs publish
 // (tiles/atlas/v3/ec1/ledger.json, newest shard first). The Chicago snapshot on the map is a
 // separate, older world; without this the atlas pages the runs build every hour never show.
-import {pageBounds} from './atlas.mjs?v=atlas-4';
+import {pageBounds} from './atlas.mjs?v=atlas-5';
 import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-11';
+import {EARTH_BREADTH} from './layers.mjs?v=layers-2';
 import {staleParts} from './atlas-versions.mjs?v=versions-2';
 
 const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;
 // Pages the map draws, and what each means to a visitor. Sea, empty and deferred pages have nothing to show.
 // A complete page built before the current trees or colour (atlas-versions.mjs) is 'basic', never plain 'built'.
-export const SHOWN={complete:'built',active:'building'};
+export const SHOWN={complete:'built',active:'building',partial:'building'};
 export const pageState=entry=>entry?.state==='complete'&&staleParts(entry).length?'basic':SHOWN[entry?.state];
 
 export function address(id){
@@ -69,8 +70,19 @@ export function sentence(summary,now=Date.now()){
   return text;
 }
 
+// The runner's ledger with the pages breadth jobs built ahead of it (breadth-ledger.json): a runner entry
+// wins unless it is unfinished or out of date and the breadth build is current.
+export function mergeLedgers(runner,breadth){
+  const pages={...(runner?.pages||{})};
+  for(const [id,entry] of Object.entries(breadth?.pages||{})){
+    const own=pages[id],current=entry?.state==='complete'&&!staleParts(entry).length;
+    if(!own||own.state!=='complete'&&own.state!=='active'||current&&own.state==='complete'&&staleParts(own).length)pages[id]=entry;
+  }
+  return {...(runner||{}),pages};
+}
+
 export async function loadProgress(reader=atlasReader()){
-  const ledger=await reader.json(LEDGER);
-  const data=ledger?.data||{pages:{}};
+  const [ledger,breadth]=await Promise.all([reader.json(LEDGER),reader.json(EARTH_BREADTH)]);
+  const data=mergeLedgers(ledger?.data,breadth?.data);
   return {summary:summarize(data),pages:pagesGeoJSON(data)};
 }
