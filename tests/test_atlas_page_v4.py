@@ -1,4 +1,4 @@
-"""v4 page archive in atlas_page.py (issue #157): off by default, and it round-trips the v3 tiles."""
+"""v4 batch archives in atlas_page.py (issue #157): off by default, and they round-trip the v3 tiles."""
 import hashlib
 import io
 import json
@@ -69,10 +69,11 @@ class LayoutSwitchTests(unittest.TestCase):
         self.assertEqual(atlas_page.ATLAS_ROOT, 'tiles/atlas/v3/ec1')
         self.assertEqual(atlas_page.LEDGER, 'tiles/atlas/v3/ec1/ledger.json')
         self.assertEqual(atlas_page.page_root(address), 'tiles/atlas/v3/ec1/b0865/c0309')
-        self.assertEqual(atlas_page.page_archive_path(address), 'tiles/atlas/v4/ec1/b0865/c0309/page.zip')
+        self.assertEqual(atlas_page.page_archive_root(address), 'tiles/atlas/v4/ec1/b0865/c0309')
+        self.assertEqual(atlas_page.page_archive_path(address), 'tiles/atlas/v4/ec1/b0865/c0309/index.json')
 
 
-class PageArchiveTests(unittest.TestCase):
+class BatchArchiveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -81,48 +82,66 @@ class PageArchiveTests(unittest.TestCase):
         self.dataset = FakeDataset(self.address, self.tiles)
         # 9_9 is in the plan but has no published tile (all sea, or failed): it is left out.
         self.plan = {'tiles': [{'id': '12_4'}, {'id': '9_9'}, {'id': '3_4'}]}
+        self.published_root = atlas_page.page_root(self.address)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build(self, name='page.zip', **kwargs):
-        return atlas_page.build_page_archive(self.address, self.plan, self.dataset, self.root / name,
-                                             min_free=0, **kwargs)
+    def whole(self, tile):
+        return {**self.tiles[tile], 'tile.json': self.dataset.files[f'{self.published_root}/{tile}/tile.json']}
+
+    def one_batch(self):
+        batches = list(atlas_page.page_batches(self.address, self.plan, self.dataset))
+        self.assertEqual(len(batches), 1)
+        return batches[0]
+
+    def build(self, batch, name='part-00000.zip', **kwargs):
+        return atlas_page.build_batch_archive(batch, self.root / name, min_free=0, **kwargs)
 
     def test_every_tile_round_trips_byte_for_byte_through_atlas_pack(self):
-        summary = self.build()
-        self.assertEqual(summary['tiles'], 2)
-        self.assertEqual(summary['members'], 10)
-        target = self.root / 'page.zip'
-        root = atlas_page.page_root(self.address)
-        for tile, files in self.tiles.items():
-            got = atlas_pack.read_tile(target, tile)
-            self.assertEqual(got, {**files, 'tile.json': self.dataset.files[f'{root}/{tile}/tile.json']})
+        part = self.build(self.one_batch())
+        self.assertEqual(part['name'], 'part-00000.zip')
+        self.assertEqual(part['tiles'], ['12_4', '3_4'])
+        self.assertEqual(part['members'], 10)
+        target = self.root / 'part-00000.zip'
+        for tile in self.tiles:
+            self.assertEqual(atlas_pack.read_tile(target, tile), self.whole(tile))
         self.assertEqual(atlas_pack.read_tile(target, '9_9'), {})
         self.assertEqual(atlas_pack.read_tile(target, '2_4'), {})
         with zipfile.ZipFile(target) as archive:
             self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in archive.infolist()))
-        self.assertEqual(summary['sha256'], sha(target.read_bytes()))
+        self.assertEqual(part['sha256'], sha(target.read_bytes()))
+        self.assertEqual(part['bytes'], target.stat().st_size)
 
-    def test_the_archive_matches_pack_tiles_and_is_deterministic(self):
-        first, second = self.build('a.zip'), self.build('b.zip')
+    def test_the_batch_matches_pack_tiles_and_is_deterministic(self):
+        first, second = self.build(self.one_batch(), 'a.zip'), self.build(self.one_batch(), 'b.zip')
         self.assertEqual(first['sha256'], second['sha256'])
-        root = atlas_page.page_root(self.address)
-        whole = {tile: {**files, 'tile.json': self.dataset.files[f'{root}/{tile}/tile.json']}
-                 for tile, files in self.tiles.items()}
-        self.assertEqual((self.root / 'a.zip').read_bytes(), atlas_pack.pack_tiles(whole))
+        self.assertEqual((self.root / 'a.zip').read_bytes(),
+                         atlas_pack.pack_tiles({tile: self.whole(tile) for tile in self.tiles}))
+
+    def test_the_page_splits_into_batches_of_the_set_size(self):
+        batches = list(atlas_page.page_batches(self.address, self.plan, self.dataset, tiles=1))
+        self.assertEqual([[tile for tile, _ in batch] for batch in batches], [['12_4'], ['3_4']])
 
     def test_a_file_that_differs_from_its_tile_json_is_refused(self):
-        root = atlas_page.page_root(self.address)
-        self.dataset.files[f'{root}/3_4/earthcraft.json'] = b'{"w": 2}'
+        self.dataset.files[f'{self.published_root}/3_4/earthcraft.json'] = b'{"w": 2}'
         with self.assertRaises(ValueError):
-            self.build()
-        self.assertFalse((self.root / 'page.zip').exists())
+            self.one_batch()
 
-    def test_the_byte_cap_is_checked_before_reading(self):
+    def test_the_byte_cap_is_checked_before_writing(self):
         with self.assertRaises(ValueError):
-            self.build(cap=100)
-        self.assertFalse((self.root / 'page.zip').exists())
+            self.build(self.one_batch(), cap=100)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_the_free_space_floor_is_checked_before_writing(self):
+        with self.assertRaises(RuntimeError):
+            atlas_page.build_batch_archive(self.one_batch(), self.root / 'part-00000.zip', min_free=2**62)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_a_staged_file_is_written_once(self):
+        self.build(self.one_batch())
+        with self.assertRaises(FileExistsError):
+            self.build(self.one_batch())
 
     def test_streamed_tiles_must_come_in_order(self):
         with self.assertRaises(ValueError):
@@ -140,31 +159,66 @@ class WritePageArchiveTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_it_publishes_one_page_zip_under_v4_and_cleans_its_staging(self):
-        published = {}
+    def write(self, publish, **patches):
+        with mock.patch.object(atlas_page, 'publish', side_effect=publish), \
+                mock.patch.multiple(atlas_page, BATCH_ARCHIVE_MIN_FREE=0, **patches):
+            return atlas_page.write_page_archive(self.address, self.plan, dataset=self.dataset, repo='test/repo',
+                                                 scratch=self.root, python=sys.executable, log=QUIET)
+
+    def test_one_batch_at_a_time_is_staged_published_and_deleted_then_the_index(self):
+        commits = []
 
         def publish(src, dest, **_):
-            published[dest] = sorted(p.name for p in Path(src).iterdir())
-            published['bytes'] = (Path(src) / 'page.zip').read_bytes()
-        with mock.patch.object(atlas_page, 'publish', side_effect=publish), \
-                mock.patch.object(atlas_page, 'PAGE_ARCHIVE_MIN_FREE', 0):
-            summary = atlas_page.write_page_archive(self.address, self.plan, dataset=self.dataset, repo='test/repo',
-                                                    scratch=self.root, python=sys.executable, log=QUIET)
-        self.assertEqual(published['tiles/atlas/v4/ec1/b0865/c0309'], ['page.zip'])
-        self.assertEqual(summary['path'], 'tiles/atlas/v4/ec1/b0865/c0309/page.zip')
-        self.assertEqual(summary['sha256'], sha(published['bytes']))
+            staged = {p.name: p.read_bytes() for p in Path(src).iterdir()}
+            commits.append((dest, staged))
+        summary = self.write(publish, BATCH_ARCHIVE_TILES=1)
+        root = 'tiles/atlas/v4/ec1/b0865/c0309'
+        self.assertEqual([(dest, sorted(staged)) for dest, staged in commits],
+                         [(root, ['part-00000.zip']), (root, ['part-00001.zip']), (root, ['index.json'])])
+        index = json.loads(commits[-1][1]['index.json'])
+        self.assertEqual(index['schema'], atlas_pack.INDEX_SCHEMA)
+        self.assertEqual(index['page'], self.address.id)
+        self.assertEqual([(p['name'], p['tiles']) for p in index['parts']],
+                         [('part-00000.zip', ['12_4']), ('part-00001.zip', ['3_4'])])
+        for (_, staged), part in zip(commits, index['parts']):
+            self.assertEqual(part['sha256'], sha(staged[part['name']]))
+            tile = part['tiles'][0]
+            self.assertEqual(atlas_pack.find_part(index, tile), part['name'])
+            self.assertIn('tile.json', atlas_pack.read_tile(io.BytesIO(staged[part['name']]), tile))
+        self.assertEqual(summary, {'path': f'{root}/index.json', 'sha256': sha(commits[-1][1]['index.json']),
+                                   'tiles': 2, 'bytes': index['bytes'], 'parts': 2})
         self.assertFalse((self.root / 'page-archive').exists())
 
-    def test_a_failed_upload_does_not_stop_the_run(self):
-        events = []
-        with mock.patch.object(atlas_page, 'publish', side_effect=RuntimeError('hub said no')), \
-                mock.patch.object(atlas_page, 'PAGE_ARCHIVE_MIN_FREE', 0):
+    def test_the_index_and_parts_are_the_same_on_a_second_run(self):
+        runs = []
+        for _ in range(2):
+            commits = {}
+            self.write(lambda src, dest, **_: commits.update({p.name: p.read_bytes() for p in Path(src).iterdir()}))
+            runs.append(commits)
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(sorted(runs[0]), ['index.json', 'part-00000.zip'])
+
+    def test_a_failed_upload_does_not_stop_the_run_and_publishes_no_index(self):
+        events, sent = [], []
+
+        def publish(src, dest, **_):
+            sent.append(sorted(p.name for p in Path(src).iterdir()))
+            raise RuntimeError('hub said no')
+        with mock.patch.object(atlas_page, 'publish', side_effect=publish), \
+                mock.patch.object(atlas_page, 'BATCH_ARCHIVE_MIN_FREE', 0):
             summary = atlas_page.write_page_archive(self.address, self.plan, dataset=self.dataset, repo='test/repo',
                                                     scratch=self.root, python=sys.executable,
                                                     log=lambda line, **_: events.append(line))
         self.assertIsNone(summary)
+        self.assertEqual(sent, [['part-00000.zip']])
         self.assertIn('atlas_archive_failed', events[-1])
         self.assertFalse((self.root / 'page-archive').exists())
+
+    def test_a_page_with_no_published_tiles_publishes_nothing(self):
+        self.plan = {'tiles': [{'id': '9_9'}]}
+        publish = mock.Mock()
+        self.assertIsNone(self.write(publish))
+        publish.assert_not_called()
 
 
 class RunLoopLayoutTests(unittest.TestCase):
@@ -177,8 +231,8 @@ class RunLoopLayoutTests(unittest.TestCase):
                                repo='test/repo', work=work.name, hf_python=None)
         plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'water': 'w', 'terrain': 't', 'cover': 'c', 'canopy': 'k', 'colour': 's'}
         ledgers = []
-        archive = {'path': 'tiles/atlas/v4/ec1/x/page.zip', 'sha256': 'f' * 64, 'tiles': 1, 'bytes': 9,
-                   'members': 5}
+        archive = {'path': 'tiles/atlas/v4/ec1/x/index.json', 'sha256': 'f' * 64, 'tiles': 1, 'bytes': 9,
+                   'parts': 1}
         with mock.patch.dict('os.environ', environ, clear=False), \
                 mock.patch.object(atlas_page, 'reader', return_value=None), \
                 mock.patch.object(atlas_page, 'read_json', return_value=None), \
@@ -208,8 +262,8 @@ class RunLoopLayoutTests(unittest.TestCase):
         entry, write, _ = self.run_one_page({atlas_page.LAYOUT_ENV: 'v4'})
         write.assert_called_once()
         self.assertEqual(entry['state'], 'complete')
-        self.assertEqual(entry['archive'], {'path': 'tiles/atlas/v4/ec1/x/page.zip', 'sha256': 'f' * 64,
-                                            'tiles': 1, 'bytes': 9})
+        self.assertEqual(entry['archive'], {'path': 'tiles/atlas/v4/ec1/x/index.json', 'sha256': 'f' * 64,
+                                            'tiles': 1, 'bytes': 9, 'parts': 1})
         self.assertEqual(entry['terrain'], 't')  # no terrain-version change: finished pages are not made stale
 
     def test_a_bad_layout_stops_the_run_before_any_page(self):

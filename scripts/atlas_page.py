@@ -14,7 +14,8 @@ page into a regional plan the unchanged generator builds in its LQ lane:
   indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
   root      tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
   archive   off by default: with EARTHCRAFT_ATLAS_LAYOUT=v4 a finished page's tiles are also packed into
-            tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip (atlas_pack.py, issue #157); readers stay on v3
+            batch zips tiles/atlas/v4/ec1/bBBBB/cCCCC/part-NNNNN.zip of about 20 tiles each, listed by
+            index.json beside them (atlas_pack.py, issue #157); readers stay on v3
 
 Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v3/ec1/ledger.json on the
 dataset records each finished, empty or deferred page, so any runner resumes where the last
@@ -95,14 +96,18 @@ DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
 HEIGHT_DEFERRAL = 'building headroom'
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
 JOURNAL = 'journal/jobs.sqlite'  # a paused page's job journal, under its page root, for the next run
-# v4 page archive (issue #157): one stored zip per page holding every tile's files, written beside the v3
-# tiles when EARTHCRAFT_ATLAS_LAYOUT=v4. Off by default: v3 stays the published layout and readers read v3.
+# v4 archives (issue #157): stored batch zips of about 20 tiles each plus a page index, written beside the
+# v3 tiles when EARTHCRAFT_ATLAS_LAYOUT=v4. Off by default: v3 stays the published layout and readers read v3.
+# Only one batch (BATCH_ARCHIVE_CAP bytes at most) is staged locally at a time; the page is never staged whole.
 LAYOUT_ENV = 'EARTHCRAFT_ATLAS_LAYOUT'
 LAYOUTS = ('v3', 'v4')
 ATLAS_V4_ROOT = 'tiles/atlas/v4/ec1'
-PAGE_ARCHIVE = 'page.zip'
-PAGE_ARCHIVE_CAP = 4 * 2**30       # bytes one page archive may hold (a page is up to ~1,000 tiles of ~1 MB)
-PAGE_ARCHIVE_MIN_FREE = 8 * 2**30  # free space that must remain after the archive is staged
+PAGE_INDEX = 'index.json'
+PAGE_INDEX_CAP = 4 * 2**20          # bytes the page index may hold (~1,000 tile names)
+PAGE_ARCHIVE_CAP = 4 * 2**30        # bytes of v3 tiles one page may read back in total (read bound only)
+BATCH_ARCHIVE_TILES = 20            # tiles per batch archive (about 30 MiB at ~1.5 MiB a tile)
+BATCH_ARCHIVE_CAP = 64 * 2**20      # bytes one batch archive may hold, headers included
+BATCH_ARCHIVE_MIN_FREE = 2 * 2**30  # free space that must remain after a batch is staged
 TILE_MANIFEST_LIMIT = 16 * 2**20
 
 
@@ -604,9 +609,12 @@ def restore_journal(address, control, plan, *, dataset, log=print):
 # v4 page archive (off by default)
 #
 # With EARTHCRAFT_ATLAS_LAYOUT=v4, a finished page's published v3 tiles are read back (each file checked
-# against its tile.json hash), streamed into one stored zip with atlas_pack, verified member by member,
-# and published as tiles/atlas/v4/ec1/bBBBB/cCCCC/page.zip. The v3 tiles stay where they are and remain
-# what readers use. Unset (or v3), nothing here runs and the published path is unchanged.
+# against its tile.json hash) and split into batches of at most BATCH_ARCHIVE_TILES tiles and
+# BATCH_ARCHIVE_CAP bytes. Each batch is written to capped scratch as one stored zip, verified member by
+# member, published as tiles/atlas/v4/ec1/bBBBB/cCCCC/part-NNNNN.zip, and deleted locally before the next
+# batch is read. index.json, listing which tiles each part holds, is published last, so a page without an
+# index is unfinished. The v3 tiles stay where they are and remain what readers use. Unset (or v3), nothing
+# here runs and the published path is unchanged.
 
 
 def atlas_layout(environ=None):
@@ -622,7 +630,8 @@ def page_archive_root(address):
 
 
 def page_archive_path(address):
-    return f'{page_archive_root(address)}/{PAGE_ARCHIVE}'
+    """The page index; the batch archives it lists sit beside it."""
+    return f'{page_archive_root(address)}/{PAGE_INDEX}'
 
 
 def _sha256(data):
@@ -671,53 +680,95 @@ def page_tile_files(address, plan, dataset, *, cap=PAGE_ARCHIVE_CAP, expected=No
         yield tile, files
 
 
-def build_page_archive(address, plan, dataset, target, *, cap=PAGE_ARCHIVE_CAP, min_free=PAGE_ARCHIVE_MIN_FREE):
-    """Write the page's v4 archive to `target` and verify every member against the v3 bytes.
+def _check_space(directory, need, min_free):
+    free = shutil.disk_usage(directory).free
+    if free < need + min_free:
+        raise RuntimeError(f'Not enough free space to stage {need} bytes with {min_free} bytes left ({free} free)')
 
-    Returns {'tiles': n, 'members': n, 'bytes': n, 'sha256': ...}."""
+
+def build_batch_archive(batch, target, *, cap=BATCH_ARCHIVE_CAP, min_free=BATCH_ARCHIVE_MIN_FREE):
+    """Write one batch [(tile, files)] to `target` as a stored zip and verify every member.
+
+    The byte cap and the free-space floor are checked before anything is written; the file is
+    written once and removed again if anything fails. Returns the part entry for the page index:
+    {'name', 'tiles', 'members', 'bytes', 'sha256'}."""
     import zipfile
     import atlas_pack
     target = Path(target)
+    need = atlas_pack.archive_bound(batch)
+    if need > cap:
+        raise ValueError(f'Batch {target.name} needs {need} bytes, over its {cap} byte cap')
+    if target.exists():
+        raise FileExistsError(f'{target} is already staged')
     target.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(target.parent).free < cap + min_free:
-        raise RuntimeError(f'Not enough free space to stage a {cap} byte page archive with {min_free} bytes left')
-    expected = {}
+    _check_space(target.parent, need, min_free)
+    expected = {f'{tile}/{name}': _sha256(data) for tile, files in batch for name, data in files.items()}
     try:
-        written = atlas_pack.write_archive(target, page_tile_files(address, plan, dataset, cap=cap,
-                                                                   expected=expected))
+        written = atlas_pack.write_archive(target, batch)
         size = target.stat().st_size
-        if size > cap + 64 * 2**20:  # members within the cap, plus zip headers
-            raise ValueError(f'Page archive for {address.id} is {size} bytes, over its cap')
-        tiles = sorted({name.split('/', 1)[0] for name in written})
+        if size > cap:
+            raise ValueError(f'Batch {target.name} is {size} bytes, over its {cap} byte cap')
         with zipfile.ZipFile(target) as archive:
             if any(info.compress_type != zipfile.ZIP_STORED for info in archive.infolist()):
-                raise ValueError('Page archive holds a compressed member')
+                raise ValueError(f'Batch {target.name} holds a compressed member')
+        tiles = [tile for tile, _ in batch]
         found = {}
         for tile in tiles:
             for name, data in atlas_pack.read_tile(target, tile).items():
                 found[f'{tile}/{name}'] = _sha256(data)
         if found != expected:
-            raise ValueError(f'Page archive for {address.id} does not round-trip its tiles')
-        return {'tiles': len(tiles), 'members': len(written), 'bytes': size, 'sha256': _sha256_file(target)}
+            raise ValueError(f'Batch {target.name} does not round-trip its tiles')
+        return {'name': target.name, 'tiles': tiles, 'members': len(written), 'bytes': size,
+                'sha256': _sha256_file(target)}
     except BaseException:
         target.unlink(missing_ok=True)
         raise
 
 
-def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=print):
-    """Publish a finished page's v4 archive beside its v3 tiles. Never fails the run: v3 is still published.
+def page_batches(address, plan, dataset, *, tiles=BATCH_ARCHIVE_TILES, cap=BATCH_ARCHIVE_CAP):
+    """The page's published v3 tiles in batches, read lazily: one batch in memory at a time."""
+    import atlas_pack
+    return atlas_pack.batches(page_tile_files(address, plan, dataset), max_tiles=tiles, cap=cap)
 
-    Returns the archive summary, or None when it was not written."""
+
+def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=print):
+    """Publish a finished page's v4 batch archives and index beside its v3 tiles.
+
+    One batch at a time is staged under scratch/page-archive, verified, published and deleted before
+    the next is read. Never fails the run: v3 is still published. Returns the archive summary
+    ({'path': index path, 'sha256': index sha256, 'tiles', 'bytes', 'parts'}), or None when it was not
+    written."""
+    import atlas_pack
     staging = Path(scratch) / 'page-archive'
+    root = page_archive_root(address)
     try:
-        shutil.rmtree(staging, ignore_errors=True)
-        summary = build_page_archive(address, plan, dataset, staging / PAGE_ARCHIVE)
-        if not summary['tiles']:
+        parts = []
+        for number, batch in enumerate(page_batches(address, plan, dataset, tiles=BATCH_ARCHIVE_TILES,
+                                                    cap=BATCH_ARCHIVE_CAP)):
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True)
+            part = build_batch_archive(batch, staging / atlas_pack.batch_name(number), cap=BATCH_ARCHIVE_CAP,
+                                       min_free=BATCH_ARCHIVE_MIN_FREE)
+            publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+            shutil.rmtree(staging, ignore_errors=True)
+            parts.append(part)
+            log(json.dumps({'event': 'atlas_archive_part', 'page': address.id, 'part': part['name'],
+                            'tiles': len(part['tiles']), 'bytes': part['bytes']}), flush=True)
+        if not parts:
             log(json.dumps({'event': 'atlas_archive_skipped', 'page': address.id, 'reason': 'no published tiles'}),
                 flush=True)
             return None
-        publish(staging, page_archive_root(address), repo=repo, scratch=Path(scratch) / 'hf', python=python)
-        summary = {'path': page_archive_path(address), **summary}
+        index = atlas_pack.page_index(address.id, parts)
+        data = (json.dumps(index, indent=1, sort_keys=True) + '\n').encode()
+        if len(data) > PAGE_INDEX_CAP:
+            raise ValueError(f'Page index for {address.id} is {len(data)} bytes, over its cap')
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        _check_space(staging, len(data), BATCH_ARCHIVE_MIN_FREE)
+        (staging / PAGE_INDEX).write_bytes(data)
+        publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+        summary = {'path': page_archive_path(address), 'sha256': _sha256(data), 'tiles': index['tiles'],
+                   'bytes': index['bytes'], 'parts': len(parts)}
         log(json.dumps({'event': 'atlas_archive_published', 'page': address.id, **summary}), flush=True)
         return summary
     except Exception as error:  # noqa: BLE001 - the v3 tiles are published either way
@@ -813,7 +864,8 @@ def run(args, log=print):
                 archive = write_page_archive(address, plan, dataset=dataset, repo=args.repo, scratch=scratch,
                                              python=python, log=log)
                 if archive:
-                    entry['archive'] = {key: archive[key] for key in ('path', 'sha256', 'tiles', 'bytes')}
+                    entry['archive'] = {key: archive[key] for key in ('path', 'sha256', 'tiles', 'bytes', 'parts')
+                                        if key in archive}
             record_page(ledger, address, entry)
             if detailed:
                 publish_detail(address, {'state': 'complete', 'plan_sha256': plan_sha(plan), 'tiles': len(plan['tiles']),
