@@ -76,4 +76,6 @@ class SaoPauloLidarAccessTests(unittest.TestCase):
         self.assertIn('ept-m3dc-pmsp', lidar[0]['access'])
         self.assertIn('200', lidar[0]['note'])
         self.assertIn('Unconfirmed', lidar[0]['licence'])
+        self.assertIn('f2ddd371', lidar[0]['licence'])
+        self.assertIn('semRestricoes', lidar[0]['licence'])
         self.assertEqual(lidar[0]['status'], 'planned')
