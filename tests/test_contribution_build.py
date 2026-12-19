@@ -18,7 +18,10 @@ class FakeHub:
         self.published = published  # {path: tile.json layers}
 
     def find(self, path):
-        return ('repo', json.dumps({'layers': self.published[path]}).encode()) if path in self.published else (None, None)
+        if path not in self.published:
+            return None, None
+        layers, quality = self.published[path] if isinstance(self.published[path], tuple) else (self.published[path], 'LQ')
+        return 'repo', json.dumps({'layers': layers, 'quality': quality}).encode()
 
 
 class FakePackage:
@@ -50,15 +53,17 @@ class ContributionBuildTest(unittest.TestCase):
             commits.append((dest, sorted(p.parent.name for p in Path(staging).rglob('tile.json'))))
 
         current, stale = cb.atlas_page.versions(), {**cb.atlas_page.versions(), 'canopy': None, 'colour': None}
-        hub = FakeHub({f'{ROOT}/2_2/tile.json': current, f'{ROOT}/4_4/tile.json': stale})
+        # 5_5: an older full-quality tile, never replaced by this LQ build.
+        hub = FakeHub({f'{ROOT}/2_2/tile.json': current, f'{ROOT}/4_4/tile.json': stale,
+                       f'{ROOT}/5_5/tile.json': (stale, 'scan-points-and-roof')})
         with tempfile.TemporaryDirectory() as work, \
                 mock.patch.object(cb.browser_build, 'build_tile', build_tile), \
                 mock.patch.object(cb.browser_build, 'export', export):
-            summary = cb.build(PAGE, ['1_1', '2_2', '3_3', '4_4', '9_9'], work, repo='r', hub=hub, publish=publish,
+            summary = cb.build(PAGE, ['1_1', '2_2', '3_3', '4_4', '5_5', '9_9'], work, repo='r', hub=hub, publish=publish,
                                log=lambda *a, **k: None)
             self.assertFalse(Path(work).exists(), 'scratch removed')
         self.assertEqual(commits, [(ROOT, ['1_1', '3_3', '4_4'])])
-        self.assertEqual((summary['built'], summary['skipped'], summary['failed']), (3, 1, 1))
+        self.assertEqual((summary['built'], summary['skipped'], summary['failed']), (3, 2, 1))
 
 
 if __name__ == '__main__':

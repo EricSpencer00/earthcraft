@@ -154,6 +154,9 @@ console.log('atlas lookup passed');
   const lq=await read({layers:VERSIONS,quality:'LQ'}),full=await read({layers:VERSIONS,quality:'scan-points-and-roof'});
   assert.deepEqual([lq.full,lq.lidar,fullBuildable(lq),full.full,fullBuildable(full)],[false,true,true,true,false]);
   assert.equal(fullBuildable(lq,null),false);
+  // An older full-quality tile is rebuilt at full quality, never by the LQ lane.
+  const older=await read({layers:{...VERSIONS,canopy:null},quality:'scan-roof'});
+  assert.deepEqual([older.status,buildable(older,null),buildable(older),fullBuildable(older)],['outdated',false,false,true]);
   const lagos=locate(3.3947,6.4541);
   const far=await lookupTile(3.3947,6.4541,atlasReader({fetch:hub({[BASE_REPO]:{[`${lagos.root}/${lagos.tile.id}/tile.json`]:{layers:VERSIONS,quality:'LQ'}}})}));
   assert.deepEqual([far.status,far.lidar,fullBuildable(far)],['published',false,false]);

@@ -45,7 +45,10 @@ def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=pri
     built, skipped, failed = [], [], []
     for tile in tiles:
         published = hub.find(f'{root}/{tile}/tile.json')[1]
-        if published is not None and not atlas_page.stale_parts(json.loads(published).get('layers') or {}):
+        manifest = json.loads(published) if published is not None else None
+        # A current tile is done; a full-quality one (LiDAR, NAIP) is never replaced by this LQ build.
+        if manifest is not None and (not atlas_page.stale_parts(manifest.get('layers') or {})
+                                     or manifest.get('quality') not in (None, 'LQ')):
             skipped.append(tile)  # the runner or an earlier contribution got there first, with every current layer
             continue
         try:
