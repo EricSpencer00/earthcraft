@@ -41,9 +41,48 @@ class AtlasTerrainTests(unittest.TestCase):
         self.assertEqual(atlas_terrain.source_of({}), 'terrarium')
         self.assertEqual(atlas_terrain.source_of(None), 'terrarium')
         self.assertEqual(atlas_terrain.source_of({'terrain_source': 'terrarium'}), 'terrarium')
-        for name in ('glo30', 'copernicus', ''):
+        self.assertEqual(atlas_terrain.source_of({'terrain_source': 'glo30'}), 'glo30')
+        for name in ('copernicus', 'Terrarium', ''):
             with self.assertRaises(ValueError):
                 atlas_terrain.source_of({'terrain_source': name})
+
+    def test_glo30_is_a_switch_that_no_planned_page_names(self):
+        self.assertIn('glo30', atlas_terrain.SOURCES)
+        self.assertEqual(atlas_terrain.DEFAULT, 'terrarium')
+        self.assertEqual(atlas_page.atlas_terrain.DEFAULT, 'terrarium')
+        plan = {'schema': 1, 'terrain': atlas_page.TERRAIN_VERSION}
+        self.assertEqual(atlas_terrain.with_source(plan, 'glo30'), {**plan, 'terrain_source': 'glo30'})
+        self.assertEqual(atlas_terrain.with_source({**plan, 'terrain_source': 'glo30'}, 'terrarium'), plan)
+
+    def test_glo30_sample_and_prepare_go_to_atlas_glo30(self):
+        import atlas_glo30
+        lon, lat = np.array([-46.6]), np.array([-23.5])
+        with mock.patch.object(atlas_glo30, 'sample', return_value=np.array([710.0])) as sample:
+            self.assertEqual(atlas_terrain.sample(lon, lat, 15, None, source='glo30').tolist(), [710.0])
+        sample.assert_called_once()
+        with mock.patch.object(atlas_glo30, 'prepare', return_value=Path('x')) as prepare:
+            atlas_terrain.prepare(-46.6, -23.5, 512, 'dest', cache=None, chart_meta={'size': 512},
+                                  fallback_zooms=(14, 13, 12), source='glo30')
+        self.assertEqual(prepare.call_args.args, (-46.6, -23.5, 512, 'dest'))
+        self.assertEqual(prepare.call_args.kwargs, {'chart_meta': {'size': 512}, 'fallback_zooms': (14, 13, 12)})
+
+    def test_make_source_with_glo30_and_water_asks_glo30_for_fallback_zooms(self):
+        import atlas_glo30
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def prepare(*args, **kwargs):
+            calls.append(kwargs)
+            raise Stop
+        tile = {'id': '0_0', 'size': 512, 'west': 0.0, 'north': 512.0}
+        frame = {'crs': 'EPSG:32610'}
+        for kwargs, fallback in (({'water': 'sea-level-v2'}, (14, 13, 12)), ({}, ())):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(atlas_glo30, 'prepare', prepare):
+                with self.assertRaises(Stop):
+                    rg.make_source(tile, frame, Path(d), [], Path(d) / 'cache', terrain_source='glo30', **kwargs)
+            self.assertEqual(tuple(calls.pop().get('fallback_zooms', ())), fallback)
 
     def test_default_source_is_left_out_of_the_plan(self):
         plan = {'schema': 1, 'terrain': atlas_page.TERRAIN_VERSION}
@@ -80,7 +119,7 @@ class AtlasTerrainTests(unittest.TestCase):
             values = height(px, py).astype(float)
             self.assertEqual(result[tile['id']], (float(values.min()), float(values.max())))
         with self.assertRaises(ValueError):
-            atlas_page.sample_tiles(address, frame, candidates, '.', source='glo30')
+            atlas_page.sample_tiles(address, frame, candidates, '.', source='copernicus')
 
     def test_make_source_default_calls_terrarium_prepare_unchanged(self):
         calls = []
@@ -105,7 +144,7 @@ class AtlasTerrainTests(unittest.TestCase):
             self.assertEqual(tuple(passed['fallback_zooms']), fallback)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(aws_terrain, 'prepare', prepare):
             with self.assertRaises(ValueError):
-                rg.make_source(tile, frame, Path(d), [], Path(d) / 'cache', terrain_source='glo30')
+                rg.make_source(tile, frame, Path(d), [], Path(d) / 'cache', terrain_source='copernicus')
         self.assertEqual(calls, [])
 
 

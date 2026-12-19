@@ -5,18 +5,20 @@ The planner (atlas_page.sample_tiles: each tile's min and max elevation) and the
 or a browser build would not reproduce the runner's chunks. Both go through this module.
 
 `terrain_source` defaults to 'terrarium' (Mapzen Terrain Tiles on AWS) and is left out of plan.json
-when it is the default, so no published plan changes. Only 'terrarium' is accepted for now: a plan
-naming any other source fails loudly instead of being built from Terrarium. Copernicus GLO-30
-(atlas_glo30.py) joins SOURCES behind this switch in its own change, with a TERRAIN_VERSION bump.
+when it is the default, so no published plan changes. 'glo30' (Copernicus GLO-30, atlas_glo30.py) is
+accepted behind this switch, but no plan names it yet: the planner always writes DEFAULT, so nothing
+published changes. Turning it on for pages needs a TERRAIN_VERSION bump, which is the owner's call.
+Any other name fails loudly instead of being built from Terrarium.
 """
 from pathlib import Path
 
 import numpy as np
 
 TERRARIUM = 'terrarium'
+GLO30 = 'glo30'
 DEFAULT = TERRARIUM
-SOURCES = (TERRARIUM,)
-LABELS = {TERRARIUM: 'Mapzen Terrain Tiles on AWS (Terrarium)'}
+SOURCES = (TERRARIUM, GLO30)
+LABELS = {TERRARIUM: 'Mapzen Terrain Tiles on AWS (Terrarium)', GLO30: 'Copernicus DEM GLO-30 on AWS (copernicus-dem-30m)'}
 FIELD = 'terrain_source'
 
 
@@ -45,6 +47,9 @@ def with_source(plan, source):
 def sample(lon, lat, zoom, cache, source=DEFAULT):
     """Elevations (m) at lon/lat points from the source, NaN where it has no value. At most 256 source tiles."""
     check(source)
+    if source == GLO30:
+        import atlas_glo30
+        return atlas_glo30.sample(lon, lat)
     from PIL import Image
     import aws_terrain
     px, py = aws_terrain.tile_pixels(lon, lat, zoom)
@@ -64,6 +69,10 @@ def sample(lon, lat, zoom, cache, source=DEFAULT):
 def prepare(lon, lat, size, destination, *, cache, chart_meta=None, fallback_zooms=(), source=DEFAULT):
     """Write a tile's terrain sources (elevation grid and receipt) into destination from the source."""
     check(source)
+    if source == GLO30:
+        import atlas_glo30
+        return atlas_glo30.prepare(lon, lat, size, destination, chart_meta=chart_meta,
+                                   fallback_zooms=fallback_zooms)
     import aws_terrain
     return aws_terrain.prepare(lon, lat, size, destination, cache=cache, chart_meta=chart_meta,
                                fallback_zooms=fallback_zooms)
