@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -201,6 +202,82 @@ class SampleTests(unittest.TestCase):
         self.assertTrue(np.isnan(values[2]))
         self.assertEqual(len(calls), 2)                      # one open per tile, not per point
         self.assertTrue(all(src.startswith('/vsicurl/https://') for src, _ in calls))
+
+
+class PrepareTests(unittest.TestCase):
+    LON, LAT, SIZE = -46.63, -23.55, 16  # Sao Paulo centre; the smallest bounded chart
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.patch = unittest.mock.patch('aws_terrain.require_preparation_capacity', return_value=0)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.dir.cleanup()
+
+    @staticmethod
+    def ramp(lons, lats):
+        return 500.0 + 10.0 * (lats - lats.min()) + 0.5 * (lons - lons.min()) * 100
+
+    def test_writes_the_same_files_as_the_terrarium_path(self):
+        import hashlib
+        import json
+        out = self.root / 'tile'
+        atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, sampler=self.ramp)
+        for name in ('elevation.tif', 'rasters.npz', 'osm-ways.json', 'cook-buildings-2022.json', 'sources.json'):
+            self.assertTrue((out / name).is_file(), name)
+        meta = json.loads((out / 'sources.json').read_text())
+        self.assertEqual(meta['elevation_sha256'], hashlib.sha256((out / 'elevation.tif').read_bytes()).hexdigest())
+        self.assertEqual(meta['rasters_sha256'], hashlib.sha256((out / 'rasters.npz').read_bytes()).hexdigest())
+        self.assertEqual(meta['elevation_source'], atlas_glo30.SOURCE_LABEL)
+        self.assertEqual(meta['elevation_licence'], atlas_glo30.LICENSE)
+        self.assertEqual(meta['elevation_attribution'], atlas_glo30.ATTRIBUTION)
+        self.assertNotIn('elevation_interpolated_cells', meta)
+        self.assertTrue(meta['elevation_assets'])
+        self.assertTrue(all(a['url'].startswith(atlas_glo30.BUCKET) for a in meta['elevation_assets']))
+        lo, hi = meta['elevation_range_m']
+        self.assertLess(lo, hi)
+
+    def test_raster_holds_the_sampled_values(self):
+        import rasterio
+        out = self.root / 'tile'
+        atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, sampler=self.ramp)
+        with rasterio.open(out / 'elevation.tif') as ds:
+            grid = ds.read(1)
+        self.assertEqual(grid.shape, (self.SIZE, self.SIZE))
+        self.assertTrue(np.isfinite(grid).all())
+
+    def test_missing_value_refuses_and_writes_nothing(self):
+        out = self.root / 'tile'
+
+        def with_gap(lons, lats):
+            values = self.ramp(lons, lats)
+            values[0, 0] = np.nan
+            return values
+
+        with self.assertRaises(ValueError):
+            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, sampler=with_gap)
+        self.assertFalse(out.exists())
+
+    def test_nodata_value_refuses(self):
+        out = self.root / 'tile'
+        with self.assertRaises(ValueError):
+            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out,
+                                sampler=lambda lons, lats: np.full(lons.shape, -9999.0))
+        self.assertFalse(out.exists())
+
+    def test_interpolation_is_refused(self):
+        with self.assertRaises(ValueError):
+            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, self.root / 'tile',
+                                fallback_zooms=(14,), sampler=self.ramp)
+
+    def test_existing_destination_is_refused(self):
+        out = self.root / 'tile'
+        out.mkdir()
+        with self.assertRaises(FileExistsError):
+            atlas_glo30.prepare(self.LON, self.LAT, self.SIZE, out, sampler=self.ramp)
 
 
 if __name__ == '__main__':

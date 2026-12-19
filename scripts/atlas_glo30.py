@@ -9,6 +9,7 @@ would use, and it returns NaN for a point whose tile is missing, so a caller mus
 it trusts a sample. Licence: Copernicus DEM, free and open under the Copernicus licence; attribution
 '(c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved' must travel with any derived layer.
 """
+import json
 import math
 
 import numpy as np
@@ -100,3 +101,63 @@ def sample(lon, lat, opener=read_block):
         for i, value in zip(rows, values):
             result[i] = value
     return result
+
+
+SOURCE_LABEL = 'Copernicus DEM GLO-30 on AWS (copernicus-dem-30m)'
+ELEVATION_FLOOR_M = -1000.0  # below any land or sea floor the DEM holds: a value this low is nodata
+
+
+def prepare(lon, lat, size, destination, *, chart_meta=None, fallback_zooms=(), sampler=None):
+    """Write a tile's terrain sources from GLO-30, with the files and receipt fields of aws_terrain.prepare.
+
+    The value is the nearest GLO-30 pixel at each metre-cell centre: no smoothing, no height compression.
+    Interpolation (aws_terrain.bilinear) is not ported, so a call with fallback_zooms is refused. A missing
+    or nodata value stops the build; nothing is filled in. `sampler` replaces sample() in tests.
+    """
+    from pathlib import Path
+    import rasterio
+    from affine import Affine
+    import aws_terrain
+    from metric_chart import chart, geographic_centres
+
+    if fallback_zooms:
+        raise ValueError('GLO-30 prepare has no interpolation yet; atlas pages must pass fallback_zooms=()')
+    destination = Path(destination)
+    if destination.exists():
+        raise FileExistsError(destination)
+    aws_terrain.require_preparation_capacity()
+    meta = chart_meta or chart(lon, lat, size)
+    lons, lats = geographic_centres(meta)
+    elevation = np.asarray((sampler or sample)(lons, lats), dtype=float)
+    if elevation.shape != (size, size) or not np.isfinite(elevation).all() or (elevation <= ELEVATION_FLOOR_M).any():
+        raise ValueError('Missing GLO-30 observations; refusing invented fill')
+    tiles = sorted({tile_key(float(a), float(b)) for a, b in zip(lats.ravel(), lons.ravel())})
+    assets = [{'name': name, 'url': url, 'licence': LICENSE, 'attribution': ATTRIBUTION} for name, url in tiles]
+
+    destination.mkdir(parents=True)
+    raster = destination / 'elevation.tif'
+    elevation32 = elevation.astype(np.float32)
+    with rasterio.open(raster, 'w', driver='GTiff', width=size, height=size, count=1, dtype='float32',
+                       crs=meta['crs'], transform=Affine(1, 0, meta['west'], 0, -1, meta['north'])) as target:
+        target.write(elevation32, 1)
+    aws_terrain.write_rasters(destination / 'rasters.npz', elevation32, np.zeros((size, size), np.uint8))
+    (destination / 'osm-ways.json').write_text('[]')
+    (destination / 'cook-buildings-2022.json').write_text('{"features":[]}')
+    meta.update(
+        elevation_raster='elevation.tif', elevation_sha256=aws_terrain.digest(raster),
+        rasters_sha256=aws_terrain.digest(destination / 'rasters.npz'),
+        elevation_range_m=[float(elevation.min()), float(elevation.max())],
+        elevation_source=SOURCE_LABEL, elevation_assets=assets,
+        elevation_licence=LICENSE, elevation_attribution=ATTRIBUTION,
+        elevation_resolution='Copernicus GLO-30 nominal 30 m posting; output sampling does not establish accuracy',
+        elevation_vertical_datum='Copernicus DEM heights (EGM2008 geoid per product documentation); not verified per tile',
+        elevation_source_pixel_spacing_m_approx=float(np.cos(np.deg2rad(lat)) * 30.9),
+        elevation_source_native_resolution_m=30.0,
+        resampling='Nearest GLO-30 pixel at each metre-cell geographic centre; no smoothing or height compression',
+        cover_source='Not acquired; neutral stone presentation', cover_native_resolution_m=None,
+        cover_classes={'0': size * size}, buildings_available=False, inference_used=False,
+        source_accuracy_verified=False,
+        missing_layers=['building observations', 'ground cover', 'facade imagery', 'water-surface semantics'],
+        purpose='Terrain-only source proof, not a populated or complete geographic reconstruction')
+    (destination / 'sources.json').write_text(json.dumps(meta, indent=2))
+    return destination
