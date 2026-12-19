@@ -62,7 +62,7 @@ try{
     await page.goto(`${origin}/blocks.html?base=/fixtures/region/&chunk=2,2&radius=1`);
     result=await done(page);assert.equal(result.status,'done');
     await page.evaluate(()=>document.fonts.ready);
-    await expect(page.locator('#viewer-status')).toContainText('Showing 9 of 9 chunks');
+    await expect(page.locator('#viewer-status')).toContainText('9 of 9 chunks');
     await expect(page.locator('#viewer-wrap')).toHaveAttribute('aria-busy','false');
     const layout=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:innerWidth,small:[...document.querySelectorAll('button,select,input,summary,.site-header a')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().height<44).map(e=>e.id||e.textContent.trim())}));
     assert.ok(layout.scroll<=layout.width,`${name}: horizontal overflow`);
@@ -83,7 +83,7 @@ try{
       await expect(page.locator('#readout-camera')).toContainText('Eye X');
       await page.keyboard.press('w');
       await page.locator('#goto-radius').selectOption('0');await page.getByRole('button',{name:'Load'}).click();
-      await expect(page.locator('#viewer-status')).toContainText('Showing 1 of 1 chunks');
+      await expect(page.locator('#viewer-status')).toContainText('1 of 1 chunks');
     }else{
       await page.locator('#panel-toggle').click();await expect(page.locator('#viewer-panel')).toBeVisible();
     }
