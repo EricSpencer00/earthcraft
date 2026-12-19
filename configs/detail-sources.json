@@ -66,11 +66,11 @@
       "id": "geosampa-mds-mdt",
       "name": "GeoSampa MDS and MDT (Sao Paulo LiDAR-derived surface models)",
       "access": "AWS Open Data, keyless, region sa-east-1: LAZ tiles in bucket laz-m3dc-pmsp and Entwine Point Tiles in bucket ept-m3dc-pmsp (City of Sao Paulo M3DC point cloud, LiDAR 2017-2020); also the GeoSampa portal",
-      "licence": "Unconfirmed. The City's licensing page cites CC BY-SA 4.0 for GeoSampa information, and a Controladoria guide recommends CC0 or ODbL for spatial data; the licence of the LiDAR and MDS/MDT files is not stated. Check each product's metadata record before use",
+      "licence": "Unconfirmed. The City's licensing page cites CC BY-SA 4.0 for GeoSampa information, and a Controladoria guide recommends CC0 or ODbL for spatial data; the licence of the LiDAR and MDS/MDT files is not stated. The GeoNetwork record 'Nuvem de pontos MDS 2020' (f2ddd371-389a-4505-9b72-1bcae549ac10) gives access constraints 'semRestricoes' and use constraint 'License' with no licence text, so no named licence is confirmed. Check each product's metadata record before use",
       "status": "planned",
       "for": "Sao Paulo buildings and terrain (#158 step 6)",
       "verified": true,
-      "note": "Access read back 2026-12-18: https://ept-m3dc-pmsp.s3.sa-east-1.amazonaws.com/ept.json answers 200 (31.7e9 points, laszip); the laz-m3dc-pmsp bucket listing answers 200 with MDS_color_*.laz keys. Licence is not yet confirmed, so the source stays planned."
+      "note": "Access read back 2026-12-18: https://ept-m3dc-pmsp.s3.sa-east-1.amazonaws.com/ept.json answers 200 (31.7e9 points, laszip); the laz-m3dc-pmsp bucket listing answers 200 with MDS_color_*.laz keys. Licence is not yet confirmed, so the source stays planned. Metadata read 2026-12-19: record f2ddd371 (MDS 2020) has access constraint 'semRestricoes' and use constraint 'License' only; the MDT 2020 record and the LiDAR point-cloud record still need the same check."
     }
   ]
 }
