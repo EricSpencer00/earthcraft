@@ -4,11 +4,11 @@ import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {CHICAGO,LAKE} from './layers.mjs?v=layers-1';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-10';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-11';
 import {pageInverse,locate} from './atlas.mjs?v=atlas-4';
-import {staleParts,lacking} from './atlas-versions.mjs?v=versions-1';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-6';
-import {buildable,needsPlan,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-5';
+import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-7';
+import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-6';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -325,13 +325,19 @@ function previewAtlasTile(result,lng,lat,name){
   selectedIndex=null;
   $('selection-title').textContent=name;
   const details=$('selection-details');details.replaceChildren();
-  const detail=result.stale?.length?'No '+lacking(result.stale).join(' or '):'Trees and colour';
+  const detail=result.full?'Full quality':result.stale?.length?'Basic, no '+lacking(result.stale).join(' or '):'Basic';
   for(const [label,value] of [['Size','512 × 512 m'],['Location',lat.toFixed(4)+'°, '+lng.toFixed(4)+'°'],['Detail',detail]]){
     const item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
     dt.textContent=label;dd.textContent=value;item.append(dt,dd);details.append(item);
   }
   details.hidden=false;$('cell').hidden=true;$('clear-selection').hidden=false;
   $('cell-blocks').href=result.href;$('cell-actions').hidden=false;document.querySelector('.viewer-link').href=result.href;
+  const full=$('full-build');full.hidden=!fullBuildable(result);full.disabled=false;full.textContent='Build in full quality';
+  full.onclick=async()=>{
+    full.disabled=true;full.textContent='Asking…';
+    const sent=await requestBuild({page:located.id,tile:located.tile.id,quality:'full'}).catch(error=>({status:'refused',error:error.message}));
+    full.textContent=sent.status==='building'?'Full quality on its way':sent.error||'Not available here.';
+  };
   setPanel(true,'cell');
   // The whole tile, as the viewer link opens it.
   drawCell(token,{area:[located.tile.tx*512,located.tile.tz*512,512],base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto'});
@@ -1285,7 +1291,7 @@ function renderSelection(){
   // The viewer and the preview load exactly the square the map outlines, by the numbers shown above.
   const source=blockSource(selectedIndex),area=[blockX,blockZ,size];
   const tile=source?`&base=${encodeURIComponent(source.base)}&layout=${source.layout}`:'';
-  $('cell-blocks').href=`./blocks.html?area=${area.join(',')}${tile}`;$('cell-actions').hidden=false;
+  $('cell-blocks').href=`./blocks.html?area=${area.join(',')}${tile}`;$('cell-actions').hidden=false;$('full-build').hidden=true;
   document.querySelector('.viewer-link').href=$('cell-blocks').href;
   drawCell(token,{area,...(source||{})},'Not built yet.');
 }

@@ -2,8 +2,8 @@
 // (tiles/atlas/v3/ec1/ledger.json, newest shard first). The Chicago snapshot on the map is a
 // separate, older world; without this the atlas pages the runs build every hour never show.
 import {pageBounds} from './atlas.mjs?v=atlas-4';
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-10';
-import {staleParts} from './atlas-versions.mjs?v=versions-1';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-11';
+import {staleParts} from './atlas-versions.mjs?v=versions-2';
 
 const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;
 // Pages the map draws, and what each means to a visitor. Sea, empty and deferred pages have nothing to show.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {locate,locateAll} from '../dashboard/atlas.mjs';
 import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
-import {buildable,needsPlan} from '../dashboard/contribute-tile.mjs';
+import {buildable,needsPlan,fullBuildable} from '../dashboard/contribute-tile.mjs';
 
 // A fake Hub: repos maps repo -> {path: content}; a path whose content is true is a file only.
 function hub(repos,{log=[]}={}){
@@ -147,6 +147,16 @@ console.log('atlas lookup passed');
   assert.ok(stalePlan.replan&&needsPlan(stalePlan)&&buildable(stalePlan)&&!buildable(stalePlan,null));
   const runner=await lookupTile(lon,lat,atlasReader({fetch:hub(repos({[`${at.root}/plan.json`]:plan,[LEDGER]:{pages:{[at.id]:{state:'complete'}}}}))}));
   assert.ok(runner.runner&&!buildable(runner));assert.match(describe(runner,'X'),/rebuilt with them soon/);
+}
+{
+  // Full quality is offered where LiDAR reaches (Chicago) for a tile not yet built from it; never in Lagos.
+  const read=tile=>lookupTile(lon,lat,atlasReader({fetch:hub({[BASE_REPO]:{[`${folder}/tile.json`]:tile}})}));
+  const lq=await read({layers:VERSIONS,quality:'LQ'}),full=await read({layers:VERSIONS,quality:'scan-points-and-roof'});
+  assert.deepEqual([lq.full,lq.lidar,fullBuildable(lq),full.full,fullBuildable(full)],[false,true,true,true,false]);
+  assert.equal(fullBuildable(lq,null),false);
+  const lagos=locate(3.3947,6.4541);
+  const far=await lookupTile(3.3947,6.4541,atlasReader({fetch:hub({[BASE_REPO]:{[`${lagos.root}/${lagos.tile.id}/tile.json`]:{layers:VERSIONS,quality:'LQ'}}})}));
+  assert.deepEqual([far.status,far.lidar,fullBuildable(far)],['published',false,false]);
 }
 {
   // Ally Detroit Center sits 25 m inside page c0487, in the halo of c0488: the tile published on c0488 answers.

@@ -1016,7 +1016,13 @@ def full_tiles(args, log=print):
     if not summary or not summary.get('surveys'):
         log(json.dumps({'event': 'atlas_full_no_lidar', 'page': address.id}), flush=True)
         return 0
+    # The public, cleaned world templates (the browser lane's); the generator reads control/templates.
+    if not (control / 'templates' / 'manifest.json').exists():
+        import clean_templates
+        clean_templates.fetch(control / 'templates')
     env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'))
+    if not env.get('EARTHCRAFT_CLIENT_JAR'):
+        env.setdefault('EARTHCRAFT_TEXTURE_PALETTE', str(ROOT / 'dashboard/py/texture-palette.json'))
     command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_generate.py'),
                '--control', str(control), '--frame', str(control / 'frame.json'), '--scratch', str(scratch),
                '--lane', 'base', '--tiles', ','.join(tiles), '--index-dir', str(control / 'indexes'),

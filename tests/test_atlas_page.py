@@ -31,7 +31,11 @@ class AtlasPageTests(unittest.TestCase):
     def test_one_version_contract(self):
         # The site reads the same versions the runner builds with; tile manifests declare the same keys.
         module = (Path(__file__).resolve().parents[1] / 'dashboard/atlas-versions.mjs').read_text()
-        site = json.loads(module.split('Object.freeze(', 1)[1].split(');', 1)[0])
+        site = json.loads(module.split('VERSIONS=Object.freeze(', 1)[1].split(');', 1)[0])
+        boxes = json.loads(module.split('LIDAR_BOXES=Object.freeze(', 1)[1].split(');', 1)[0])
+        import regional_point_catalog
+        self.assertEqual({k: tuple(v) for k, v in boxes.items()}, regional_point_catalog.STATE_BOXES,
+                         'copy regional_point_catalog.STATE_BOXES into dashboard/atlas-versions.mjs')
         self.assertEqual(site, atlas_page.versions(), 'copy atlas_page.py versions into dashboard/atlas-versions.mjs')
         self.assertEqual(sorted(atlas_page.versions()), sorted(regional_tiles.LAYER_KEYS))
         self.assertEqual(atlas_page.stale_parts(atlas_page.versions()), [])
@@ -246,6 +250,7 @@ class FullTilesTests(unittest.TestCase):
         with mock.patch.object(atlas_page, 'reader'), \
                 mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
                 mock.patch.object(atlas_page, 'survey_hook', return_value={'surveys': surveys}), \
+                mock.patch('clean_templates.fetch'), \
                 mock.patch.object(atlas_page.subprocess, 'call', return_value=0) as call:
             code = atlas_page.full_tiles(args, log=lambda *a, **k: None)
         return code, call.call_args[0][0] if call.called else None
