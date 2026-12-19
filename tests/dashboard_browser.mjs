@@ -69,11 +69,9 @@ page.on('console',message=>{if(message.type()==='error')problems.push(message.te
 
 async function ready(view='published',target=page){
   await target.goto(view==='world'?url.replace('?view=published',''):url);
-  await expect(target.locator('#connection')).toHaveText('Published snapshot');
+  await expect(target.locator('body')).toHaveAttribute('data-feed','public');
   await expect(target.locator('#mapwrap')).toHaveAttribute('aria-busy','false');
-  if(await target.locator('#panel-toggle').getAttribute('aria-expanded')==='false')await target.locator('#panel-toggle').click();
-  await expect(target.locator('#auto-control')).toBeHidden();
-  if(target.viewportSize().width<1024)await target.locator('#panel-close').click();
+  await expect(target.locator('#details-panel')).toBeHidden();
   await target.evaluate(()=>document.fonts.ready);
   await expect(target.locator('body')).toHaveAttribute('data-map','geographic');
   await expect(target.locator('body')).toHaveAttribute('data-basemap','ready',{timeout:45000});
@@ -103,25 +101,23 @@ try{
       await page.setViewportSize({width,height});
       await ready('world');
       await expect(page.locator('#map-title')).toHaveText('What’s built');
-      await expect(page.locator('#coverage-note')).toBeHidden();
-      await expect(page.locator('#record-note')).toContainText('256 m square');
       await expect(page.locator('#grid-size')).toHaveText(snapshot.generated_world.unique_cells.toLocaleString()+' cells');
       await page.locator('#places-menu').evaluate(el=>el.open=true);
       await page.locator('#place-elmhurst').click();
-      await expect(page.locator('#selection-title')).toHaveText('Cell -103, -2');
+      await expect(page.locator('#selection-title')).toHaveText('Elmhurst');
+      await expect(page.locator('#selection-details')).toContainText('-103, -2');
       await expect(page.locator('#selection-details')).not.toContainText('Street-photo');
-      await expect(page.locator('#cell-blocks')).toHaveText('Open in 3D viewer');
+      await expect(page.locator('#cell-blocks')).toHaveText('Open in 3D');
       await expect(page.locator('#cell-view')).toHaveAttribute('data-state','empty',{timeout:20000});
       await expect(page.locator('#cell-view-status')).toHaveText('Not built yet.');
       await expect(page.locator('#selection-details')).toContainText('-26,368 / -512');
       // Elmhurst may read the saved world or, once republished, its tiles/v2 package (2026-11-11 recovery).
       await expect(page.locator('#cell-blocks')).toHaveAttribute('href',/^\.\/blocks\.html\?area=-26368,-512,256(&base=https%3A%2F%2Fhuggingface\.co%2Fdatasets%2FEricSpencer00%2Fearthcraft%2Fresolve%2F[0-9a-f]{40}%2Ftiles%2Fv2%2F-52_-1%2Fregion%2F&layout=flat-auto)?$/);
-      await expect(page.locator('#mapnote')).toContainText('Elmhurst · cell');
       await expect(page.locator('body')).toHaveAttribute('data-camera','idle',{timeout:15000});
       const accessibility=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
       assert.deepEqual(accessibility.violations,[],`${name}: accessibility violations`);
       await capture(name+'-elmhurst');
-      await page.getByRole('button',{name:'Clear selection'}).click();
+      await page.getByRole('button',{name:'Close details'}).click();
       await page.getByRole('button',{name:'Fit the map'}).click();
       await capture(name);
     }
@@ -134,7 +130,7 @@ try{
       width:innerWidth,scroll:document.documentElement.scrollWidth,
       headingOverflow:(h=>h.clientWidth>1&&h.scrollWidth>h.clientWidth)(document.querySelector('h1')),  // a visually hidden title clips by design
       fonts:[...document.fonts].map(font=>({family:font.family,status:font.status})),
-      buttons:[...document.querySelectorAll('.map-controls button,#refresh,.place-switch button,.layer-switch button,#browse-open,#places-menu summary,.location-search button')].filter(button=>button.getClientRects().length>0).map(button=>button.getBoundingClientRect().height),
+      buttons:[...document.querySelectorAll('.map-controls button,#refresh,.place-switch button,.layer-switch button,.tour button,#menu-toggle,#browse-open,#places-menu summary,.location-search button')].filter(button=>button.getClientRects().length>0).map(button=>button.getBoundingClientRect().height),
       canvasWidth:document.querySelector('#map').width,
       canvasHeight:document.querySelector('#map').height,
       attributionVisible:!document.querySelector('#map-attribution').hidden
@@ -145,11 +141,18 @@ try{
     assert(layout.buttons.every(height=>height>=44),`${name}: small touch targets`);
     assert(layout.canvasWidth>0&&layout.canvasHeight>0,`${name}: empty canvas size`);
     assert(layout.attributionVisible,`${name}: missing basemap credits`);
+    // One nav; under 600 px it sits behind the Menu button.
+    const menu=width<=600;
+    if(menu){await expect(page.locator('.viewer-link')).toBeHidden();await page.locator('#menu-toggle').click();}
     await expect(page.locator('.viewer-link')).toBeVisible();
     await expect(page.locator('.viewer-link')).toHaveAttribute('href','./blocks.html');
+    await expect(page.locator('.map-link')).toBeVisible();
+    await expect(page.locator('.contribute-link')).toBeVisible();
     await expect(page.locator('#about-open')).toBeVisible();
     await expect(page.locator('.source-link')).toBeVisible();
-    const coveredControls=await page.evaluate(()=>[...document.querySelectorAll('.site-header a,.site-header button,.place-switch button,.layer-switch button,.toolbar select,.map-controls button')].filter(element=>{
+    if(menu){await page.keyboard.press('Escape');await expect(page.locator('.viewer-link')).toBeHidden();}
+    await expect(page.locator('#progress-card')).toBeVisible();
+    const coveredControls=await page.evaluate(()=>[...document.querySelectorAll('.site-header a,.site-header button,.place-switch button,.layer-switch button,.tour button,.location-search button,.map-controls button')].filter(element=>{
       const rect=element.getBoundingClientRect();
       if(!rect.width||!rect.height)return false;
       const target=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
@@ -162,8 +165,8 @@ try{
     if(name==='phone'){
       await page.locator('#places-menu').evaluate(el=>el.open=true);
       await page.locator('#place-chicago').tap();
-      await expect(page.locator('#selection-title')).toHaveText(/^Cell /);
-      await expect(page.locator('#selection-details')).toBeVisible();
+      await expect(page.locator('#selection-title')).toHaveText('Chicago');
+      await expect(page.locator('#selection-coords')).toBeVisible();
       await expect(page.locator('body')).toHaveAttribute('data-camera','idle',{timeout:15000});
       const headingVisible=await page.locator('#selection-title').evaluate(heading=>{
         const title=heading.getBoundingClientRect(),scroller=heading.closest('.panel-content').getBoundingClientRect();
@@ -171,7 +174,7 @@ try{
       });
       assert(headingVisible,'Selected-cell heading opened outside the bottom sheet viewport');
       await capture('phone-selected');
-      await page.getByRole('button',{name:'Clear selection'}).click();
+      await page.getByRole('button',{name:'Close details'}).click();
       await expect(page.locator('#details-panel')).toBeHidden();
       console.log('Touch inspection and bottom sheet passed');
     }
@@ -190,13 +193,14 @@ try{
     review.on('pageerror',error=>problems.push(error.message));
     review.on('console',message=>{if(message.type()==='error')problems.push(message.text());});
     await review.goto(url.replace('?view=published',''));
-    await expect(review.locator('#connection')).toHaveText('Published snapshot');
+    await expect(review.locator('body')).toHaveAttribute('data-feed','public');
     await expect(review.locator('#details-panel')).toBeHidden();
     await expect(review.locator('body')).toHaveAttribute('data-basemap','ready',{timeout:45000});
     await review.evaluate(()=>document.fonts.ready);
     await expect(review.locator('body')).toHaveAttribute('data-camera','idle',{timeout:15000});
     const baseline=await review.screenshot({fullPage:true});
-    await review.locator('#about-open').click();
+    const openAbout=async()=>{if(width<=600)await review.locator('#menu-toggle').click();await review.locator('#about-open').click();};
+    await openAbout();
     await review.waitForFunction(()=>document.querySelector('.world-photo img').naturalWidth>0);
     const clip=await review.evaluate(()=>{
       const top=Math.ceil(document.querySelector('.map-tools').getBoundingClientRect().bottom)+42;
@@ -207,7 +211,7 @@ try{
     const colors=new Set();for(let i=0;i<before.length;i+=3)colors.add(before.slice(i,i+3).join(','));
     assert(colors.size>8,`${name}: map did not paint varied geography before About`);
     for(let cycle=0;cycle<2;cycle++){
-      if(cycle)await review.locator('#about-open').click();
+      if(cycle)await openAbout();
       const after=await mapPixels(clip,review);assert.equal(after.length,before.length);
       const difference=after.reduce((sum,value,i)=>sum+Math.abs(value-before[i]),0)/after.length;
       assert(difference<2,`${name}: About erased or changed uncovered geography (mean RGB difference ${difference.toFixed(2)})`);
@@ -228,8 +232,8 @@ try{
   await expect(page.locator('#map')).toBeFocused();
   const fitScale=await page.locator('#map-scale').textContent();
   await page.locator('#map').press('ArrowRight');
-  await expect(page.locator('#selection-title')).toHaveText(/^Cell /);
-  await expect(page.locator('#selection-details')).toContainText('Size');
+  await expect(page.locator('#selection-title')).not.toHaveText('Choose a place');
+  await expect(page.locator('#selection-details')).toContainText('World X / Z');
   await expect(page.locator('#cell-panel')).not.toContainText(/Minecraft check|unverified|Pending|Queued|Not recorded/);
   const selected=await page.locator('#selection-title').textContent();
   await page.getByRole('button',{name:'Zoom in',exact:true}).click();
@@ -237,10 +241,10 @@ try{
   await page.getByRole('button',{name:'Refresh snapshot'}).click();
   await expect(page.locator('#selection-title')).toHaveText(selected);
   await expect(page.getByRole('button',{name:'Zoom out',exact:true})).toBeEnabled();
+  await page.locator('#map').press('Escape');
+  await expect(page.locator('#selection-title')).toHaveText('Choose a place');
   await page.getByRole('button',{name:'Fit the map'}).click();
   await expect(page.locator('#map-scale')).toHaveText(fitScale);
-  await page.locator('#map').press('Escape');
-  await expect(page.locator('#selection-title')).toHaveText('Choose a cell');
   console.log('Keyboard inspection, zoom, fit, and refresh persistence passed');
 
   await page.locator('#places-menu').evaluate(el=>el.open=true);
@@ -248,26 +252,20 @@ try{
   await page.locator('#place-elmhurst').click();
   // Elmhurst entered the published record with the 2026-11-11 recovery; before that it was absent.
   // A place off the Chicago map is answered like a search for it.
-  await expect(page.locator('#mapnote, #search-status').filter({hasText:/Elmhurst/}).first()).toBeVisible();
-  if(!(await page.locator('#mapnote').textContent()).includes('Elmhurst · cell'))await expect(page.locator('#clear-selection')).toBeHidden();
-  else await expect(page.locator('#clear-selection')).toBeVisible();
+  await expect(page.locator('#selection-title, #search-status').filter({hasText:/Elmhurst/}).first()).toBeVisible();
   await page.locator('#places-menu').evaluate(el=>el.open=true);
   await page.locator('#place-chicago').click();
   await expect(page.locator('#selection-details')).toContainText('41.');
   await expect(page.locator('body')).toHaveAttribute('data-camera','idle',{timeout:15000});
-  await expect(page.locator('#mapnote')).not.toContainText('Elmhurst');
-  const centerCell=await page.locator('#selection-title').textContent();
-  await page.getByRole('button',{name:'Clear selection'}).click();
+  await expect(page.locator('#selection-title')).toHaveText('Chicago');
+  const centerCell=await page.locator('#selection-details').textContent();
+  await page.getByRole('button',{name:'Close details'}).click();
   const mapBox=await page.locator('#basemap').boundingBox();
   await page.locator('#basemap').click({position:{x:mapBox.width/2,y:mapBox.height/2}});
-  await expect(page.locator('#selection-title')).toHaveText(centerCell);
+  await expect(page.locator('#selection-details')).toHaveText(centerCell);
   await capture('chicago-selected');
-  await page.getByRole('button',{name:'Clear selection'}).click();
+  await page.getByRole('button',{name:'Close details'}).click();
   await page.getByRole('button',{name:'Fit the map'}).click();
-  await page.locator('#layer-appearance').click();
-  await expect(page.locator('#mapnote')).toContainText('12 cells with surface detail');
-  await expect(page.locator('#legend-source-label')).toHaveText('Awaiting detail');
-  await capture('surface-detail');
   await expect(page.locator('#detail-count')).toHaveText(/Detail:\s*none ≈40\s*low ≈10,043\s*high 0\s*hand 0/);
   await page.locator('#layer-detail').click();
   await expect(page.locator('#layer-detail')).toHaveAttribute('aria-pressed','true');
@@ -276,7 +274,7 @@ try{
   await page.locator('#places-menu summary').click();
   await page.locator('#place-chicago').click();
   await expect(page.locator('#selection-details')).toContainText(/Detail(low|not checked yet)/);
-  await page.getByRole('button',{name:'Clear selection'}).click();
+  await page.getByRole('button',{name:'Close details'}).click();
   await page.locator('#layer-build').click();
   await page.locator('#about-open').click();
   await page.waitForFunction(()=>document.querySelector('.world-photo img').naturalWidth>0);
@@ -286,8 +284,8 @@ try{
   const html=await page.content();
   for(const retired of ['earthcraft-oakbrook','earthcraft-minecraft-world','Oakbrook'])assert(!html.includes(retired),`page still mentions ${retired}`);
   await capture('about');
-  await page.locator('#tab-world').click();
-  console.log('Geographic shortcuts, appearance coverage, About copy and single dataset link passed');
+  await page.getByRole('button',{name:'Close details'}).click();
+  console.log('Geographic shortcuts, detail levels, About copy and single dataset link passed');
 
   // Address search beyond the Chicago map: Nominatim finds it, the atlas lookup says whether its tile is built.
   const search=await context.newPage();
@@ -379,21 +377,21 @@ try{
   await capture('disconnected');
   await page.reload();
   await expect(page.locator('#warning')).toContainText('Check your connection');
-  await expect(page.locator('#phase')).toHaveText('Map unavailable');
+  await expect(page.locator('#map-title')).toHaveText('Map unavailable');
   await expect(page.getByRole('button',{name:'Zoom in',exact:true})).toBeDisabled();
   await expect(page.locator('#mapwrap')).toHaveAttribute('aria-busy','false');
   await expect(page.getByRole('button',{name:'Refresh snapshot'})).toBeEnabled();
   await capture('unavailable');
   await page.unroute('**/progress/earth.json');
   await page.getByRole('button',{name:'Refresh snapshot'}).click();
-  await expect(page.locator('#connection')).toHaveText('Published snapshot');
+  await expect(page.locator('body')).toHaveAttribute('data-feed','public');
   await expect(page.locator('#warning')).toBeHidden();
   console.log('Disconnected map, initial failure, and retry passed');
 
   await page.route('**/progress/earth.json',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({...snapshot,cells:[]})}));
   await page.getByRole('button',{name:'Refresh snapshot'}).click();
   await expect(page.locator('#map-title')).toHaveText('No cells recorded');
-  await expect(page.locator('#selection-title')).toHaveText('Choose a cell');
+  await expect(page.locator('#selection-title')).toHaveText('Choose a place');
   await expect(page.locator('#map-scale')).toBeEmpty();
   await capture('empty');
   console.log('Empty record passed');
@@ -402,10 +400,10 @@ try{
   const offlineErrors=[];offline.on('pageerror',error=>offlineErrors.push(error.message));
   await offline.route('https://tiles.openfreemap.org/**',route=>route.abort());
   await offline.goto(url);
-  await expect(offline.locator('#connection')).toHaveText('Published snapshot');
+  await expect(offline.locator('body')).toHaveAttribute('data-feed','public');
   await expect(offline.locator('#basemap-state')).toContainText('Street map unavailable');
   await offline.locator('#map').press('ArrowRight');
-  await expect(offline.locator('#selection-details')).toBeVisible();
+  await expect(offline.locator('#selection-coords')).toBeVisible();
   await expect(offline.getByRole('button',{name:'Zoom in',exact:true})).toBeEnabled();
   await offline.screenshot({path:resolve(root,'test-results/basemap-offline.png')});
   assert.deepEqual(offlineErrors,[],'Basemap failure broke cell inspection');
@@ -418,15 +416,15 @@ try{
     HTMLCanvasElement.prototype.getContext=function(type,...args){return String(type).startsWith('webgl')?null:original.call(this,type,...args);};
   });
   await noWebGL.goto(url);
-  await expect(noWebGL.locator('#connection')).toHaveText('Published snapshot');
+  await expect(noWebGL.locator('body')).toHaveAttribute('data-feed','public');
   await expect(noWebGL.locator('body')).toHaveAttribute('data-map','grid');
   await expect(noWebGL.locator('#basemap-state')).toContainText('Showing the generation grid');
-  await noWebGL.locator('#layer-appearance').click();
-  await expect(noWebGL.locator('#legend-finished-label')).toHaveText('Surface detail added');
+  await noWebGL.locator('#layer-detail').click();
+  await expect(noWebGL.locator('#legend-finished')).toBeHidden();
   await noWebGL.locator('#map').press('ArrowRight');
-  await expect(noWebGL.locator('#selection-details')).toBeVisible();
+  await expect(noWebGL.locator('#selection-coords')).toBeVisible();
   await noWebGL.close();
-  console.log('WebGL fallback preserves the generation and appearance views');
+  console.log('WebGL fallback preserves the generation and detail views');
 
   // Expected snapshot failures appear in Chromium's console; other errors do not.
   assert.deepEqual(problems.filter(message=>!message.includes('503 (Service Unavailable)')),[],'Unexpected browser errors');
