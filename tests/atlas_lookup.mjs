@@ -43,9 +43,9 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   assert.equal(href.pathname,'/earthcraft/blocks.html');
   assert.equal(href.searchParams.get('base'),`${HUB}/datasets/${shardRepo(2)}/resolve/main/${folder}/region/`);
   assert.equal(href.searchParams.get('layout'),'flat-auto');
-  // The whole tile: its middle block, radius 16 (32 x 32 chunks).
-  assert.equal(href.searchParams.get('block'),`${at.tile.tx*512+256},${at.tile.tz*512+256}`);
-  assert.equal(href.searchParams.get('radius'),'16');
+  // Exactly the tile: its north-west block and 512 m side (32 x 32 chunks, the square the map outlines).
+  assert.equal(href.searchParams.get('area'),`${at.tile.tx*512},${at.tile.tz*512},512`);
+  assert.equal(href.searchParams.get('radius'),null);
   assert.match(describe(result,'Wrigley Field'),/is built/);
   // Shards are found once per reader.
   await lookupTile(lon,lat,reader);
@@ -103,7 +103,7 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
   assert.equal(found.repo,BASE_REPO);
   const href=new URL(found.href,'https://example.org/earthcraft/');
   assert.equal(href.searchParams.get('base'),`${HUB}/datasets/${BASE_REPO}/resolve/main/tiles/v2/-52_-1/region/`);
-  assert.equal(href.searchParams.get('block'),'-26368,-256');
+  assert.equal(href.searchParams.get('area'),'-26624,-512,512');
   assert.equal(href.searchParams.get('layout'),'flat-auto');
   assert.equal(describe(found,'Elmhurst'),'Elmhurst is built.');
   assert.ok(!log.some(line=>line.includes('/tiles/atlas/')),'the atlas is read only when no frame tile is published');

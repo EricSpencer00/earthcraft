@@ -4,9 +4,9 @@ import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
 import {CHICAGO,LAKE} from './layers.mjs?v=layers-1';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-8';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-9';
 import {pageInverse} from './atlas.mjs?v=atlas-3';
-import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-4';
+import {loadProgress,extent,sentence} from './atlas-progress.mjs?v=progress-5';
 import {buildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-4';
 
 const $=id=>document.getElementById(id);
@@ -295,28 +295,27 @@ function previewAtlasTile(result,lng,lat,name){
   details.hidden=false;$('cell').hidden=true;$('clear-selection').hidden=false;
   $('cell-blocks').href=result.href;$('cell-actions').hidden=false;document.querySelector('.viewer-link').href=result.href;
   setPanel(true,'cell');
-  // The folder holds only this tile's 512 m: keep the 5 × 5 chunk excerpt inside it so a click near an edge is not cut off.
-  const inside=(v,t)=>Math.min(t*512+479,Math.max(t*512+32,Math.floor(v)));
-  drawCell(token,{x:inside(located.x,located.tile.tx),z:inside(located.z,located.tile.tz),base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto'});
+  // The whole tile, as the viewer link opens it.
+  drawCell(token,{area:[located.tile.tx*512,located.tile.tz*512,512],base:resolveUrl(repo,`${located.root}/${located.tile.id}/region/`),layout:'flat-auto'});
 }
-// The details panel's 3D view of the blocks around x/z. window.__earthcraftPreview reports each outcome (as
+// The details panel's 3D view of a cell or tile (area), or of the blocks around x/z. window.__earthcraftPreview reports each outcome (as
 // blocks.html reports window.__earthcraftRender) so browser checks can tell a drawn view from a blank one.
 let cellPreview=null,cellToken=0;
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=whole-3');
+  cellPreview??=import('./cell-preview.mjs?v=area-1');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){
-  const view=$('cell-view'),status=$('cell-view-status'),report=result=>{window.__earthcraftPreview={...result,x:options.x,z:options.z,base:options.base||null};};
+  const view=$('cell-view'),status=$('cell-view-status'),report=result=>{window.__earthcraftPreview={...result,x:options.x,z:options.z,area:options.area||null,base:options.base||null};};
   view.hidden=false;view.dataset.state='loading';status.textContent='Loading blocks…';report({status:'loading'});
   showCell($('cell-canvas'),options).then(result=>{
     if(token!==cellToken||result.status==='aborted')return;
     view.dataset.state=result.status;report(result);
-    status.textContent=result.status==='empty'?empty:'Drag to turn · scroll or pinch to zoom.';
+    status.textContent=result.status==='empty'?empty:'';
   }).catch(error=>{
     if(token!==cellToken)return;console.warn(error);
     view.dataset.state='error';report({status:'error',error:String(error?.message||error)});
-    status.textContent='The 3D view could not be drawn here. Use Explore in Minecraft viewer.';
+    status.textContent='The 3D view could not be drawn here. Use Open in 3D viewer.';
   });
 }
 function showAtlasPages(){
@@ -651,9 +650,8 @@ $('build-start').onclick=async()=>{
     $('build-lede').textContent='Only you can see this.';
     $('build-privacy').textContent=`Adding it publishes it with ${builtTile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
     $('build-send').hidden=false;$('build-send').disabled=false;$('build-more').hidden=true;$('build-result').hidden=false;
-    // The whole tile, the same square the map outlines: radius 16 around its middle chunk covers all 32x32.
-    const [x,z]=[located.tile.tx*512+256,located.tile.tz*512+256];
-    showCell($('build-preview'),{x,z,radius:16,...localSource(built.files)}).catch(error=>console.warn(error));
+    // The whole tile, the same square the map outlines.
+    showCell($('build-preview'),{area:[located.tile.tx*512,located.tile.tz*512,512],...localSource(built.files)}).catch(error=>console.warn(error));
   }catch(error){step(at,'failed',error.message);$('build-start').hidden=false;$('build-start').textContent='Try again';}
   finally{building=false;$('build-close').disabled=false;}
 };
@@ -1237,12 +1235,12 @@ function renderSelection(){
   details.hidden=false;
   if(code<0||code===0&&atlas.image){$('cell').hidden=false;$('cell').textContent='Not built yet.';return;}
   $('cell').hidden=true;
-  const cx=Math.floor(blockX+size/2),cz=Math.floor(blockZ+size/2),radius=Math.max(1,Math.min(8,Math.ceil(size/32)));
-  const source=blockSource(selectedIndex);
+  // The viewer and the preview load exactly the square the map outlines, by the numbers shown above.
+  const source=blockSource(selectedIndex),area=[blockX,blockZ,size];
   const tile=source?`&base=${encodeURIComponent(source.base)}&layout=${source.layout}`:'';
-  $('cell-blocks').href=`./blocks.html?block=${cx},${cz}&radius=${radius}${tile}`;$('cell-actions').hidden=false;
+  $('cell-blocks').href=`./blocks.html?area=${area.join(',')}${tile}`;$('cell-actions').hidden=false;
   document.querySelector('.viewer-link').href=$('cell-blocks').href;
-  drawCell(token,{x:cx,z:cz,...(source||{})},'Not built yet.');
+  drawCell(token,{area,...(source||{})},'Not built yet.');
 }
 
 function clearSelection(){

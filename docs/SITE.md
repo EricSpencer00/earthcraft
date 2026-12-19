@@ -9,7 +9,7 @@ fonts are vendored under `dashboard/assets/`.
 
 - `index.html` — the map. It shows which 256 m cells are built, queued or
   detailed, from `progress/world.json` and `progress/status.json`. Pick a cell
-  and choose **View blocks in 3D**.
+  and choose **Open in 3D viewer**.
 - `blocks.html` — the 3D block viewer. It reads region files straight from the
   dataset with HTTP Range requests and decodes the chunks in the browser.
   Block colours come from `block-colors.mjs`; no Minecraft textures are used.
@@ -40,7 +40,7 @@ The search box on the map takes a place, a street address or `latitude, longitud
    (`dashboard/atlas.mjs` is a port of `scripts/global_projection.py`, checked against it
    by `tests/atlas.mjs` and `tests/test_atlas_fixture.py`). It asks the Hub whether the
    tile's `tile.json` is in any shard, newest first. A built tile gets an
-   **Open this tile in 3D** link. Otherwise the ledger and the page plan say whether
+   **Open in 3D viewer** link. Otherwise the ledger and the page plan say whether
    the tile is open water, deferred, on the page being built now, failed, or on a page
    not reached yet.
 
@@ -48,7 +48,8 @@ Viewer URL options:
 
 | Option | Meaning |
 | --- | --- |
-| `chunk=cx,cz` (or `block=x,z`, `region=X,Z`) | Where to look. |
+| `area=X,Z,size` | Exactly this square of blocks: north-west corner X, Z and side in metres, the numbers the map shows for a cell or tile. The map, search and previews link this way. |
+| `chunk=cx,cz` (or `block=x,z`, `region=X,Z`) | Where to look, with `radius`. |
 | `radius` | Chunks around the centre, 0–8 (default 3). |
 | `view` | `orbit`, `iso`, `top` or `street`. |
 | `revision` | Dataset commit to read (default: the pinned one; `main` for latest). |

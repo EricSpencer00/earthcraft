@@ -1,6 +1,7 @@
 // 3D chunk viewer: reads Anvil region files over HTTP Range (anvil.mjs), meshes
 // them (chunk-mesh.mjs) and draws with the vendored three.js build.
 // blocks.html?base=<…/world/region/>&chunk=cx,cz&radius=r&view=orbit|iso|top|street&yaw=deg
+// area=X,Z,size (blocks, as the map gives a cell or tile) loads exactly that square instead of chunk and radius.
 // qa=1 adds a fixed-size, chrome-free deterministic capture that sets window.__earthcraftRender.
 import * as THREE from './assets/vendor/three/three.module.min.js';
 import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-1';
@@ -23,14 +24,20 @@ export const tileBase=id=>`https://huggingface.co/datasets/${HF_REPO}/resolve/ma
 export function parseViewerParams(search,href=globalThis.location?.href||'http://localhost/'){
   const q=new URLSearchParams(search),pair=name=>{const v=q.get(name);if(v===null||v==='')return null;const parts=v.split(',').map(s=>s.trim());if(parts.length!==2||!parts.every(s=>/^-?\d{1,8}$/.test(s)))throw Error(`${name} must be two integers, such as ${name}=2,2.`);return parts.map(Number);};
   const number=(name,lo,hi)=>{const v=q.get(name);if(v===null||v==='')return null;const n=Number(v);if(!Number.isFinite(n))throw Error(name+' must be a number.');return Math.max(lo,Math.min(hi,n));};
-  const featured=!['base','revision','layout','region','chunk','block'].some(name=>q.get(name));
+  const featured=!['base','revision','layout','region','chunk','block','area'].some(name=>q.get(name));
   const revision=q.get('revision')||PINNED_REVISION,custom=featured?tileBase(FEATURED.tile):q.get('base');
   const base=custom?new URL(custom,href).href:hfRegionBase(revision);
   const layout=featured?'flat-auto':q.get('layout')||'bucketed';
   if(!['bucketed','flat','flat-packed','flat-auto','lake'].includes(layout))throw Error('Unknown region layout.');
-  const region=pair('region'),chunk=pair('chunk'),block=pair('block');
-  let center;
-  if(chunk){
+  const region=pair('region'),chunk=pair('chunk'),block=pair('block'),areaText=q.get('area');
+  let center,area=null;
+  if(areaText){
+    const parts=areaText.split(',').map(s=>s.trim());
+    if(parts.length!==3||!parts.every(s=>/^-?\d{1,8}$/.test(s))||Number(parts[2])<1)throw Error('area must be block X, block Z and a size, such as area=-65280,-1536,256.');
+    area=areaWindow(parts.map(Number));
+  }
+  if(area)center=windowCenter(area);
+  else if(chunk){
     center=chunk;
     // chunk is absolute; a 0–31 pair outside the named region is read as an offset inside it.
     if(region&&(chunk[0]>>5!==region[0]||chunk[1]>>5!==region[1])&&chunk.every(v=>v>=0&&v<32))center=[region[0]*32+chunk[0],region[1]*32+chunk[1]];
@@ -40,12 +47,29 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
   const qa=q.get('qa')==='1',viewName=q.get('view'),view=VIEWS.includes(viewName)?viewName:featured?FEATURED.view:qa?'iso':'orbit';
   const radius=Math.round(number('radius',0,MAX_RADIUS)??(featured?FEATURED.radius:qa?2:3)),floor=number('floor',MIN_Y,MAX_Y);
   const yaw=number('yaw',-3600,3600)??(featured&&view===FEATURED.view?FEATURED.yaw:DEFAULT_YAW[view]);
-  return {base,layout,custom:!!custom,revision,center,block,radius,view,yaw,pitch:number('pitch',-89,90),
+  return {base,layout,custom:!!custom,revision,center,block,radius,area,view,yaw,pitch:number('pitch',-89,90),
     width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor)};
 }
-export function spiral([cx,cz],radius){
-  const out=[];for(let dz=-radius;dz<=radius;dz++)for(let dx=-radius;dx<=radius;dx++)out.push([cx+dx,cz+dz]);
-  return out.sort((a,b)=>Math.hypot(a[0]-cx,a[1]-cz)-Math.hypot(b[0]-cx,b[1]-cz)||a[1]-b[1]||a[0]-b[0]);
+// A window is a square of chunks: its north-west chunk x, z and its side n.
+export const radiusWindow=([cx,cz],radius)=>({x:cx-radius,z:cz-radius,n:2*radius+1});
+// The chunks a block square covers, as the map names a cell or tile: X, Z of its north-west corner and its size.
+export function areaWindow([bx,bz,size]){
+  const x=Math.floor(bx/16),z=Math.floor(bz/16),n=Math.max(Math.ceil((bx+size)/16)-x,Math.ceil((bz+size)/16)-z);
+  if(n>2*MAX_RADIUS+1)throw Error(`area covers at most ${(2*MAX_RADIUS+1)*16} blocks a side.`);
+  return {x,z,n};
+}
+export const windowCenter=w=>[w.x+(w.n>>1),w.z+(w.n>>1)];
+// Every chunk in the window, nearest its middle first.
+export function windowChunks({x,z,n}){
+  const mx=x+(n-1)/2,mz=z+(n-1)/2,out=[];
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++)out.push([x+i,z+j]);
+  return out.sort((a,b)=>Math.hypot(a[0]-mx,a[1]-mz)-Math.hypot(b[0]-mx,b[1]-mz)||a[1]-b[1]||a[0]-b[0]);
+}
+export const spiral=(center,radius)=>windowChunks(radiusWindow(center,radius));
+// Viewer bounds of a window, relative to its centre chunk's corner (the mesh origin).
+export function windowBounds(w,floorY,top){
+  const [cx,cz]=windowCenter(w);
+  return [new THREE.Vector3((w.x-cx)*16,floorY,(w.z-cz)*16),new THREE.Vector3((w.x+w.n-cx)*16,top,(w.z+w.n-cz)*16)];
 }
 // Cut-away floor: a few blocks below the low (2nd percentile) surface of loaded columns.
 export function autoFloor(world){
@@ -245,7 +269,7 @@ export function installBlocksPage(doc=document){
   }
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('viewer-status').textContent='The graphics context was lost. Reload the page to draw the blocks again.';});
   const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES}),registry=new BlockRegistry();
-  let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,floor:params.floor,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
+  let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
   viewer.setView(params.view,{yaw:params.yaw,pitch:params.pitch??DEFAULT_PITCH[params.view]});
   const setStatus=text=>{$('viewer-status').textContent=text;};
   const regionName=([rx,rz])=>client.url(rx,rz).split('/').pop();
@@ -265,19 +289,20 @@ export function installBlocksPage(doc=document){
   function onTap(x,y){pinned=viewer.pick(world,x,y,state);viewer.showHighlight(pinned,state.originX,state.originZ);$('readout-block').textContent=pinned?'Selected '+describe(pinned):'No block under the pointer';canvas.focus({preventScroll:true});}
 
   function drawCoverage(){
-    const c=$('coverage'),r=state.radius,n=2*r+1,cell=Math.max(4,Math.floor(204/n)),ctx=c.getContext('2d');c.width=c.height=n*cell;
+    const c=$('coverage'),w=state.win,n=w.n,cell=Math.max(4,Math.floor(204/n)),ctx=c.getContext('2d');c.width=c.height=n*cell;
     ctx.fillStyle='#f4f5f3';ctx.fillRect(0,0,c.width,c.height);const counts={loaded:0,absent:0,'no-region':0,error:0,pending:0};
-    for(let dz=-r;dz<=r;dz++)for(let dx=-r;dx<=r;dx++){
-      const s=state.statuses.get((state.center[0]+dx)+','+(state.center[1]+dz))||'pending',x=(dx+r)*cell,y=(dz+r)*cell;counts[s]=(counts[s]||0)+1;
+    for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+      const s=state.statuses.get((w.x+i)+','+(w.z+j))||'pending',x=i*cell,y=j*cell;counts[s]=(counts[s]||0)+1;
       if(s==='no-region'){ctx.fillStyle='#ffffff';ctx.fillRect(x,y,cell,cell);ctx.strokeStyle='#8b9890';ctx.lineWidth=1;ctx.beginPath();for(let i=-cell;i<cell;i+=4){ctx.moveTo(x+Math.max(0,i),y+Math.max(0,-i));ctx.lineTo(x+Math.min(cell,i+cell),y+Math.min(cell,cell-i));}ctx.stroke();}
       else{ctx.fillStyle=COVER[s];ctx.fillRect(x,y,cell,cell);}
       ctx.strokeStyle='#ffffff';ctx.lineWidth=1;ctx.strokeRect(x+.5,y+.5,cell-1,cell-1);
     }
-    ctx.strokeStyle='#26332c';ctx.lineWidth=2;ctx.strokeRect(r*cell+1,r*cell+1,cell-2,cell-2);
+    ctx.strokeStyle='#26332c';ctx.lineWidth=2;ctx.strokeRect((state.center[0]-w.x)*cell+1,(state.center[1]-w.z)*cell+1,cell-2,cell-2);
     const summary=`${fmt(n*n)} chunks requested: ${fmt(counts.loaded)} loaded, ${fmt(counts.absent)} not stored, ${fmt(counts['no-region'])} without a region file, ${fmt(counts.error)} unreadable${counts.pending?', '+fmt(counts.pending)+' reading':''}.`;
     $('coverage-summary').textContent=summary;c.setAttribute('aria-label','Chunk coverage grid, north up. '+summary);return counts;
   }
-  $('coverage').addEventListener('click',e=>{const c=$('coverage'),rect=c.getBoundingClientRect(),n=2*state.radius+1,dx=Math.floor((e.clientX-rect.left)/rect.width*n)-state.radius,dz=Math.floor((e.clientY-rect.top)/rect.height*n)-state.radius;if(dx||dz)load([state.center[0]+dx,state.center[1]+dz],state.radius);});
+  // Selecting a square moves the same window so that square is its centre.
+  $('coverage').addEventListener('click',e=>{const c=$('coverage'),rect=c.getBoundingClientRect(),w=state.win,i=Math.floor((e.clientX-rect.left)/rect.width*w.n),j=Math.floor((e.clientY-rect.top)/rect.height*w.n),dx=w.x+i-state.center[0],dz=w.z+j-state.center[1];if(dx||dz)load({...w,x:w.x+dx,z:w.z+dz},{area:state.area});});
 
   function streetEye(){
     // Stand at street level in the most open spot near the centre of the chosen chunk.
@@ -291,7 +316,7 @@ export function installBlocksPage(doc=document){
   }
   function contentPoints(){
     // Column tops on a 4-block stride plus the floor corners, for tight orthographic framing.
-    const out=[],r=state.radius,x0=(state.center[0]-r)*16,z0=(state.center[1]-r)*16,n=(2*r+1)*16;
+    const out=[],x0=state.win.x*16,z0=state.win.z*16,n=state.win.n*16;
     for(let z=0;z<=n;z+=4)for(let x=0;x<=n;x+=4){const t=world.top(x0+Math.min(x,n-1),z0+Math.min(z,n-1));if(t!==null)out.push(x0+x-state.originX,t+1,z0+z-state.originZ);}
     for(const c of world.chunks.values())if(c.sections.size)for(const [x,z] of [[0,0],[16,0],[0,16],[16,16]])out.push(c.cx*16+x-state.originX,state.floorY,c.cz*16+z-state.originZ);
     return out;
@@ -302,7 +327,9 @@ export function installBlocksPage(doc=document){
     if(reframe)viewer.frame(view==='street'?streetEye():null,contentPoints());viewer.requestRender();syncUrl();
   }
   function syncUrl(){
-    if(params.qa)return;const q=new URLSearchParams();q.set('chunk',state.center.join(','));q.set('radius',String(state.radius));q.set('view',viewer.view);
+    if(params.qa)return;const q=new URLSearchParams(),w=state.win;
+    if(state.area)q.set('area',[w.x*16,w.z*16,w.n*16].join(','));else{q.set('chunk',state.center.join(','));q.set('radius',String(state.radius));}
+    q.set('view',viewer.view);
     if(params.custom)q.set('base',params.base);else if(params.revision!==PINNED_REVISION)q.set('revision',params.revision);
     if(params.layout!=='bucketed')q.set('layout',params.layout);
     history.replaceState(null,'','?'+q.toString());
@@ -315,25 +342,28 @@ export function installBlocksPage(doc=document){
   }
   async function mesh(signal,{reframe=false}={}){
     viewer.clearChunks();viewer.showHighlight(null);pinned=null;let blocks=0,faces=0,i=0;
-    const r=state.radius;let top=state.floorY+8;for(const c of world.chunks.values())for(const t of c.tops)if(t+1>top)top=t+1;
-    viewer.bounds.set(new THREE.Vector3(-r*16,state.floorY,-r*16),new THREE.Vector3((r+1)*16,top,(r+1)*16));
+    let top=state.floorY+8;for(const c of world.chunks.values())for(const t of c.tops)if(t+1>top)top=t+1;
+    viewer.bounds.set(...windowBounds(state.win,state.floorY,top));
     if(reframe)viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());  // chunks appear at their final size
-    for(const [cx,cz] of spiral(state.center,r)){
+    for(const [cx,cz] of windowChunks(state.win)){
       if(!world.get(cx,cz))continue;
       const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});blocks+=m.blocks;faces+=m.faces;viewer.setChunk(cx+','+cz,m);
       if(++i%12===0&&!params.qa){viewer.requestRender();await nextFrame();if(signal?.aborted)return null;}
     }
     return {blocks,faces};
   }
-  async function load(center,radius,{reframe=true,floor=null}={}){
+  // The square in the map's terms: its north-west block X, Z and its size in metres.
+  const place=()=>{const w=state.win;return `X ${fmt(w.x*16)}, Z ${fmt(w.z*16)} · ${fmt(w.n*16)} × ${fmt(w.n*16)} m`;};
+  async function load(win,{reframe=true,floor=null,area=false}={}){
     session?.abort();const controller=new AbortController(),signal=controller.signal;session=controller;
-    state={...state,center,radius,floor,originX:center[0]*16,originZ:center[1]*16,statuses:new Map(),errors:[]};
+    const center=windowCenter(win),radius=win.n>>1;
+    state={...state,win,area,center,radius,floor,originX:center[0]*16,originZ:center[1]*16,statuses:new Map(),errors:[]};
     $('goto-x').value=String(center[0]);$('goto-z').value=String(center[1]);$('goto-radius').value=String(radius);
     if(![...$('goto-radius').options].some(o=>o.value===String(radius))){const o=doc.createElement('option');o.value=o.textContent=String(radius);$('goto-radius').append(o);$('goto-radius').value=String(radius);}
-    const coords=spiral(center,radius),regions=[...new Map(coords.map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()];
+    const coords=windowChunks(win),regions=[...new Map(coords.map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()];
     for(const c of coords)state.statuses.set(c.join(','),'pending');drawCoverage();syncUrl();
     wrap.setAttribute('aria-busy','true');report({status:'loading'});
-    setStatus(`Reading ${fmt(coords.length)} chunks around chunk ${center[0]}, ${center[1]} from ${regions.map(regionName).join(', ')}…`);
+    setStatus(`Reading ${fmt(coords.length)} chunks at ${place()} from ${regions.map(regionName).join(', ')}…`);
     world=new BlockWorld(registry);let drawn=0;
     try{
       await client.loadChunks(coords,{signal,onChunk(r){
@@ -348,14 +378,14 @@ export function installBlocksPage(doc=document){
       const result=await mesh(signal,{reframe});if(!result||signal.aborted)return;
       stats(result.blocks,result.faces,regions);
       const missing=counts.absent+counts['no-region'];
-      let message=counts.loaded?`Showing ${fmt(counts.loaded)} of ${fmt(coords.length)} chunks around chunk ${center[0]}, ${center[1]} · ${fmt(result.blocks)} blocks above Y ${state.floorY}.`:counts['no-region']===coords.length?`No region file at this source covers chunk ${center[0]}, ${center[1]}.`:`No stored chunks around chunk ${center[0]}, ${center[1]}.`;
+      let message=counts.loaded?`${place()} · ${fmt(counts.loaded)} of ${fmt(coords.length)} chunks · ${fmt(result.blocks)} blocks above Y ${state.floorY}.`:counts['no-region']===coords.length?`No region file at this source covers ${place()}.`:`No stored chunks at ${place()}.`;
       if(missing&&counts.loaded)message+=` ${fmt(missing)} not stored.`;
       if(state.errors.length)message+=` ${fmt(state.errors.length)} could not be read (${state.errors[0]}).`;
       setStatus(message);wrap.setAttribute('aria-busy','false');
       viewer.renderNow();if(params.qa){await nextFrame();await nextFrame();}
       if(signal.aborted)return;
       report({status:counts.loaded===0&&state.errors.length?'error':'done',chunks_requested:coords.length,chunks_loaded:counts.loaded,blocks:result.blocks,faces:result.faces,missing,errors:state.errors.length,
-        error:state.errors[0]||null,floor_y:state.floorY,view:viewer.view,yaw:viewer.yaw,pitch:viewer.pitch,center_chunk:center,radius,regions:regions.map(regionName),base:params.base,requests:client.stats.requests,bytes:client.stats.bytes,unknown_blocks:[...registry.unknown]});
+        error:state.errors[0]||null,floor_y:state.floorY,view:viewer.view,yaw:viewer.yaw,pitch:viewer.pitch,center_chunk:center,radius,window:win,regions:regions.map(regionName),base:params.base,requests:client.stats.requests,bytes:client.stats.bytes,unknown_blocks:[...registry.unknown]});
     }catch(error){
       if(signal.aborted)return;
       const message=error?.message||String(error);setStatus('The blocks could not be read: '+message);wrap.setAttribute('aria-busy','false');drawCoverage();
@@ -371,13 +401,13 @@ export function installBlocksPage(doc=document){
     return false;
   }});
   for(const b of doc.querySelectorAll('.view-switch button'))b.onclick=()=>setView(b.dataset.view);
-  $('goto').addEventListener('submit',e=>{e.preventDefault();const x=Number($('goto-x').value),z=Number($('goto-z').value);if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)){setStatus('Enter whole-number chunk coordinates.');return;}load([x,z],Number($('goto-radius').value));});
-  $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<MIN_Y||y>MAX_Y){setStatus(`Enter a whole-number Y between ${MIN_Y} and ${MAX_Y}.`);return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(spiral(state.center,state.radius).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
+  $('goto').addEventListener('submit',e=>{e.preventDefault();const x=Number($('goto-x').value),z=Number($('goto-z').value);if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)){setStatus('Enter whole-number chunk coordinates.');return;}load(radiusWindow([x,z],Number($('goto-radius').value)));});
+  $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<MIN_Y||y>MAX_Y){setStatus(`Enter a whole-number Y between ${MIN_Y} and ${MAX_Y}.`);return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(windowChunks(state.win).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
   const setPanel=open=>{doc.body.dataset.panel=open?'open':'closed';$('panel-toggle').setAttribute('aria-expanded',String(open));};
   $('panel-toggle').onclick=()=>setPanel(doc.body.dataset.panel!=='open');$('panel-close').onclick=()=>{setPanel(false);$('panel-toggle').focus();};
   setPanel(false);
   doc.body.dataset.view=params.view;for(const b of doc.querySelectorAll('.view-switch button'))b.setAttribute('aria-pressed',String(b.dataset.view===params.view));
-  load(params.center,params.radius,{floor:params.floor});
+  load(state.win,{floor:params.floor,area:state.area});
   return {viewer,load,get world(){return world;},get state(){return state;}};
 }
 

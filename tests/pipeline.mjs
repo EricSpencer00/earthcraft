@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {publications,pace,activePage,tileSource,ageLabel,publishedTileCount,tileFolders,atlasTiles,feedUrl} from '../dashboard/pipeline.mjs';
 import {RegionClient} from '../dashboard/anvil.mjs';
-import {parseViewerParams,autoFloor,MIN_Y} from '../dashboard/chunk-viewer.mjs';
+import {parseViewerParams,autoFloor,MIN_Y,areaWindow,windowChunks,windowCenter,spiral} from '../dashboard/chunk-viewer.mjs';
 
 const revision='a'.repeat(40),date='2026-10-18T12:00:00Z';
 const batches=publications([
@@ -68,6 +68,19 @@ assert.equal(autoFloor(world(Array(256).fill(-313))),-317);
 assert.equal(autoFloor(world(Array(256).fill(70))),66);
 assert.equal(autoFloor(world(Array(256).fill(-32768))),-64);
 assert.equal(parseViewerParams('?floor=-400').floor,-400);
+// A map cell (256 m) is exactly 16 x 16 chunks, a tile 32 x 32: never the 17 x 17 a centre and radius give.
+{
+  const cell=parseViewerParams('?area=-65280,-1536,256&base=/r/&layout=flat-auto');
+  assert.deepEqual(cell.area,{x:-4080,z:-96,n:16});assert.deepEqual(cell.center,[-4072,-88]);
+  const chunks=windowChunks(cell.area);assert.equal(chunks.length,256);
+  assert.deepEqual([Math.min(...chunks.map(c=>c[0])),Math.max(...chunks.map(c=>c[0]))],[-4080,-4065]);
+  assert.deepEqual([Math.min(...chunks.map(c=>c[1])),Math.max(...chunks.map(c=>c[1]))],[-96,-81]);
+  assert.deepEqual(areaWindow([12288,3584,512]),{x:768,z:224,n:32});
+  assert.deepEqual(windowCenter(areaWindow([0,0,16])),[0,0]);
+  assert.equal(spiral([2,2],1).length,9);
+  assert.throws(()=>parseViewerParams('?area=1,2'),/area must be/);
+  assert.throws(()=>parseViewerParams('?area=0,0,1024'),/at most/);
+}
 assert.equal(parseViewerParams('?floor=-9999').floor,MIN_Y);
 
 // Earth commits name their page root, so the tile folder needs no ledger guess.
