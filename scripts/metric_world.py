@@ -8,6 +8,7 @@ import copy
 import io
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import zlib
@@ -36,6 +37,7 @@ from geometry_layers import TOPOLOGY_SUPPORT_DEPTH, geometry_layer_masks, suppor
 import regional_cache
 import atlas_canopy
 import atlas_colour
+import roof_shapes
 
 ROOT = Path(__file__).resolve().parents[1]
 PALETTE = ['air', 'bedrock', 'stone', 'dirt', 'grass_block', 'sand', 'water',
@@ -46,10 +48,48 @@ PALETTE += list(atlas_canopy.BLOCKS)  # canopy trees; a key may carry block stat
 BLOCK = {name: i for i, name in enumerate(PALETTE)}
 LEAF_CODES = [BLOCK[key] for key in atlas_canopy.LEAVES]
 OUTPUT_FREE_SPACE_RESERVE = 20 * 1024**3
+# Sloped roofs from roof:shape (issue #158). Off unless EARTHCRAFT_ROOF_SHAPES=1: turning it on changes
+# finished pages' look, so the switch goes on together with the page model version bump.
+ROOF_SHAPES_ENV = 'EARTHCRAFT_ROOF_SHAPES'
+DEFAULT_ROOF_HEIGHT_M = 3.0  # a sloped roof:shape without roof:height: about one storey
 
 
-def paint_building(volume, ground, bottom, building, wall, cap):
-    """Clip estimated geometry to this slab and keep it above local terrain."""
+def roof_shapes_enabled():
+    return os.environ.get(ROOF_SHAPES_ENV) == '1'
+
+
+def shaped_roof(mask, tags, bottom, min_height, height, low, high):
+    """Per-cell roof top y and shell floor y of a sloped roof, or None for a flat one.
+
+    `height` is the total height (OSM: roof included), so the eave sits roof:height below it and
+    the roof rises from the eave by roof_shapes.roof_tops. Outside the mask both grids hold `low`."""
+    shape = tags.get('roof:shape')
+    if shape not in roof_shapes.SHAPES or shape == 'flat':
+        return None
+    roof_height = metres(tags.get('roof:height', '')) if 'roof:height' in tags else DEFAULT_ROOF_HEIGHT_M
+    if roof_height is None or roof_height <= 0:
+        return None
+    roof_height = min(roof_height, height - min_height)
+    eave = bottom + height - roof_height
+    tops = np.nan_to_num(roof_shapes.roof_tops(mask, shape, roof_height), nan=0.0)
+    roof_y = np.clip(np.ceil(eave + tops).astype(np.int64) - 1, low, high).astype(np.int32)
+    roof_y[~mask] = low
+    eave_y = min(high, max(low, math.ceil(eave) - 1))
+    floor = roof_shell_floor(roof_y, mask, np.full(mask.shape, eave_y - 1, np.int32)).astype(np.int32)
+    floor[~mask] = low
+    return roof_y, floor
+
+
+def building_top(building):
+    """Top y of a building per cell of its mask (a grid), or its flat roof y (an int)."""
+    return building['roof_y'] if 'roof_y' in building else building['high']
+
+
+def paint_building(volume, ground, bottom, building, wall, cap, roof=None):
+    """Clip estimated geometry to this slab and keep it above local terrain.
+
+    `roof`, when given, is (top y, shell floor y) per cell of this slab for a sloped roof:
+    walls rise to the roof line and the roof is a shell from its floor to its top."""
     low = max(bottom, building['low'])
     high = min(bottom + volume.shape[0] - 1, building['high'])
     if high < low:
@@ -57,6 +97,12 @@ def paint_building(volume, ground, bottom, building, wall, cap):
     levels = np.arange(low, high + 1)[:, None, None]
     selected = wall[None, :, :] & (levels > ground)
     slab = volume[low - bottom:high - bottom + 1]
+    if roof is not None:
+        top, floor = roof
+        slab[selected & (levels <= top)] = building['block']
+        shell = cap[None, :, :] & (levels > ground) & (levels >= floor) & (levels <= top)
+        slab[shell] = building.get('roof_block', building['block'])
+        return
     slab[selected] = building['block']
     roof = building['high']
     if bottom <= roof < bottom + volume.shape[0]:
@@ -180,7 +226,8 @@ def select_spawn_cell(ground, footprint_union, surface, water_code, buildings=()
     surface_top = np.asarray(ground,dtype=np.int32).copy()
     for building in buildings:
         mask = building['mask']
-        surface_top[mask] = np.maximum(surface_top[mask], int(building['high']))
+        top = building_top(building)
+        surface_top[mask] = np.maximum(surface_top[mask], top[mask] if 'roof_y' in building else int(top))
     if point_cells is not None and len(point_cells):
         np.maximum.at(surface_top,(point_cells[:,2],point_cells[:,0]),point_cells[:,1])
     # County footprints can legitimately cover every dry metre of a lake-edge
@@ -351,6 +398,11 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             material = 'stone_bricks'
         buildings.append({'id':way['id'],'mask':mask,'wall':wall,'low':low,'high':high,'block':BLOCK[material],
                           'height':height,'ground_assumption':'median sampled terrain over footprint'})
+        # Sloped roofs only on plain extruded shells; scanned surfaces and points keep their own tops.
+        if surface_source is None and point_source is None and roof_shapes_enabled():
+            shaped = shaped_roof(mask, tags, bottom, min_height, height, low, high)
+            if shaped is not None:
+                buildings[-1].update(roof_y=shaped[0], roof_floor=shaped[1], roof_shape=tags['roof:shape'])
     # The county's measured footprint/height source replaces the incomplete OSM
     # extrusion layer, rather than overlaying incompatible building volumes.
     county=json.loads((source/'cook-buildings-2022.json').read_text())
@@ -700,7 +752,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                 for b in local_buildings:
                     mask,wall=b['mask'][zs,xs],b['wall'][zs,xs]
                     if mask.any():
-                        paint_building(volume, g, chunk_bottom, b, wall, mask)
+                        roof = (b['roof_y'][zs,xs], b['roof_floor'][zs,xs]) if 'roof_y' in b else None
+                        paint_building(volume, g, chunk_bottom, b, wall, mask, roof)
             if local_points is not None:
                 volume[local_points[:,1]-chunk_bottom, local_points[:,2]%16, local_points[:,0]%16] = BLOCK['stone_bricks']
             # Route appearance only onto occupied building cells; never fill gaps.
@@ -796,7 +849,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         report['limitations'].append(atlas_colour.LIMITATION)
     (destination/'earthcraft.json').write_text(json.dumps(report,indent=2))
     if osm_geometry:
-        report['buildings']=[{'osm_way':b['id'],'height_m':b['height'],'base_y':b['low'],'roof_y':b['high']} for b in buildings]
+        report['buildings']=[{'osm_way':b['id'],'height_m':b['height'],'base_y':b['low'],'roof_y':b['high'],
+                              **({'roof_shape':b['roof_shape']} if 'roof_shape' in b else {})} for b in buildings]
         report['building_geometry']='Mapped explicit-height OSM shells; not scanned building surfaces'
         if presentation:
             report['building_geometry'] = 'Mapped OSM footprints with observed heights or explicitly estimated presentation heights; not scanned surfaces'
@@ -827,7 +881,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             mask = (b['mask'] if lidar_report is None else b['mask'] & ~observed)
             if point_cells is not None and lidar_report is None:
                 continue
-            mapped_top[mask]=np.maximum(mapped_top[mask],b['high'])
+            top=b['roof_y'][mask] if 'roof_y' in b else b['high']
+            mapped_top[mask]=np.maximum(mapped_top[mask],top)
             mapped_mask|=mask
         if lidar_report is not None:
             mapped_top[roof_mask] = roof_top[roof_mask]
