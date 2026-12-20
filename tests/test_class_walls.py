@@ -53,3 +53,27 @@ class ClassWallTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WallColourTests(unittest.TestCase):
+    def test_switch_is_off_by_default(self):
+        from metric_world import WALL_COLOUR_ENV, wall_colour_enabled
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(WALL_COLOUR_ENV, None)
+            self.assertFalse(wall_colour_enabled())
+
+    def test_switch_off_keeps_the_default_wall(self):
+        from metric_world import WALL_COLOUR_ENV, wall_block
+        with patch.dict(os.environ, {WALL_COLOUR_ENV: '0'}):
+            self.assertEqual(wall_block(1, 7, False), 1)
+
+    def test_switch_on_takes_the_roof_block_for_unmapped_buildings(self):
+        from metric_world import WALL_COLOUR_ENV, wall_block
+        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1'}):
+            self.assertEqual(wall_block(1, 7, False), 7)
+
+    def test_mapped_material_and_missing_roof_colour_keep_the_default(self):
+        from metric_world import WALL_COLOUR_ENV, wall_block
+        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1'}):
+            self.assertEqual(wall_block(1, 7, True), 1)
+            self.assertEqual(wall_block(1, None, False), 1)

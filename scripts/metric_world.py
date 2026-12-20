@@ -86,6 +86,24 @@ def class_walls_enabled():
     return os.environ.get(CLASS_WALLS_ENV) == '1'
 
 
+# Wall colour from the building's own observed colour (issue #158, step 1 continued). With
+# EARTHCRAFT_WALL_COLOUR=1, a building with no mapped building:material takes the block its Sentinel-2
+# roof colour gives. Off by default: it changes the look of finished pages, like the other switches.
+WALL_COLOUR_ENV = 'EARTHCRAFT_WALL_COLOUR'
+
+
+def wall_colour_enabled():
+    return os.environ.get(WALL_COLOUR_ENV) == '1'
+
+
+def wall_block(default_block, roof_block, mapped):
+    """The wall block id: the building's observed roof block when the wall-colour switch is on and no
+    material is mapped, else the default block."""
+    if roof_block is None or mapped or not wall_colour_enabled():
+        return default_block
+    return roof_block
+
+
 def wall_material(tags):
     """The wall block name for one building: its mapped building:material, else stone_bricks, or with
     the class switch on, the block for its building class (a class not listed keeps stone_bricks)."""
@@ -452,6 +470,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         wall = mask & ~interior
         material = wall_material(tags)
         buildings.append({'id':way['id'],'mask':mask,'wall':wall,'low':low,'high':high,'block':BLOCK[material],
+                          'mapped':'building:material' in tags,
                           'height':height,'ground_assumption':'median sampled terrain over footprint'})
         # Sloped roofs only on plain extruded shells; scanned surfaces and points keep their own tops.
         if surface_source is None and point_source is None and roof_shapes_enabled():
@@ -571,6 +590,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             block, _ = atlas_colour.roof_block(colour[0], colour[1], b['mask'], palette)
             if block is not None:
                 b['roof_block'] = BLOCK[block]
+                b['block'] = wall_block(b['block'], b['roof_block'], b.get('mapped', True))
                 coloured += 1
                 roof_cells += int(b['mask'].sum())
         colour_receipt.update(roof_coloured_buildings=coloured, roof_coloured_cells=roof_cells,
