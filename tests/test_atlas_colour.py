@@ -54,7 +54,32 @@ class Compose(unittest.TestCase):
         self.assertFalse(count.any())
 
 
+def _assets(**hrefs):
+    """A STAC item's assets: every band and the scene classification, with an href each unless overridden."""
+    names = ('scl', 'red', 'green', 'blue')
+    return {name: {'href': hrefs.get(name, f'https://example.test/{name}.tif')} for name in names}
+
+
 class Search(unittest.TestCase):
+    def test_a_scene_whose_needed_asset_has_no_href_is_skipped(self):
+        features = [{'id': 'NO_SCL', 'properties': {'eo:cloud_cover': 0}, 'assets': _assets(scl='')},
+                    {'id': 'NO_BLUE', 'properties': {'eo:cloud_cover': 1}, 'assets': {
+                        k: v for k, v in _assets().items() if k != 'blue'}},
+                    {'id': 'OK', 'properties': {'eo:cloud_cover': 5}, 'assets': _assets()}]
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def opener(request, timeout):
+            return Response(json.dumps({'features': features}).encode())
+        import datetime
+        items = atlas_colour.search((-46.7, -23.6, -46.6, -23.5), today=datetime.date(2026, 12, 18), opener=opener)
+        self.assertEqual([item['id'] for item in items], ['OK'])
+
     def test_the_query_asks_for_the_clearest_scenes_over_the_box(self):
         sent = {}
 
@@ -67,7 +92,8 @@ class Search(unittest.TestCase):
 
         def opener(request, timeout):
             sent.update(json.loads(request.data), url=request.full_url)
-            features = [{'id': f'S{i}', 'properties': {'eo:cloud_cover': c}} for i, c in enumerate([9, 1, 5])]
+            features = [{'id': f'S{i}', 'properties': {'eo:cloud_cover': c}, 'assets': _assets()}
+                        for i, c in enumerate([9, 1, 5])]
             return Response(json.dumps({'features': features}).encode())
         import datetime
         items = atlas_colour.search((-46.7, -23.6, -46.6, -23.5), today=datetime.date(2026, 12, 18), opener=opener)
