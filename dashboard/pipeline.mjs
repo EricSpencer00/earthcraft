@@ -1,6 +1,7 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
 import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-11';
+import {archiveFetch} from './atlas-range.mjs';
 import {CHICAGO,EARTH,COMMIT} from './layers.mjs?v=layers-2';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
@@ -131,7 +132,11 @@ export function installPipeline(doc=document){
       try{
         preview??=await import('./cell-preview.mjs?v=area-2');
         if(generation!==drawGeneration)return;
-        const result=await preview.showCell($('tile-canvas'),{...source,radius:2});
+        // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
+        const [rx,rz]=source.tile.split('_');
+        const fetch=source.archive?.layout==='v4'&&source.layout==='flat-packed'?archiveFetch({url:source.archive.url,member:`${source.tile}/region/r.${rx}.${rz}.mcp`,
+          matches:url=>new URL(url,globalThis.location?.href).pathname.endsWith(`/region/r.${rx}.${rz}.mcp`)}):undefined;
+        const result=await preview.showCell($('tile-canvas'),{...source,radius:2,fetch});
         if(generation!==drawGeneration)return;
         text('preview-status',result.status==='done'?'80 × 80 m excerpt · drag to turn · scroll to zoom':result.status==='empty'?'This excerpt has no stored chunks. Open the tile to explore another area.':'Preview interrupted.');
       }catch{if(generation===drawGeneration){text('preview-status','The block preview could not load. Tile details and source receipts are still available.');$('preview-retry').hidden=false;}}
@@ -163,6 +168,8 @@ export function installPipeline(doc=document){
         if(!folder)throw Error('The latest tile could not be found in the dataset.');
         const manifest=await json(`${root(repo)}/resolve/${latest.revision}/${folder}/tile.json`,512*1024);
         current=tileSource(manifest,latest,tile,{repo,folder});shown=latest.revision;
+        // Atlas tiles in a finished page's v4 part (null when none): the preview reads them from there.
+        current.archive=folder.startsWith(`${EARTH}/`)?await reader.tilePart(folder):null;
         text('published-tiles','Checking');
         const atlas=folder.startsWith(`${EARTH}/`)&&ledger?atlasTiles(ledger.data):null;
         if(atlas){
