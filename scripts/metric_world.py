@@ -96,11 +96,21 @@ def wall_colour_enabled():
     return os.environ.get(WALL_COLOUR_ENV) == '1'
 
 
-def wall_block(default_block, roof_block, mapped):
+WALL_SHADE_ENV = 'EARTHCRAFT_WALL_SHADE'
+
+
+def wall_shade_enabled():
+    return os.environ.get(WALL_SHADE_ENV) == '1'
+
+
+def wall_block(default_block, roof_block, mapped, shaded_block=None):
     """The wall block id: the building's observed roof block when the wall-colour switch is on and no
-    material is mapped, else the default block."""
+    material is mapped, else the default block. With the wall-shade switch on too, the wall takes the
+    darker shaded block instead, so it does not match its roof."""
     if roof_block is None or mapped or not wall_colour_enabled():
         return default_block
+    if shaded_block is not None and wall_shade_enabled():
+        return shaded_block
     return roof_block
 
 
@@ -587,10 +597,11 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         from material_router import texture_colors
         palette, coloured, roof_cells = texture_colors(), 0, 0
         for b in buildings:
-            block, _ = atlas_colour.roof_block(colour[0], colour[1], b['mask'], palette)
+            block, median = atlas_colour.roof_block(colour[0], colour[1], b['mask'], palette)
             if block is not None:
                 b['roof_block'] = BLOCK[block]
-                b['block'] = wall_block(b['block'], b['roof_block'], b.get('mapped', True))
+                shaded = BLOCK[atlas_colour.wall_shade_block(median, palette)] if wall_shade_enabled() else None
+                b['block'] = wall_block(b['block'], b['roof_block'], b.get('mapped', True), shaded)
                 coloured += 1
                 roof_cells += int(b['mask'].sum())
         colour_receipt.update(roof_coloured_buildings=coloured, roof_coloured_cells=roof_cells,
