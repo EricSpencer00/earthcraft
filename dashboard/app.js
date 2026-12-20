@@ -8,7 +8,7 @@ import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=l
 import {pageInverse,locate} from './atlas.mjs?v=atlas-5';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
 import {loadProgress,extent,tour,ago} from './atlas-progress.mjs?v=progress-8';
-import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-6';
+import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-7';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -730,6 +730,8 @@ function openBuildCard(build){
   if(geoMap&&located){const [lng,lat]=build.lonlat;mapMoved=true;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
 }
 function closeBuildCard(){if(building)return;pendingBuild=null;$('build-card').hidden=true;showTarget(null);}
+let liveModule=null;
+const liveView=()=>liveModule??=import('./build-live.mjs?v=live-1');
 function buildSteps(names){
   const list=$('build-steps');list.replaceChildren(...names.map(name=>{const li=document.createElement('li');li.textContent=name;li.append(document.createElement('small'));return li;}));
   return (index,state,note='')=>{const li=list.children[index];if(!li)return;li.dataset.state=state;li.querySelector('small').textContent=note;};
@@ -762,7 +764,22 @@ $('build-start').onclick=async()=>{
       located=result.located;step(0,'done');at=1;
     }
     step(at,'active','Starting…');
-    const built=await buildTile({page:located.id,tile:located.tile.id},text=>step(at,'active',text));
+    // The tile takes shape on screen as the generator makes each layer (build-live.mjs).
+    const canvas=$('build-live'),notes={ground:'Laying the ground',buildings:m=>`Raising ${number(m.count)} buildings`,trees:'Planting trees',
+      chunks:m=>`Writing chunks · ${number(m.done)} of ${number(m.total)}`};
+    let live=null,shown=false;
+    const onStage=message=>{
+      if(!shown){shown=true;canvas.hidden=false;}
+      live??=liveView().then(module=>module.liveBuild(canvas)).catch(error=>{console.warn(error);canvas.hidden=true;return null;});
+      live.then(view=>view?.stage(message));
+      const note=notes[message.name];if(note)step(at,'active',typeof note==='function'?note(message.meta):note);
+    };
+    let built;
+    try{
+      built=await buildTile({page:located.id,tile:located.tile.id,onStage},text=>step(at,'active',text));
+      // Let the last layers finish appearing before the finished blocks replace them (at most 8 s).
+      if(live)await Promise.race([live.then(view=>view?.settled()),new Promise(resolve=>setTimeout(resolve,8000))]);
+    }finally{live?.then(view=>view?.dispose());canvas.hidden=true;}
     step(at,'done',`${number(built.summary.chunks)} chunks`);
     builtTile={located,name,simple:isSimple(built.files)};
     $('build-title').textContent=name;

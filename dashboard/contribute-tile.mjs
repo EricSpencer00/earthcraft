@@ -2,7 +2,7 @@
 // Adding it to the world sends only the tile's name: the gateway (gateway/README.md) has a runner rebuild
 // it from public inputs among random decoy tiles of its page, so no blocks leave the browser.
 export const GATEWAY_URL='https://ericspencer.us/earthcraft/api';  // gateway/ (Cloudflare Worker on the site's zone)
-export const WORKER_URL='./tile-worker.mjs?v=tile-worker-1';
+export const WORKER_URL='./tile-worker.mjs?v=tile-worker-2';
 // Which tiles a visitor may build: the page is planned (its plan and map index are published) and the
 // tile is in the plan but not on the dataset; or the page is not planned yet and the gateway can have
 // it planned first (requestPlan).
@@ -24,11 +24,13 @@ export async function requestPlan({page,lonlat,gateway=GATEWAY_URL,fetch:fetcher
 }
 
 let worker=null;
-export function buildTile({page,tile,revision='site'},onProgress=()=>{},makeWorker=()=>new Worker(WORKER_URL,{type:'module'})){
+// onStage gets the tile as it takes shape ({name, meta, bytes}: ground, buildings, trees, chunks).
+export function buildTile({page,tile,revision='site',onStage=()=>{}},onProgress=()=>{},makeWorker=()=>new Worker(WORKER_URL,{type:'module'})){
   worker??=makeWorker();
   return new Promise((resolve,reject)=>{
     worker.onmessage=({data})=>{
       if(data.type==='progress')onProgress(data.text);
+      else if(data.type==='stage')onStage(data);
       else if(data.type==='done')resolve(data);
       else if(data.type==='error')reject(Error(data.message));
     };

@@ -4,7 +4,8 @@
 // (.github/workflows/browser-build.yml). Nothing here holds a token or writes to the dataset.
 //
 // Messages in:  {page, tile, revision}
-// Messages out: {type:'progress', text}, {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message}
+// Messages out: {type:'progress', text}, {type:'stage', name, meta, bytes} (the tile taking shape: ground, buildings,
+// trees, chunks; browser_build.watcher), {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message}
 export const PYODIDE_VERSION='314.0.8';
 export const PYODIDE_URL=`https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','micropip'];
@@ -57,17 +58,26 @@ self.onmessage=async({data})=>{
     progress(`Building tile ${data.tile} of page ${data.page}…`);
     py.globals.set('page',String(data.page));py.globals.set('tile',String(data.tile));
     py.globals.set('revision',String(data.revision||'browser'));
+    py.globals.set('stage',(name,meta,data)=>{
+      // to_js hands over a typed array; copy it out of the WebAssembly heap before transferring it.
+      const bytes=ArrayBuffer.isView(data)?new Uint8Array(data):data?.toJs?data.toJs():new Uint8Array(0);data?.destroy?.();
+      post({type:'stage',name,meta:JSON.parse(meta),bytes},[bytes.buffer]);
+    });
     py.globals.set('report',text=>{
       try{const event=JSON.parse(text);const phase=PHASES[event.event]||PHASES[event.name];if(phase)progress(phase);}catch{}
     });
     const result=py.runPython(`
 import json, shutil
 from pathlib import Path
+from pyodide.ffi import to_js
 def log(text, **_):
     report(str(text))
+def send(name, meta, data):
+    stage(name, json.dumps(meta), to_js(memoryview(bytes(data))) if data else None)
 shutil.rmtree('/work', ignore_errors=True)
 package = browser_build.build_tile(page, tile, '/work', '/cache', revision=revision,
-                                   palette_path='/earthcraft/texture-palette.json', log=log)
+                                   palette_path='/earthcraft/texture-palette.json', log=log,
+                                   watch=browser_build.watcher(send))
 files = browser_build.package_files(package)
 region = next(name for name in files if name.endswith('.mcp'))
 json.dumps({'names': sorted(files), 'bytes': package.bytes, **browser_build.chunk_summary(files[region])})

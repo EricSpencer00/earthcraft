@@ -24,12 +24,28 @@ try{
   const started=Date.now();
   const result=await tab.evaluate(async ({page,tile})=>{
     const {buildTile}=await import(new URL('./contribute-tile.mjs',location.href).href);
-    const steps=[];
-    const built=await buildTile({page,tile,revision:'ci'},text=>{steps.push(text);console.log(text);});
-    return {summary:built.summary,steps,names:Object.keys(built.files),bytes:Object.values(built.files).map(b=>b.length)};
+    const steps=[],stages=[];
+    // The live view (build-live.mjs) draws each layer as the generator sends it.
+    const canvas=Object.assign(document.createElement('canvas'),{id:'live'});canvas.style.cssText='position:fixed;inset:0;width:800px;height:500px;z-index:9';
+    document.body.append(canvas);
+    const view=(await import(new URL('./build-live.mjs',location.href).href)).liveBuild(canvas);
+    const onStage=message=>{stages.push({name:message.name,meta:{...message.meta,palette:undefined},bytes:message.bytes.length,at:performance.now()});view.stage(message);};
+    const built=await buildTile({page,tile,revision:'ci',onStage},text=>{steps.push(text);console.log(text);});
+    return {summary:built.summary,steps,stages,names:Object.keys(built.files),bytes:Object.values(built.files).map(b=>b.length)};
   },{page,tile});
   console.log(JSON.stringify({...result.summary,seconds:(Date.now()-started)/1000,names:result.names,bytes:result.bytes}));
   assert.equal(result.summary.chunks_sha256,expected,'the browser-built chunks differ from the published tile');
+  // The live view saw the ground first, then buildings and trees when the tile has them, then every chunk written.
+  const names=result.stages.map(stage=>stage.name),ground=result.stages[0];
+  console.log(JSON.stringify(result.stages.filter(stage=>stage.name!=='chunks')));
+  assert.equal(names[0],'ground','the ground comes first');
+  assert.equal(ground.meta.size*ground.meta.cell,512,'the ground covers the whole tile');
+  assert.equal(ground.bytes,ground.meta.size**2*5);
+  assert.deepEqual(names.filter(name=>name!=='chunks'),['ground','buildings','trees'].filter(name=>names.includes(name)));
+  const last=result.stages.at(-1);
+  assert.ok(last.name==='chunks'&&last.meta.done===last.meta.total,'every chunk written is reported');
+  await tab.waitForTimeout(2500);  // the last layer finishes appearing
+  await tab.locator('#live').screenshot({path:'out/live-build.png'});
   assert.deepEqual(result.names.toSorted(),['earthcraft.json','receipts/geometry.json','receipts/sources.json',
     `region/r.${tile.replace('_','.')}.mcp`,'tile.json']);
   console.log('Tile worker build in Chromium matches the published tile');

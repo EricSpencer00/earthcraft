@@ -14,6 +14,11 @@ fonts are vendored under `dashboard/assets/`.
   page outlines the 512 m tile under the pointer; a click opens it in the details
   panel, titled with the nearest place name on the street map, with **Open in 3D**.
   `nav.mjs` folds the nav on every page into a Menu button under 600 px.
+  When a visitor builds a tile in their browser, the build card draws it as the
+  generator makes it (`build-live.mjs`): the ground is laid, buildings rise, trees
+  appear, then a line follows the chunks being written. Each layer is the
+  generator's own data, sent by `metric_world.observe` through
+  `browser_build.watcher` and the tile worker; the finished blocks replace it.
 - `blocks.html` — the 3D block viewer. It reads region files straight from the
   dataset with HTTP Range requests and decodes the chunks in the browser.
   Block colours come from `block-colors.mjs`; no Minecraft textures are used.

@@ -254,6 +254,7 @@ jobs:
           npx playwright install --with-deps chromium
           mkdir -p site/py
           cp dashboard/*.html dashboard/*.js dashboard/*.mjs dashboard/*.css site/
+          mkdir -p site/assets/vendor && cp -r dashboard/assets/vendor/three site/assets/vendor/
           python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip
           cp dashboard/py/texture-palette.json site/py/texture-palette.json
           expected=$(python -c "import json; print([json.loads(l) for l in open('out/published.txt') if l.startswith('{\"region')][0]['chunks_sha256'])")
