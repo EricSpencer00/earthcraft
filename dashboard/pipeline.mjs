@@ -70,6 +70,15 @@ export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=
   return {base,layout:query.get('layout'),href:`./blocks.html?${query}`,x:x*512+256,z:z*512+256,tile};
 }
 
+// The tile's 3D viewer link, pointed at its v4 part when it has one (issue #157): the viewer reads this tile's
+// region from the part and every other region from the v3 folder in `base`. Other sources are returned as they are.
+export function withArchive(source,archive){
+  if(archive?.layout!=='v4'||source.layout!=='flat-packed')return source;
+  const q=new URLSearchParams(new URL(source.href,'http://localhost').search);
+  q.set('part',archive.url);q.set('tile',source.tile);
+  return {...source,href:`./blocks.html?${q}`};
+}
+
 async function jsonPage(url,limit=2*1024*1024){
   const response=await fetch(url,{cache:'no-cache',credentials:'omit',signal:AbortSignal.timeout(20000)});
   if(!response.ok){response.body?.cancel().catch(()=>{});throw Error(`Feed request failed (${response.status}).`);}
@@ -130,7 +139,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=area-2');
+        preview??=await import('./cell-preview.mjs?v=part-1');
         if(generation!==drawGeneration)return;
         // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
         const [rx,rz]=source.tile.split('_');
@@ -170,6 +179,7 @@ export function installPipeline(doc=document){
         current=tileSource(manifest,latest,tile,{repo,folder});shown=latest.revision;
         // Atlas tiles in a finished page's v4 part (null when none): the preview reads them from there.
         current.archive=folder.startsWith(`${EARTH}/`)?await reader.tilePart(folder):null;
+        current=withArchive(current,current.archive);
         text('published-tiles','Checking');
         const atlas=folder.startsWith(`${EARTH}/`)&&ledger?atlasTiles(ledger.data):null;
         if(atlas){
