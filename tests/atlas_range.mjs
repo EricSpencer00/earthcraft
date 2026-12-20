@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {zipMember,crc32} from '../dashboard/atlas-range.mjs';
+import {zipMember,crc32,archiveFetch} from '../dashboard/atlas-range.mjs';
 
 // A stored ZIP written by Python's zipfile (ZIP_STORED): members 20_1/tile.json, 20_1/region/r.20.1.mcp
 // (bytes 0..63) and 21_1/tile.json. Embedding it keeps the reader checked against real writer output.
@@ -70,5 +70,31 @@ await assert.rejects(zipMember({fetch:server(ZIP,{ranges:false}),url:URL_ZIP,nam
 
 // Not a ZIP at all
 await assert.rejects(zipMember({fetch:server(new Uint8Array(100)),url:URL_ZIP,name:'x'}),/end record/);
+
+// archiveFetch answers a tile's region request from its member, sliced by each Range, with a 206 the region reader accepts
+{
+  const seen=[];
+  const router=async(url,init={})=>{
+    if(url===URL_ZIP)return server(ZIP)(url,init);
+    seen.push(url);
+    return new Response('v3 bytes',{status:200});
+  };
+  const region='https://example.test/v3/20_1/region/r.20.1.mcp';
+  const fetchRegion=archiveFetch({fetch:router,url:URL_ZIP,member:'20_1/region/r.20.1.mcp',matches:u=>u.endsWith('/region/r.20.1.mcp')});
+  const part=await fetchRegion(region,{headers:{Range:'bytes=4-9'}});
+  assert.equal(part.status,206);
+  assert.equal(part.headers.get('content-range'),'bytes 4-9/64');
+  assert.deepEqual(Array.from(new Uint8Array(await part.arrayBuffer())),[4,5,6,7,8,9]);
+  const tail=await fetchRegion(region,{headers:{Range:'bytes=60-'}});
+  assert.deepEqual(Array.from(new Uint8Array(await tail.arrayBuffer())),[60,61,62,63]);
+  const past=await fetchRegion(region,{headers:{Range:'bytes=64-70'}});
+  assert.equal(past.status,416);
+  // Other URLs, and a tile whose member is absent, go to the v3 fetch unchanged
+  const other=await fetchRegion('https://example.test/v3/20_1/tile.json',{headers:{Range:'bytes=0-3'}});
+  assert.equal(await other.text(),'v3 bytes');
+  const absent=archiveFetch({fetch:router,url:URL_ZIP,member:'22_1/region/r.20.1.mcp',matches:u=>u.endsWith('/region/r.20.1.mcp')});
+  assert.equal(await (await absent(region,{headers:{Range:'bytes=0-3'}})).text(),'v3 bytes');
+  assert.deepEqual(seen,['https://example.test/v3/20_1/tile.json',region]);
+}
 
 console.log('atlas_range: ok');

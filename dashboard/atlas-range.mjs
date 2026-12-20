@@ -70,6 +70,26 @@ export async function zipMember({fetch:fetcher=(...a)=>globalThis.fetch(...a),ur
   return data;
 }
 
+// A fetch for the region reader that answers one tile's region from its v4 part (issue #157). A request whose
+// URL `matches` is answered from the stored member `member` of the archive at `url`: the member is read once
+// (zipMember), then each Range is sliced from it. Every other request goes to `fetch` unchanged, and so does
+// every request when the member cannot be read (missing, damaged, not stored), so callers keep the v3 folder.
+export function archiveFetch({fetch:fetcher=(...a)=>globalThis.fetch(...a),url,member,matches}){
+  let read=null;
+  return async(target,init={})=>{
+    if(!matches(String(target)))return fetcher(target,init);
+    read??=zipMember({fetch:fetcher,url,name:member}).catch(()=>null);
+    const data=await read;
+    if(!data)return fetcher(target,init);
+    const range=/^bytes=(\d+)-(\d*)$/.exec(init.headers?.Range||'');
+    if(!range)return new Response(data,{status:200});
+    const start=Number(range[1]);
+    if(start>=data.length)return new Response(null,{status:416,headers:{'Content-Range':`bytes */${data.length}`}});
+    const end=Math.min(range[2]===''?data.length-1:Number(range[2]),data.length-1);
+    return new Response(data.slice(start,end+1),{status:206,headers:{'Content-Range':`bytes ${start}-${end}/${data.length}`}});
+  };
+}
+
 // The archive's length from one ranged request for its last byte (Content-Range carries the total).
 async function sizeOf(fetcher,url){
   const response=await fetcher(url,{headers:{Range:'bytes=-1'},credentials:'omit',cache:'no-cache'});
