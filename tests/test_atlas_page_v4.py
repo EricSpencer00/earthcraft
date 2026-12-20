@@ -280,16 +280,16 @@ class ArchiveCommandTests(unittest.TestCase):
         self.address = atlas.address_for(*SF)
         self.dataset = FakeDataset(self.address, fixture_tiles())
         self.plan = {'tiles': [{'id': '3_4'}, {'id': '12_4'}]}
-        self.work = Path(self.tmp.name) / 'work'
+        self.work = (Path(self.tmp.name) / 'work').resolve()
 
     def archive(self, ledger_state, plan):
         root = atlas_page.page_root(self.address)
         ledger = {'pages': {self.address.id: {'state': ledger_state}}} if ledger_state else {'pages': {}}
         published = {atlas_page.LEDGER: ledger, f'{root}/plan.json': plan}
-        commits = []
+        commits, self.events = [], []
 
         def publish(src, dest, **_):
-            self.assertTrue(str(src).startswith(str(self.work)))
+            self.assertTrue(Path(src).resolve().is_relative_to(self.work), src)
             commits.append((dest, sorted(p.name for p in Path(src).iterdir())))
         with mock.patch.object(atlas_page, 'reader', return_value=self.dataset), \
                 mock.patch.object(atlas_page, 'read_json', side_effect=lambda _, path: published.get(path)), \
@@ -297,14 +297,14 @@ class ArchiveCommandTests(unittest.TestCase):
                 mock.patch.object(atlas_page, 'save_ledger') as save_ledger, \
                 mock.patch.object(atlas_page, 'BATCH_ARCHIVE_MIN_FREE', 0):
             code = atlas_page.archive_page(SimpleNamespace(page=self.address.id, repo='test/repo', work=self.work),
-                                           log=QUIET)
+                                           log=lambda line, **_: self.events.append(line))
         save_ledger.assert_not_called()
         return code, commits
 
     def test_a_finished_page_publishes_its_parts_then_its_index_and_cleans_up(self):
         code, commits = self.archive('complete', self.plan)
         root = atlas_page.page_archive_root(self.address)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, self.events)
         self.assertEqual(commits, [(root, ['part-00000.zip']), (root, ['index.json'])])
         self.assertFalse(self.work.exists())
 
