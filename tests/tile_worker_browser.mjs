@@ -45,7 +45,7 @@ try{
   const last=result.stages.at(-1);
   assert.ok(last.name==='chunks'&&last.meta.done===last.meta.total,'every chunk written is reported');
   await tab.waitForTimeout(2500);  // the last layer finishes appearing
-  await tab.locator('#live').screenshot({path:'out/live-build.png'});
+  await tab.screenshot({path:'out/live-build.png',clip:{x:0,y:0,width:800,height:500}});  // the view keeps drawing: no element stability wait
   assert.deepEqual(result.names.toSorted(),['earthcraft.json','receipts/geometry.json','receipts/sources.json',
     `region/r.${tile.replace('_','.')}.mcp`,'tile.json']);
   console.log('Tile worker build in Chromium matches the published tile');
