@@ -271,5 +271,57 @@ class RunLoopLayoutTests(unittest.TestCase):
             self.run_one_page({atlas_page.LAYOUT_ENV: 'v9'})
 
 
+class ArchiveCommandTests(unittest.TestCase):
+    """atlas_page.py archive: one finished page's v4 parts from its published v3 tiles, no build."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.address = atlas.address_for(*SF)
+        self.dataset = FakeDataset(self.address, fixture_tiles())
+        self.plan = {'tiles': [{'id': '3_4'}, {'id': '12_4'}]}
+        self.work = Path(self.tmp.name) / 'work'
+
+    def archive(self, ledger_state, plan):
+        root = atlas_page.page_root(self.address)
+        ledger = {'pages': {self.address.id: {'state': ledger_state}}} if ledger_state else {'pages': {}}
+        published = {atlas_page.LEDGER: ledger, f'{root}/plan.json': plan}
+        commits = []
+
+        def publish(src, dest, **_):
+            self.assertTrue(str(src).startswith(str(self.work)))
+            commits.append((dest, sorted(p.name for p in Path(src).iterdir())))
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset), \
+                mock.patch.object(atlas_page, 'read_json', side_effect=lambda _, path: published.get(path)), \
+                mock.patch.object(atlas_page, 'publish', side_effect=publish), \
+                mock.patch.object(atlas_page, 'save_ledger') as save_ledger, \
+                mock.patch.object(atlas_page, 'BATCH_ARCHIVE_MIN_FREE', 0):
+            code = atlas_page.archive_page(SimpleNamespace(page=self.address.id, repo='test/repo', work=self.work),
+                                           log=QUIET)
+        save_ledger.assert_not_called()
+        return code, commits
+
+    def test_a_finished_page_publishes_its_parts_then_its_index_and_cleans_up(self):
+        code, commits = self.archive('complete', self.plan)
+        root = atlas_page.page_archive_root(self.address)
+        self.assertEqual(code, 0)
+        self.assertEqual(commits, [(root, ['part-00000.zip']), (root, ['index.json'])])
+        self.assertFalse(self.work.exists())
+
+    def test_an_unfinished_or_unknown_page_is_refused_before_anything_is_written(self):
+        for state in ('active', None):
+            code, commits = self.archive(state, self.plan)
+            self.assertEqual(code, 2)
+            self.assertEqual(commits, [])
+
+    def test_a_page_without_a_published_plan_is_refused(self):
+        code, commits = self.archive('complete', None)
+        self.assertEqual((code, commits), (2, []))
+
+    def test_the_command_is_on_the_parser(self):
+        args = atlas_page.build_parser().parse_args(['archive', '--page', 'ec1/b0865/c0309'])
+        self.assertEqual((args.command, args.page), ('archive', 'ec1/b0865/c0309'))
+
+
 if __name__ == '__main__':
     unittest.main()
