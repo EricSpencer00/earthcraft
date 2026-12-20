@@ -22,6 +22,8 @@ reversible. Footprints with too few observed columns are left untouched.
 Geometry changes are a separate layer with their own receipt, never mixed into
 the appearance layers.
 """
+import os
+
 import numpy as np
 from scipy import ndimage
 
@@ -73,12 +75,17 @@ def sparse_column(height, footprint, min_height=8.0, max_fill=0.25, min_tall=3):
     footprint = np.asarray(footprint, dtype=bool)
     if not footprint.any():
         return False
-    cells = np.asarray(height, dtype=float)[footprint]
-    cells = cells[~np.isnan(cells)]
+    # A cell with no scan return above ground is open air, so it counts in the denominator as low.
+    cells = np.nan_to_num(np.asarray(height, dtype=float)[footprint], nan=0.0)
     tall = int((cells >= min_height).sum())
     if tall < min_tall:
         return False
     return tall / cells.size <= max_fill
+
+
+def sparse_untagged_enabled():
+    """EARTHCRAFT_SPARSE_OPEN=1 routes untagged sparse footprints to the open-structure path. Off by default."""
+    return os.environ.get('EARTHCRAFT_SPARSE_OPEN') == '1'
 
 
 def closed_volume(top, footprint, ground):
@@ -126,6 +133,10 @@ def regularize(world, footprints, tile, accept, protect, min_cells=8, fragment_m
             continue
         if open_structure(f.get('tags')):
             report['skipped_open_structure'] = report.get('skipped_open_structure', 0) + 1
+            continue
+        if sparse_untagged_enabled() and sparse_column(np.where(mask, top_any - ground, np.nan), mask):
+            # Untagged footprint whose scan column is mostly open: same path as a tagged open structure.
+            report['skipped_sparse_column'] = report.get('skipped_sparse_column', 0) + 1
             continue
         top, coverage = roof_heights(top_any, mask)
         coverages.append(coverage)
