@@ -3,7 +3,7 @@
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
 import {locateAll} from './atlas.mjs?v=atlas-5';
 import {frameForward} from './frame.mjs';
-import {CHICAGO,EARTH_LEDGER} from './layers.mjs?v=layers-2';
+import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-2';
 import {staleParts,lacking,isFull,lidarAt} from './atlas-versions.mjs?v=versions-2';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
@@ -22,6 +22,15 @@ export function locateInFrame(lon,lat){
   if(!Number.isFinite(x)||!Number.isFinite(z)||Math.abs(x)>FRAME_REACH_M||Math.abs(z)>FRAME_REACH_M)return null;
   const tx=Math.floor(x/FRAME_TILE_M),tz=Math.floor(z/FRAME_TILE_M);
   return {frame:true,id:'chicago-frame',root:FRAME_ROOT,x,z,tile:{tx,tz,id:`${tx}_${tz}`}};
+}
+
+// v4 (issue #157): a page's tiles in batch zips EARTH_V4/bBBBB/cCCCC/part-NNNNN.zip, listed by index.json
+// (scripts/atlas_pack.py). v4Folder maps a v3 tile folder to its v4 page root and tile, or null.
+export const V4_INDEX_SCHEMA='earthcraft-atlas-v4-index-1';
+const V3_TILE=new RegExp(`^${EARTH.replace(/[/.]/g,'\\$&')}/(b\\d{4}/c\\d{4})/(-?\\d+_-?\\d+)$`),V4_PART=/^part-\d{5}\.zip$/;
+export function v4Folder(folder){
+  const m=V3_TILE.exec(String(folder));
+  return m?{root:`${EARTH_V4}/${m[1]}`,tile:m[2]}:null;
 }
 
 export const shardRepo=number=>number===1?BASE_REPO:`${BASE_REPO}-shard-${number}`;
@@ -94,7 +103,28 @@ export function atlasReader({fetch:fetcher=(...a)=>globalThis.fetch(...a),timeou
     }
     return out;
   }
-  return {repos,json,tileRepo,tileFolders};
+  // The v4 batch archive holding a tile (v3 folder in), from its page's index.json, or null. A missing or
+  // unreadable index, or a tile it does not list, answers null so callers read v3 as before.
+  async function tilePart(folder){
+    const at=v4Folder(folder);
+    if(!at)return null;
+    try{
+      const index=await json(`${at.root}/index.json`);
+      if(index?.data?.schema!==V4_INDEX_SCHEMA||!Array.isArray(index.data.parts))return null;
+      const part=index.data.parts.find(p=>Array.isArray(p?.tiles)&&p.tiles.includes(at.tile));
+      if(!part||!V4_PART.test(String(part.name)))return null;
+      const path=`${at.root}/${part.name}`;
+      return {layout:'v4',repo:index.repo,path,tile:at.tile,url:resolveUrl(index.repo,path)};
+    }catch{return null;}
+  }
+  // Where a published tile is read from: its v4 part first, else its v3 folder ({layout:'v3',repo,folder}), or null.
+  async function tileSource(folder){
+    const part=await tilePart(folder);
+    if(part)return part;
+    const repo=await tileRepo(folder);
+    return repo?{layout:'v3',repo,folder}:null;
+  }
+  return {repos,json,tileRepo,tileFolders,tilePart,tileSource};
 }
 
 // A viewer link for a published atlas tile: exactly the tile's 512 m square.

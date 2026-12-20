@@ -3,6 +3,7 @@ export const CHICAGO='tiles/v2';
 export const EARTH='tiles/atlas/v3/ec1';
 export const EARTH_LEDGER=`${EARTH}/ledger.json`;
 export const EARTH_BREADTH=`${EARTH}/breadth-ledger.json`;
+export const EARTH_V4='tiles/atlas/v4/ec1';   // batch archives bBBBB/cCCCC/part-NNNNN.zip + index.json (issue #157)
 export const LAKE='lake/v1';
 export const LEGACY='tiles/v1';
 // Tile commit titles: 'Generate <root>: <n> tile(s) <ids>'. Earth commits name the page root.
