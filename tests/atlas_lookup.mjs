@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {locate,locateAll} from '../dashboard/atlas.mjs';
-import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
+import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,v4Folder,V4_INDEX_SCHEMA,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 import {buildable,needsPlan,fullBuildable} from '../dashboard/contribute-tile.mjs';
 
@@ -172,3 +172,31 @@ console.log('atlas lookup passed');
   assert.equal(locateAll(-83.1,42.3).length,1);
 }
 console.log('Outdated tiles and stale plans passed');
+{
+  // v4 first (issue #157): a tile listed by its page's v4 index.json is read from that batch zip; with no
+  // index, an index that does not list it, a bad index or a failing Hub, the v3 folder answers as before.
+  const v4=v4Folder(folder),index=`${v4.root}/index.json`;
+  assert.deepEqual(v4,{root:at.root.replace('/atlas/v3/','/atlas/v4/'),tile:at.tile.id});
+  assert.equal(v4Folder('tiles/v2/3_7'),null);
+  assert.equal(v4Folder(`${folder}/region`),null);
+  const v3={[`${folder}/tile.json`]:{layers:VERSIONS}};
+  const listed=tiles=>({schema:V4_INDEX_SCHEMA,parts:[{name:'part-00003.zip',tiles}]});
+  const source=async repos=>atlasReader({fetch:hub(repos)}).tileSource(folder);
+  const part=await source({[BASE_REPO]:v3,[shardRepo(2)]:{[index]:listed(['0_0',at.tile.id])}});
+  assert.deepEqual(part,{layout:'v4',repo:shardRepo(2),path:`${v4.root}/part-00003.zip`,tile:at.tile.id,
+    url:`${HUB}/datasets/${shardRepo(2)}/resolve/main/${v4.root}/part-00003.zip`});
+  const fallback={layout:'v3',repo:BASE_REPO,folder};
+  assert.deepEqual(await source({[BASE_REPO]:v3}),fallback);
+  assert.deepEqual(await source({[BASE_REPO]:{...v3,[index]:listed(['0_0'])}}),fallback);
+  assert.deepEqual(await source({[BASE_REPO]:{...v3,[index]:{schema:'other',parts:[{name:'part-00003.zip',tiles:[at.tile.id]}]}}}),fallback);
+  assert.deepEqual(await source({[BASE_REPO]:{...v3,[index]:{schema:V4_INDEX_SCHEMA,parts:[{name:'../x.zip',tiles:[at.tile.id]}]}}}),fallback);
+  assert.equal(await source({[BASE_REPO]:{}}),null);
+  // The Hub failing on the index read is not a failure of the lookup.
+  const fetcher=hub({[BASE_REPO]:v3});
+  const flaky=atlasReader({fetch:async(url,init)=>url.endsWith('/index.json')?{ok:false,status:500}:fetcher(url,init)});
+  assert.deepEqual(await flaky.tileSource(folder),fallback);
+  // lookupTile itself still reads v3 (the viewer reads v3 region folders), so its answer is unchanged.
+  const result=await lookupTile(lon,lat,atlasReader({fetch:hub({[BASE_REPO]:{...v3,[index]:listed([at.tile.id])}})}));
+  assert.deepEqual([result.status,result.repo],['published',BASE_REPO]);
+}
+console.log('v4-first tile source with v3 fallback passed');

@@ -13,7 +13,7 @@ import layers  # noqa: E402
 class LayerTests(unittest.TestCase):
     def test_browser_registry_matches(self):
         js = (ROOT / 'dashboard' / 'layers.mjs').read_text()
-        for name in ('CHICAGO', 'EARTH', 'LAKE', 'LEGACY'):
+        for name in ('CHICAGO', 'EARTH', 'EARTH_V4', 'LAKE', 'LEGACY'):
             self.assertIn(f"export const {name}='{getattr(layers, name)}';", js)
 
     def test_commit_title_round_trips(self):
