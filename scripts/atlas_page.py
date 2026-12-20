@@ -746,6 +746,17 @@ def page_batches(address, plan, dataset, *, tiles=BATCH_ARCHIVE_TILES, cap=BATCH
     return atlas_pack.batches(page_tile_files(address, plan, dataset), max_tiles=tiles, cap=cap)
 
 
+def part_published(dataset, path, sha256):
+    """True when `path` is already on the Hub with this sha256 (an LFS hash), so it need not be sent again.
+
+    Any lookup problem answers False: the part is then published as before, which costs bytes, not data."""
+    try:
+        remote = dataset.info([path]).get(path)
+    except Exception:  # noqa: BLE001 - a failed lookup must never skip an upload
+        return False
+    return bool(remote and remote.sha256 and remote.sha256 == sha256)
+
+
 def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=print):
     """Publish a finished page's v4 batch archives and index beside its v3 tiles.
 
@@ -764,11 +775,15 @@ def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=pri
             staging.mkdir(parents=True)
             part = build_batch_archive(batch, staging / atlas_pack.batch_name(number), cap=BATCH_ARCHIVE_CAP,
                                        min_free=BATCH_ARCHIVE_MIN_FREE)
-            publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
+            # A rerun skips a part that is already published with the same bytes (the archive is
+            # deterministic), so only missing or different parts are uploaded.
+            kept = part_published(dataset, f'{root}/{part["name"]}', part['sha256'])
+            if not kept:
+                publish(staging, root, repo=repo, scratch=Path(scratch) / 'hf', python=python)
             shutil.rmtree(staging, ignore_errors=True)
             parts.append(part)
             log(json.dumps({'event': 'atlas_archive_part', 'page': address.id, 'part': part['name'],
-                            'tiles': len(part['tiles']), 'bytes': part['bytes']}), flush=True)
+                            'tiles': len(part['tiles']), 'bytes': part['bytes'], 'kept': kept}), flush=True)
         if not parts:
             log(json.dumps({'event': 'atlas_archive_skipped', 'page': address.id, 'reason': 'no published tiles'}),
                 flush=True)

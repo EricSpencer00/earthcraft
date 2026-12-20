@@ -198,6 +198,32 @@ class WritePageArchiveTests(unittest.TestCase):
         self.assertEqual(runs[0], runs[1])
         self.assertEqual(sorted(runs[0]), ['index.json', 'part-00000.zip'])
 
+    def test_a_rerun_keeps_parts_the_hub_already_has_and_resends_any_that_differ(self):
+        first = []
+        self.write(lambda src, dest, **_: first.append({p.name: p.read_bytes() for p in Path(src).iterdir()}),
+                   BATCH_ARCHIVE_TILES=1)
+        digests = {name: sha(data) for commit in first for name, data in commit.items() if name.startswith('part-')}
+        self.assertEqual(sorted(digests), ['part-00000.zip', 'part-00001.zip'])
+        root = 'tiles/atlas/v4/ec1/b0865/c0309'
+        self.dataset.info = lambda paths: {p: SimpleNamespace(sha256=digests[p[len(root) + 1:]])
+                                           for p in paths if p[len(root) + 1:] in digests}
+        sent = []
+        summary = self.write(lambda src, dest, **_: sent.append(sorted(p.name for p in Path(src).iterdir())),
+                             BATCH_ARCHIVE_TILES=1)
+        self.assertEqual(sent, [['index.json']])
+        self.assertEqual(summary['parts'], 2)
+        self.dataset.info = lambda paths: {p: SimpleNamespace(sha256='0' * 64) for p in paths}
+        sent = []
+        self.write(lambda src, dest, **_: sent.append(sorted(p.name for p in Path(src).iterdir())),
+                   BATCH_ARCHIVE_TILES=1)
+        self.assertEqual(sent, [['part-00000.zip'], ['part-00001.zip'], ['index.json']])
+
+    def test_a_dataset_that_cannot_look_up_parts_publishes_them_all(self):
+        sent = []
+        self.write(lambda src, dest, **_: sent.append(sorted(p.name for p in Path(src).iterdir())),
+                   BATCH_ARCHIVE_TILES=1)
+        self.assertEqual(sent, [['part-00000.zip'], ['part-00001.zip'], ['index.json']])
+
     def test_a_failed_upload_does_not_stop_the_run_and_publishes_no_index(self):
         events, sent = [], []
 
