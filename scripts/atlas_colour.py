@@ -220,6 +220,14 @@ def nearest_block(rgb, palette, blocks=ROOF_BLOCKS):
                                           blocks.index(block)))
 
 
+WALL_SHADE = 0.7  # a wall takes this share of its roof colour, so it reads darker than the roof above it
+
+
+def wall_shade_block(median_rgb, palette):
+    """The roof block nearest a darker shade of a footprint's median colour (issue #158 wall shading)."""
+    return nearest_block([channel * WALL_SHADE for channel in median_rgb], palette)
+
+
 def roof_block(rgb, observed, mask, palette):
     """(block, median RGB) for a footprint, or (None, None) with fewer than MIN_ROOF_CELLS observed cells."""
     cells = mask & observed
