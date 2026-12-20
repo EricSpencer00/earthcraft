@@ -26,6 +26,7 @@ stopped; a page's plan and index are published beside its tiles and reused, not 
   atlas_page.py plan --page ec1/b0865/c0309 --out DIR    plan one page locally (no upload)
   atlas_page.py prepare --page ec1/b0865/c0309           plan and index one page and publish them
   atlas_page.py run --budget-minutes 50                  build pages until the budget is spent
+  atlas_page.py archive --page ec1/b0865/c0309           publish a finished page's v4 parts and index
 
 Placement: every page also records save_offset_blocks, a fixed position for page (b, c) in one
 Minecraft save. Pages sit on an 18,432-block (36-region) grid: x from the column's offset from
@@ -793,6 +794,32 @@ def write_page_archive(address, plan, *, dataset, repo, scratch, python, log=pri
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def archive_page(args, log=print):
+    """Publish one finished page's v4 parts and index from its published v3 tiles, without a build.
+
+    The page must be complete in the ledger and have its plan published. Parts go wherever hf_store
+    writes (the newest shard). The ledger is not changed. Returns 0 when the index was published."""
+    address = parse_page(args.page)
+    dataset = reader(args.repo)
+    entry = (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id)
+    if not entry or entry.get('state') != 'complete':
+        log(json.dumps({'event': 'atlas_archive_refused', 'page': address.id,
+                        'reason': f"ledger state is {(entry or {}).get('state')!r}, not 'complete'"}), flush=True)
+        return 2
+    plan = read_json(dataset, f'{page_root(address)}/plan.json')
+    if not plan or not plan.get('tiles'):
+        log(json.dumps({'event': 'atlas_archive_refused', 'page': address.id, 'reason': 'no published plan'}),
+            flush=True)
+        return 2
+    work = Path(args.work).resolve()
+    try:
+        summary = write_page_archive(address, plan, dataset=dataset, repo=args.repo, scratch=work / 'scratch',
+                                     python=sys.executable, log=log)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return 0 if summary else 1
+
+
 # --------------------------------------------------------------------------
 # Run: pages until the time budget is spent
 
@@ -1195,6 +1222,9 @@ def build_parser():
     index = sub.add_parser('breadth-index', help='merge breadth records into the breadth ledger')
     index.add_argument('--records', type=Path, required=True)
     index.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-breadth-index')
+    arch = sub.add_parser('archive', help="publish one finished page's v4 parts and index (no build)")
+    arch.add_argument('--page', required=True)
+    arch.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-archive')
     full = sub.add_parser('full', help="rebuild chosen tiles of a planned page at full quality (LiDAR, NAIP)")
     full.add_argument('--page', required=True)
     full.add_argument('--tiles', required=True, help='comma-separated tile ids on that page')
@@ -1261,6 +1291,8 @@ def main(argv=None):
         return detail(args)
     if args.command == 'full':
         return full_tiles(args)
+    if args.command == 'archive':
+        return archive_page(args)
     if args.command == 'breadth-pick':
         return breadth_pick(args)
     if args.command == 'breadth':
