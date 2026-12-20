@@ -61,8 +61,10 @@ def _assets(**hrefs):
 
 
 class Search(unittest.TestCase):
-    def test_a_scene_whose_needed_asset_has_no_href_is_skipped(self):
-        features = [{'id': 'NO_SCL', 'properties': {'eo:cloud_cover': 0}, 'assets': _assets(scl='')},
+    def test_a_scene_whose_needed_asset_is_not_an_https_url_is_skipped(self):
+        features = [{'id': 'EMPTY_SCL', 'properties': {'eo:cloud_cover': 0}, 'assets': _assets(scl='')},
+                    {'id': 'S3_RED', 'properties': {'eo:cloud_cover': 0},
+                     'assets': _assets(red='s3://sentinel-s2-l2a/tiles/50/T/MK/B04.jp2')},
                     {'id': 'NO_BLUE', 'properties': {'eo:cloud_cover': 1}, 'assets': {
                         k: v for k, v in _assets().items() if k != 'blue'}},
                     {'id': 'OK', 'properties': {'eo:cloud_cover': 5}, 'assets': _assets()}]

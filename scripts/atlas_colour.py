@@ -60,9 +60,10 @@ def search(lon_lat_box, today=None, opener=None):
                                      headers={'Content-Type': 'application/json', 'Accept': 'application/geo+json'})
     with (opener or urllib.request.urlopen)(request, timeout=60) as response:
         items = json.loads(response.read())['features']
-    # A scene whose needed asset has no href cannot be read (rasterio: "Missing url parameter"): skip it.
-    items = [item for item in items if all(((item.get('assets') or {}).get(name) or {}).get('href')
-                                           for name in ('scl',) + BANDS)]
+    # Read only scenes whose needed assets are https URLs: /vsicurl/ cannot open an s3:// href (some
+    # older scenes list s3:// requester-pays paths) and fails with "Missing url parameter".
+    items = [item for item in items if all(str(((item.get('assets') or {}).get(name) or {}).get('href') or '')
+                                           .startswith('https://') for name in ('scl',) + BANDS)]
     items.sort(key=lambda item: (item['properties'].get('eo:cloud_cover', 100), item['id']))
     return items[:MAX_SCENES]
 
