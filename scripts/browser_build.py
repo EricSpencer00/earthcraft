@@ -197,7 +197,59 @@ def fetch_way_index(hub, page, root, indexes, plan=None):
         target.write_bytes(data)
 
 
-def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', palette_path=None, log=print):
+CELL = 2  # metres per cell of the live view's grids
+
+
+def watcher(send, cell=CELL):
+    """metric_world.observe for a browser: each stage as send(name, meta, bytes), on a cell-metre grid.
+
+    ground: int16 top y, int16 water y (-32768 dry), uint8 surface block; buildings: int16 roof y (0 none),
+    uint8 wall block; trees: int16 crown top y (0 none), uint8 leaf block; chunks: counts only."""
+    import numpy as np
+    import metric_world
+
+    def grid(a, reduce):
+        n = a.shape[0] // cell
+        return reduce(a[:n * cell, :n * cell].reshape(n, cell, n, cell), axis=(1, 3))
+
+    def observe(stage, **v):
+        if stage == 'ground':
+            ground = v['ground']
+            water = v['water'] if v['water'] is not None else np.full(ground.shape, np.nan)
+            wet = np.isfinite(water)
+            water = np.where(wet, np.floor(np.where(wet, water, 0)), -32768)
+            top = grid(ground, np.max).astype(np.int16)
+            send('ground', {'size': top.shape[0], 'cell': cell, 'palette': metric_world.PALETTE},
+                 top.tobytes() + grid(water, np.max).astype(np.int16).tobytes()
+                 + v['surface'][::cell, ::cell][:top.shape[0], :top.shape[0]].astype(np.uint8).tobytes())
+        elif stage == 'buildings':
+            n = None
+            for b in v['buildings']:
+                mask = grid(b['mask'], np.any)
+                if n is None:
+                    n = mask.shape[0]
+                    roof, block = np.zeros((n, n), np.int16), np.zeros((n, n), np.uint8)
+                higher = mask & (roof < b['high'])
+                roof[higher], block[higher] = b['high'], b['block']
+            if n is not None:
+                send('buildings', {'size': n, 'count': len(v['buildings'])}, roof.tobytes() + block.tobytes())
+        elif stage == 'trees' and len(v['cells']):
+            cells, codes = v['cells'], v['codes']
+            leaves = np.isin(codes, metric_world.LEAF_CODES)
+            if leaves.any():
+                cells, codes = cells[leaves], codes[leaves]
+            n = int(cells[:, [0, 2]].max()) // cell + 1
+            top, block = np.zeros((n, n), np.int16), np.zeros((n, n), np.uint8)
+            x, z = cells[:, 0] // cell, cells[:, 2] // cell
+            np.maximum.at(top, (z, x), cells[:, 1].astype(np.int16))
+            block[z, x] = codes
+            send('trees', {'size': n}, top.tobytes() + block.tobytes())
+        elif stage == 'chunks':
+            send('chunks', {'done': v['done'], 'total': v['total']}, b'')
+    return observe
+
+
+def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', palette_path=None, log=print, watch=None):
     """Build one tile of a planned atlas page exactly as the runner's LQ lane does; returns the Package.
 
     Inputs come from the dataset (plan.json and the page's way index), Terrarium and the published
@@ -240,6 +292,8 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
     if palette_path:
         use_palette(palette_path)
     import regional_generate as rg
+    import metric_world
+    metric_world.observe = watch
     if sys.platform == 'emscripten':
         # The free-space guards protect a runner's disk. A browser builds in memory, where
         # shutil.disk_usage reports nothing free; running out of memory fails the build on its own.
@@ -304,6 +358,7 @@ def build_tile(page, tile_id, work, cache, *, hub=None, revision='browser', pale
                            prefixes={cache: 'cache:', control: 'control:', rg.ROOT: 'repo:'}, notes=[])
     phase('package')
     reader.close()
+    metric_world.observe = None
     return package
 
 

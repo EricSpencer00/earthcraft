@@ -48,6 +48,14 @@ PALETTE += list(atlas_canopy.BLOCKS)  # canopy trees; a key may carry block stat
 BLOCK = {name: i for i, name in enumerate(PALETTE)}
 LEAF_CODES = [BLOCK[key] for key in atlas_canopy.LEAVES]
 OUTPUT_FREE_SPACE_RESERVE = 20 * 1024**3
+# A browser build (browser_build.py) sets this to watch the tile take shape: observe(stage, **values) with the
+# ground, the buildings, the trees, then the chunks written. Nothing it receives changes the world.
+observe = None
+
+
+def _observe(stage, **values):
+    if observe is not None:
+        observe(stage, **values)
 # Sloped roofs from roof:shape (issue #158). Off unless EARTHCRAFT_ROOF_SHAPES=1: turning it on changes
 # finished pages' look, so the switch goes on together with the page model version bump.
 ROOF_SHAPES_ENV = 'EARTHCRAFT_ROOF_SHAPES'
@@ -572,6 +580,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     if point_source is not None:
         road_mask,road_report=load_ground_materials(point_source,meta,elevation,footprint_union)
         if road_mask is not None:surface[road_mask]=BLOCK['gray_concrete']
+    _observe('ground', ground=ground, surface=surface, water=None if water_surface is None else water_surface + offset)
+    _observe('buildings', buildings=buildings)
     lidar_report = None
     if surface_source is not None:
         lidar_report = json.loads((surface_source/'probe.json').read_text())
@@ -599,6 +609,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         else:
             flooded_now = np.zeros((size, size), bool)
         tree_cells, tree_codes, trees_receipt = canopy_trees(source, meta, ground, surface, footprint_union, flooded_now)
+        _observe('trees', cells=tree_cells, codes=tree_codes)
     max_y = int(ground.max())
     if tree_cells is not None and len(tree_cells):
         max_y = max(max_y, int(tree_cells[:, 1].max()))
@@ -858,6 +869,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             records.setdefault((world_cx//32,world_cz//32),[]).append((world_cx,world_cz,tag))
             count += 1
         if cz%8==0:print(f'{count} chunks populated',flush=True)
+        _observe('chunks', done=count, total=(size//16)**2)
     for (rx,rz),values in records.items():
         region_write(destination/'region'/f'r.{rx}.{rz}.mca',values)
     report={'status':'populated_not_game_verified','source':meta,'chunks':count,'spawn':spawn,

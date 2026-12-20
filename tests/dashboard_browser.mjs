@@ -342,6 +342,9 @@ try{
     window.Worker=class{constructor(url){window.builds.push(String(url));}
       postMessage(job){window.builds.push(job);
         setTimeout(()=>this.onmessage({data:{type:'progress',text:'Building the terrain…'}}),10);
+        // The live view's first layer: a 2 x 2 ground grid (int16 tops, int16 water, uint8 surface).
+        const ground=new Uint8Array(20);new Int16Array(ground.buffer,8,4).fill(-32768);
+        setTimeout(()=>this.onmessage({data:{type:'stage',name:'ground',meta:{size:2,cell:256,palette:['air','bedrock','stone']},bytes:ground}}),20);
         setTimeout(()=>this.onmessage({data:{type:'done',files:{'region/r.0.0.mcp':new Uint8Array(4)},summary:{chunks:1024}}}),40);}};
   });
   await search.locator('#location-query').fill('Lagos Island');
@@ -355,6 +358,7 @@ try{
   await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');
   await expect(search.locator('#build-privacy')).toContainText('48 random tiles');
   await expect(search.locator('#build-steps li[data-state=done]')).toHaveCount(1);
+  await expect(search.locator('#build-live')).toBeHidden();  // the finished blocks replace the live view
   await expect(search.locator('#build-start')).toBeHidden();
   const builds=await search.evaluate(()=>window.builds);
   assert.match(builds[0],/tile-worker\.mjs\?v=/);
