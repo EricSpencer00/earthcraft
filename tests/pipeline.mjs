@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {publications,pace,activePage,tileSource,ageLabel,publishedTileCount,tileFolders,atlasTiles,feedUrl} from '../dashboard/pipeline.mjs';
+import {publications,pace,activePage,tileSource,withArchive,ageLabel,publishedTileCount,tileFolders,atlasTiles,feedUrl} from '../dashboard/pipeline.mjs';
 import {RegionClient} from '../dashboard/anvil.mjs';
-import {parseViewerParams,autoFloor,MIN_Y,areaWindow,windowChunks,windowCenter,spiral} from '../dashboard/chunk-viewer.mjs';
+import {parseViewerParams,partFetch,autoFloor,MIN_Y,areaWindow,windowChunks,windowCenter,spiral} from '../dashboard/chunk-viewer.mjs';
 
 const revision='a'.repeat(40),date='2026-10-18T12:00:00Z';
 const batches=publications([
@@ -38,6 +38,27 @@ const packedSource=tileSource({...manifest,files:[{...manifest.files[0],path:'ti
 assert.equal(parseViewerParams(new URL(packedSource.href,'http://localhost').search).layout,'flat-packed');
 assert.equal(packedSource.layout,'flat-packed');  // the in-page preview reads the same packed file
 assert.equal(source.layout,'flat');
+// The "Open tile" link points at the v4 part when the tile has one, and at the v3 folder otherwise (issue #157).
+const partUrl='https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-3/resolve/main/tiles/atlas/v4/ec1/b0865/c0310/part-00000.zip';
+const viaPart=withArchive(packedSource,{layout:'v4',url:partUrl});
+const pq=parseViewerParams(new URL(viaPart.href,'http://localhost').search);
+assert.deepEqual(pq.archive,{url:partUrl,tile:'-136_68'});assert.equal(pq.layout,'flat-packed');assert.equal(pq.base,packedSource.base);
+assert.equal(withArchive(packedSource,null),packedSource);
+assert.equal(withArchive(source,{layout:'v4',url:partUrl}),source);  // only packed regions are in parts
+assert.equal(parseViewerParams(new URL(packedSource.href,'http://localhost').search).archive,null);
+assert.throws(()=>parseViewerParams('?part=http://example.org/a.zip&tile=1_2'),/https/);
+assert.throws(()=>parseViewerParams(`?part=${encodeURIComponent(partUrl)}&tile=../x`),/tile must be/);
+// The viewer reads the tile's region from the part; when the part cannot be read it falls back to the v3 folder.
+assert.equal(partFetch(null),undefined);
+{
+  const seen=[];
+  const fetcher=async(target)=>{seen.push(String(target));return new Response('v3 bytes',{status:200});};
+  const region=`${packedSource.base}r.-136.68.mcp`;
+  const read=partFetch({url:partUrl,tile:'-136_68'},fetcher);
+  assert.equal(await (await read(region,{headers:{Range:'bytes=0-2'}})).text(),'v3 bytes');
+  assert.equal(await (await read(`${packedSource.base}r.-135.68.mcp`,{})).text(),'v3 bytes');
+  assert.ok(seen.includes(region) && seen.includes(partUrl));
+}
 assert.ok(new RegionClient({base:packedSource.base,layout:'flat-packed'}).url(-136,68).endsWith('/region/r.-136.68.mcp'));
 assert.throws(()=>tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/v2/-136_68/region/r.-136.68.mcz'}]},batches[0]),/unavailable/);
 const countPrefix=`https://huggingface.co/api/datasets/EricSpencer00/earthcraft/tree/${revision}/tiles/v2`;

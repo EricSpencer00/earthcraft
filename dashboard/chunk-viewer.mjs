@@ -8,6 +8,7 @@ import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHE
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
 import {LakeClient} from './lake.mjs?v=lake-1';
 import {CHICAGO} from './layers.mjs?v=layers-2';
+import {archiveFetch} from './atlas-range.mjs';
 
 export const WATER_TOWER_BLOCK=[32,33];// Inherited frame: easting 0, northing 0 → X 32, Z 33.
 export const MAX_RADIUS=16,VIEWS=['orbit','iso','top','street'];
@@ -44,11 +45,27 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
   }else if(block)center=[block[0]>>4,block[1]>>4];
   else if(region)center=[region[0]*32+16,region[1]*32+16];
   else center=[FEATURED.block[0]>>4,FEATURED.block[1]>>4];
+  // part=<v4 page part URL>&tile=X_Z: this tile's region is read from its stored member of the part (issue #157).
+  const partUrl=q.get('part');let archive=null;
+  if(partUrl){
+    const url=new URL(partUrl,href);
+    if(url.protocol!=='https:'||url.username||url.password)throw Error('part must be an https URL without credentials.');
+    if(!/^-?\d{1,8}_-?\d{1,8}$/.test(q.get('tile')||''))throw Error('tile must be a tile id, such as tile=10_1.');
+    archive={url:url.href,tile:q.get('tile')};
+  }
   const qa=q.get('qa')==='1',viewName=q.get('view'),view=VIEWS.includes(viewName)?viewName:featured?FEATURED.view:qa?'iso':'orbit';
   const radius=Math.round(number('radius',0,MAX_RADIUS)??(featured?FEATURED.radius:qa?2:3)),floor=number('floor',MIN_Y,MAX_Y);
   const yaw=number('yaw',-3600,3600)??(featured&&view===FEATURED.view?FEATURED.yaw:DEFAULT_YAW[view]);
-  return {base,layout,custom:!!custom,revision,center,block,radius,area,view,yaw,pitch:number('pitch',-89,90),
+  return {base,layout,custom:!!custom,revision,center,block,radius,area,archive,view,yaw,pitch:number('pitch',-89,90),
     width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor)};
+}
+// Reads the tile's own region from its member of a v4 part; every other region, and any read the part cannot
+// answer, goes to the v3 folder (the viewer's base). Undefined when there is no part (the reader's default fetch).
+export function partFetch(archive,fetcher){
+  if(!archive)return undefined;
+  const [x,z]=archive.tile.split('_'),name=`/region/r.${x}.${z}.mcp`;
+  return archiveFetch({fetch:fetcher,url:archive.url,member:`${archive.tile}/region/r.${x}.${z}.mcp`,
+    matches:url=>new URL(url,globalThis.location?.href).pathname.endsWith(name)});
 }
 // A window is a square of chunks: its north-west chunk x, z and its side n.
 export const radiusWindow=([cx,cz],radius)=>({x:cx-radius,z:cz-radius,n:2*radius+1});
@@ -288,7 +305,7 @@ export function installBlocksPage(doc=document){
     new ResizeObserver(entries=>doc.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px')).observe(doc.querySelector('.viewer-tools'));
   }
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('viewer-status').textContent='The graphics context was lost. Reload the page to draw the blocks again.';});
-  const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES}),registry=new BlockRegistry();
+  const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES,fetch:partFetch(params.archive)}),registry=new BlockRegistry();
   let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,faces:0,blocks:0,loaded:0,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
   viewer.setView(params.view,{yaw:params.yaw,pitch:params.pitch??DEFAULT_PITCH[params.view]});
   const setStatus=text=>{$('viewer-status').textContent=text;};
