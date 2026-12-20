@@ -8,6 +8,9 @@ files.
 
     PYTHONPATH=scripts python scripts/detail_render.py --region-dir R \
         --jar 1.21.10.jar --bounds -256 -256 256 256 --out before
+
+Without a client jar, --palette dashboard/py/texture-palette.json gives the mean colour of each
+building material it lists. Every other block is neutral grey, so buildings still read as buildings.
 """
 import argparse
 import io
@@ -96,7 +99,15 @@ def _jar(path):
     return zipfile.ZipFile(path)
 
 
+def load_palette(path):
+    """Mean colour per block name from texture-palette.json (0..255 in the file), returned as 0..1 arrays."""
+    raw = json.loads(Path(path).read_text())
+    return {name: np.asarray(rgb, float) / 255 for name, rgb in raw.items()}
+
+
 def _texture_mean(jar, name):
+    if jar is None:
+        return None
     archive = _jar(str(jar))
     try:
         raw = archive.read(f'assets/minecraft/textures/block/{name}.png')
@@ -110,9 +121,20 @@ def _texture_mean(jar, name):
     return rgba[..., :3][alpha].mean(axis=0) / 255, float(alpha.mean())
 
 
-def block_colors(jar, keys):
-    """Return (top_rgb[N,3], side_rgb[N,3], opacity[N]) in 0..1 for palette keys."""
+def block_colors(jar, keys, palette=None):
+    """Return (top_rgb[N,3], side_rgb[N,3], opacity[N]) in 0..1 for palette keys.
+
+    A palette entry (see load_palette) wins over the jar. A block with neither gets magenta when a jar is
+    given (so a missing texture stands out) and neutral grey when only a palette is given.
+    """
     top = np.zeros((len(keys), 3)); side = np.zeros((len(keys), 3)); alpha = np.ones(len(keys))
+    missing = ((0.8, 0.0, 0.8), 1) if jar is not None else ((0.55, 0.55, 0.55), 1)
+
+    def mean(texture):
+        if palette is not None and texture in palette:
+            return palette[texture], 1.0
+        return _texture_mean(jar, texture)
+
     for i, key in enumerate(keys):
         name = block_name(key).removeprefix('minecraft:')
         if name in ('air', 'cave_air', 'void_air'):
@@ -122,11 +144,11 @@ def block_colors(jar, keys):
         if name.endswith('_slab') or name.endswith('_stairs') or name.endswith('_wall'):
             base = name.rsplit('_', 1)[0]
             for candidate in (base, base + 's', base.replace('brick', 'bricks')):
-                if _texture_mean(jar, candidate):
+                if mean(candidate):
                     t_name = s_name = candidate
                     break
-        t = _texture_mean(jar, t_name) or _texture_mean(jar, name + '_top') or ((0.8, 0.0, 0.8), 1)
-        s = _texture_mean(jar, s_name) or _texture_mean(jar, name + '_side') or t
+        t = mean(t_name) or mean(name + '_top') or missing
+        s = mean(s_name) or mean(name + '_side') or t
         top[i], side[i] = np.asarray(t[0]), np.asarray(s[0])
         if name in TINTED:
             mode = TINTED[name]
@@ -183,9 +205,9 @@ def load_window(region_dir, bounds, ylo, yhi):
     return vol, names
 
 
-def topdown(vol, names, jar, scale=2):
+def topdown(vol, names, jar, scale=2, palette=None):
     """Orthographic map: top colour, slope hillshade and a cast-shadow pass."""
-    top_rgb, _, alpha = block_colors(jar, names)
+    top_rgb, _, alpha = block_colors(jar, names, palette)
     opaque = alpha[vol] > 0.5
     height = vol.shape[2] - 1 - np.argmax(opaque[:, :, ::-1], axis=2)
     height = np.where(opaque.any(axis=2), height, 0).astype(float)
@@ -213,12 +235,13 @@ def topdown(vol, names, jar, scale=2):
     return Image.fromarray(img).resize((img.shape[1] * scale, img.shape[0] * scale), Image.NEAREST)
 
 
-def perspective(vol, names, jar, eye, yaw_deg, pitch_deg=0.0, fov_deg=70, size=(960, 540), max_dist=400):
+def perspective(vol, names, jar, eye, yaw_deg, pitch_deg=0.0, fov_deg=70, size=(960, 540), max_dist=400,
+                palette=None):
     """Eye-level voxel ray cast (Amanatides-Woo DDA), flat-shaded with fog and sky.
 
     ``eye`` is (x, y, z) in window coordinates; yaw 0 looks north (-z), 90 east.
     """
-    top_rgb, side_rgb, alpha = block_colors(jar, names)
+    top_rgb, side_rgb, alpha = block_colors(jar, names, palette)
     shapes = block_shapes(names)
     shaped = (shapes[:, 0] < 0.5) | (shapes[:, 1] > 0) | (shapes[:, 2] < 1)
     alpha = np.where(shaped & (alpha > 0), np.maximum(alpha, 0.97), alpha)
@@ -309,7 +332,9 @@ def perspective(vol, names, jar, eye, yaw_deg, pitch_deg=0.0, fov_deg=70, size=(
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--region-dir', type=Path, required=True)
-    p.add_argument('--jar', type=Path, required=True)
+    p.add_argument('--jar', type=Path, default=None, help='Minecraft client jar (texture means)')
+    p.add_argument('--palette', type=Path, default=None,
+                   help='texture-palette.json: building-material means, used instead of a jar')
     p.add_argument('--bounds', type=int, nargs=4, metavar=('X0', 'Z0', 'X1', 'Z1'), required=True)
     p.add_argument('--y', type=int, nargs=2, default=(56, 470))
     p.add_argument('--out', type=Path, required=True, help='Output PNG prefix')
@@ -317,14 +342,19 @@ def main():
     p.add_argument('--eye', type=float, nargs=5, action='append', default=[],
                    metavar=('X', 'Y', 'Z', 'YAW', 'PITCH'), help='World-coordinate eye-level view')
     a = p.parse_args()
+    if a.jar is None and a.palette is None:
+        p.error('need --jar or --palette')
+    palette = load_palette(a.palette) if a.palette else None
     x0, z0, x1, z1 = a.bounds
     vol, names = load_window(a.region_dir, a.bounds, *a.y)
     outputs = []
     if 'top' in a.views:
-        path = a.out.with_name(a.out.name + '-top.png'); topdown(vol, names, a.jar).save(path); outputs.append(str(path))
+        path = a.out.with_name(a.out.name + '-top.png')
+        topdown(vol, names, a.jar, palette=palette).save(path); outputs.append(str(path))
     for i, (x, y, z, yaw, pitch) in enumerate(a.eye):
         path = a.out.with_name(a.out.name + f'-eye{i}.png')
-        perspective(vol, names, a.jar, (x - x0, y - a.y[0], z - z0), yaw, pitch).save(path); outputs.append(str(path))
+        perspective(vol, names, a.jar, (x - x0, y - a.y[0], z - z0), yaw, pitch, palette=palette).save(path)
+        outputs.append(str(path))
     print(json.dumps(outputs))
 
 
