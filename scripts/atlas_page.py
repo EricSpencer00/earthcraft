@@ -36,6 +36,7 @@ inside the +/-29,999,984-block world border.
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import itertools
 import json
 import math
 import os
@@ -156,7 +157,25 @@ def load_seeds(path=SEEDS):
     seeds = json.loads(Path(path).read_text())['seeds']
     if not seeds:
         raise ValueError('At least one atlas seed is required')
-    return [(seed['id'], float(seed['lonlat'][0]), float(seed['lonlat'][1])) for seed in seeds]
+    # A seed with "first_bbox": [west, south, east, north] has every page touching that box built, nearest
+    # first, before the round of every seed starts.
+    return [(seed['id'], float(seed['lonlat'][0]), float(seed['lonlat'][1]),
+             *((tuple(float(v) for v in seed['first_bbox']),) if 'first_bbox' in seed else ())) for seed in seeds]
+
+
+def touches(address, box):
+    bounds = atlas.page_manifest(address)['geographic_bounds']
+    west, south, east, north = box
+    return bounds['west'] < east and bounds['east'] > west and bounds['south'] < north and bounds['north'] > south
+
+
+def first_pages(lon, lat, box, limit):
+    """Pages touching `box`, ring by ring outward from (lon, lat), until a whole ring misses it."""
+    for k in range(limit + 1):
+        inside = [address for address in ring(lon, lat, k) if touches(address, box)]
+        if not inside:
+            return
+        yield from inside
 
 
 def _band_center_lat(band):
@@ -179,16 +198,17 @@ def ring(lon, lat, k):
 
 
 def page_order(seeds, *, max_ring=None):
-    """Every page once: ring 0 of each seed, then ring 1 of each seed, and so on."""
+    """Every page once: the first_bbox pages of seeds that have one, then ring 0 of each seed, ring 1 of each
+    seed, and so on."""
     seen = set()
     limit = max_ring if max_ring is not None else atlas.BAND_COUNT + max(
         atlas.columns_in_band(b) for b in range(atlas.BAND_COUNT))
-    for k in range(limit + 1):
-        for _, lon, lat in seeds:
-            for address in ring(lon, lat, k):
-                if address not in seen:
-                    seen.add(address)
-                    yield address
+    first = (first_pages(lon, lat, rest[0], limit) for _, lon, lat, *rest in seeds if rest)
+    rounds = (ring(lon, lat, k) for k in range(limit + 1) for _, lon, lat, *_ in seeds)
+    for address in itertools.chain.from_iterable(itertools.chain(first, rounds)):
+        if address not in seen:
+            seen.add(address)
+            yield address
 
 
 # Per-page layers read by every tile, stored beside the way index: plan key -> module (VERSION, NAME, build).
@@ -886,7 +906,7 @@ def run(args, log=print):
         address = next_pages(ledger, seeds, 1)[0]
         pages_seen += 1
         control = work / 'pages' / address.id.replace('/', '-')
-        seed = next(((lon, lat) for _, lon, lat in seeds if atlas.address_for(lon, lat) == address), None)
+        seed = next(((lon, lat) for _, lon, lat, *_ in seeds if atlas.address_for(lon, lat) == address), None)
         plan, skip = prepare_page(address, control, cache, dataset=dataset, repo=args.repo, scratch=scratch,
                                   python=python, seed=seed, log=log)
         if skip is not None:

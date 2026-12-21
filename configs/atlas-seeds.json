@@ -1,7 +1,8 @@
 {
   "schema": "earthcraft-atlas-seeds-v1",
-  "note": "Atlas pages are built outward from these points in rings; each ring visits every seed in this order before the next ring starts. Chicago is built by the tiles/v2 regional plan and is not a seed.",
+  "note": "Atlas pages are built outward from these points in rings; each ring visits every seed in this order before the next ring starts. A seed with first_bbox [west, south, east, north] has every page touching that box built first, nearest first: Chicago's box is the area the old Chicago layer covered, so the atlas replaces it.",
   "seeds": [
+    {"id": "chicago", "name": "Chicago, IL", "lonlat": [-87.6298, 41.8781], "first_bbox": [-88.97, 40.73, -86.93, 42.66]},
     {"id": "san-francisco", "name": "San Francisco, CA", "lonlat": [-122.4194, 37.7749]},
     {"id": "new-york", "name": "New York, NY", "lonlat": [-74.0060, 40.7128]},
     {"id": "mexico-city", "name": "Mexico City", "lonlat": [-99.1332, 19.4326]},

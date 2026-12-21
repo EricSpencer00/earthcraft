@@ -76,6 +76,17 @@ class AtlasPageTests(unittest.TestCase):
                    for db in (-1, 0, 1) for dc in (-1, 0, 1)}
         self.assertEqual(len(offsets), 9)
 
+    def test_a_first_bbox_is_built_before_the_round_of_seeds(self):
+        box = (-88.97, 40.73, -86.93, 42.66)
+        seeds = [('chicago', -87.6298, 41.8781, box), ('london', -0.1276, 51.5072)]
+        pages = list(atlas_page.page_order(seeds, max_ring=9))
+        inside = [p for p in pages if atlas_page.touches(p, box)]
+        self.assertGreater(len(inside), 9, 'the box reaches past ring 1')
+        self.assertEqual(pages[:len(inside)], inside, 'every page of the box comes first')
+        self.assertEqual(pages[0], atlas_page.atlas.address_for(-87.6298, 41.8781))
+        self.assertEqual(len(pages), len(set(pages)))
+        self.assertEqual(atlas_page.load_seeds()[0][0], 'chicago')
+
     def test_page_order_starts_at_the_first_seed_and_never_repeats(self):
         seeds = [('sf', *SF), ('nyc', -74.0060, 40.7128)]
         pages = list(atlas_page.page_order(seeds, max_ring=2))
