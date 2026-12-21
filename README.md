@@ -1,7 +1,16 @@
 # Earthcraft
 
-The whole Earth in Minecraft Java 1.21.10, at one block per metre. It starts
-with the Chicago area, built entirely from free, open data.
+Earthcraft builds the whole Earth in Minecraft Java 1.21.10 at one block per metre, from free, keyless
+open data only: OpenStreetMap and Overture for buildings, roads and land use; Copernicus, USGS 3DEP and
+national lidar for terrain and height; ESA WorldCover for ground; Meta/WRI canopy for trees; Sentinel-2 and
+NAIP for colour. Every tile keeps its sources and licences. The planet is one grid: pages about 16 km
+across, split into 512 m tiles, all built by one pipeline. The same code runs on the owner's machine, on
+free GitHub Actions runners and in any visitor's browser, and a visitor's tile is merged only when it
+matches the runner's build byte for byte. Tiles are built fast at a basic level to cover the world, then
+rebuilt at full quality from lidar and aerial photos where those exist. Every result goes to one Hugging
+Face dataset, split into numbered shards, and nowhere else. One site shows it all: a map of what is built
+and what is building, a 3D viewer for any tile, and a button to lend your browser to the build. It costs
+nothing to run, holds no player data, and keeps one of everything.
 
 - **Site:** [ericspencer.us/earthcraft](https://ericspencer.us/earthcraft/) — a map of what is built, and a 3D block viewer.
 - **Data:** [huggingface.co/datasets/EricSpencer00/earthcraft](https://huggingface.co/datasets/EricSpencer00/earthcraft) — the world and every generated tile.
