@@ -2,7 +2,7 @@
 # One unattended atlas run: set up (idempotent), check the Hugging Face token, build pages for a
 # time budget, exit. A failed attempt starts again after a short wait while the budget lasts
 # (scripts/atlas_supervise.sh). Made for an hourly scheduler on a fresh or reused machine
-# (docs/ATLAS_PIPELINE.md).
+# (docs/PIPELINE.md).
 #
 #   scripts/atlas_runner.sh                    budget 50 min, 2 workers
 #   EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh

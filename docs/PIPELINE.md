@@ -1,149 +1,213 @@
-# Pipeline
+# Atlas pipeline: the whole Earth
+
+The regional generator builds the Chicago plan in one frame (`tiles/v2`). The same generator
+builds the rest of the planet one **atlas page** at a time. The atlas
+(`scripts/global_projection.py`, schema `earthcraft-atlas-v1`) splits the Earth into pages of
+about 16 km. Each page has its own transverse Mercator chart, with a sampled scale error under
+1.5 ppm. Only free, keyless open data is used.
 
 ```
-regional_supervisor.py ──► regional_generate.py ──► hf_store.py ──► HF tiles/v2/
-                                                                        │
-                       Minecraft save ◄── hf_install.py ◄───────────────┘
-                             │
-                             └──► hf_store.py push-world ──► HF world/
-detail_*.py ──► HF detail/<layer>/   (applied to copies of region files)
+atlas_runner.sh ─► atlas_page.py run ─► next page from ledger.json
+                                         │ plan: page frame, land tiles, vertical offset (terrain sample)
+                                         │ ways: overture_ways.py ─► indexes/overture-ways.sqlite
+                                         │ publish plan + index ─► HF tiles/atlas/v3/ec1/bBBBB/cCCCC/
+                                         └► regional_supervisor.py --lane lq ─► HF .../<tx>_<tz>/
 ```
 
-All commands run from the repository root with the repo venv
-(`.venv/bin/python`, Python 3.11). Uploads also need a Python that has
-`huggingface_hub` and a write token; pass it with `--hf-python PATH`.
+## Sources
 
-## 1. Generate tiles
+| Layer | Source | Notes |
+| --- | --- | --- |
+| Terrain | Mapzen Terrain Tiles on AWS (Terrarium) | Already used by every LQ tile; global and keyless |
+| Roads, rail | Overture `transportation/segment` | `highway=<class>`, plus bridge and tunnel flags |
+| Water, land use, land cover | Overture `base` | Original OSM tags from `source_tags` |
+| Buildings | Overture `buildings` (OSM plus ML footprints) | Measured `height`, `num_floors` and `facade_material` where present; otherwise presentation estimates as in Chicago |
+| Coastline | Overture `base/land` classes land, island and islet (OSM coastline polygons) | The sea mask: everything outside them is sea |
+| Bathymetry | The same Terrarium tiles | ETOPO1, GEBCO and NOAA beneath the sea; coarse (about 1 km offshore) |
+| Ground cover | ESA WorldCover 2021 v200 (10 m) | Per page in `indexes/worldcover.npz`; ground blocks only |
+| Trees | Meta/WRI High Resolution Canopy Height Maps v6 (1 m, CC BY 4.0) | Per page in `indexes/canopy-trees.npz`: each tree's position, height, crown radius and crown shape (`atlas_canopy.py`) |
+| Roof and ground colour | Sentinel-2 L2A (10 m, Copernicus licence; AWS `sentinel-cogs`, scenes found through Earth Search) | Per page in `indexes/sentinel-colour.npz`: the median red, green and blue of up to 6 clear scenes (`atlas_colour.py`) |
 
-A tile is 512 m × 512 m. One worker builds one tile at a time in
-`runs/scratch/gen/<tile>/`, packages it, uploads a batch of tiles to
-`tiles/v2/` in one commit, checks the remote hash, and deletes the local copy.
-The job list lives in `runs/regional/control/jobs.sqlite`.
+The Overture release is pinned in `overture_ways.RELEASE`. Overture keeps only recent releases on
+S3. When the pinned one disappears, new pages fail, so move the pin forward. Pages already built
+keep the release recorded in their index receipt.
 
-First time on a new machine:
+## Datum and the ocean
+
+- **y = metres above mean sea level, on every page.** y 0 is sea level, at 1 block = 1 m, in
+  Minecraft's whole vertical range y −2032 to 2031 (the most a dimension allows). Pages line up
+  vertically with no per-page offsets.
+- Everest and the Challenger Deep span about 19.8 km, and no Minecraft dimension can hold that at
+  1 block = 1 m. Land up to about 1,830 m (2,031 m less 200 m of building headroom) is built in the
+  overworld. Sea floor below −2,029 m is held there and counted.
+- **High ground is appended upward in the same save.** A page whose ground stands higher goes in
+  raised layer k, the dimension `earthcraft:layer_k` in the one save
+  (`dimensions/earthcraft/layer_k/`), with the same y range and y = metres above sea level − 2048 k.
+  1 block = 1 m holds and each layer has one datum. Layers overlap by 2,016 m, so a page with up to
+  about 1,750 m of relief fits whole in one of them; four layers reach 10,222 m, above Everest.
+  Mexico City (2,202 to 2,446 m) is layer 1 at y 154 to 398. `scripts/atlas_layers.py` writes the
+  `earthcraft_layers` datapack: the layer dimensions and a tick function that moves a player who
+  enters a raised page's slot into its layer at the same x and z, keeping their height where the
+  layer reaches it and landing them on the ground where it does not, and moves them back to the
+  overworld when they leave.
+- **The ocean costs nothing.** Each tile's `level.dat` sets Minecraft's flat generator to sea
+  (`unbuilt_fill: ocean-v1`): a sand floor at y −40, then water up to y 0. Every chunk nobody
+  builds, whether open ocean, all-sea tiles or pages not reached yet, is generated by Minecraft as
+  sea at the right level, with no computation or storage here. Pages and tiles whose terrain
+  samples all lie below −2 m are therefore not built at all: pages are recorded `sea`. The
+  generated floor depth is a placeholder; measured beds exist only in built tiles.
+- Chicago (`tiles/v2`) keeps its own frame: offset −116 m in a y −64 to 959 dimension, with
+  Lake Michigan at y 60. It is not on this datum.
+
+## Water in built tiles
+
+GIS layers map onto blocks almost directly: rasterise a polygon layer onto the tile's 1 m grid,
+then fill whole columns with one numpy mask. `atlas_water.py` (model `sea-level-v2`, plan key
+`water`) does this in the sources stage:
+
+- **Sea** is every cell outside the coastline land polygons whose observed terrain is below 10 m.
+  Its surface is 0 m. Its bed is the Terrarium value, at least 1 m deep.
+- **Lakes** are mapped water polygons inside the land (`natural=water`, `water=*`, riverbank-type
+  waterways; not wetlands). Each polygon gets one level: the 10th percentile of zoom-13 Terrarium
+  samples over the whole polygon, so every tile it crosses agrees. Island rings stay dry. No open
+  global lake bathymetry exists, so depth is a declared presentation estimate: 0.1 m per metre
+  from the shore, between 1 and 10 m.
+- `elevation.tif` and `rasters.npz` hold the carved bed. The observation is kept as
+  `elevation-observed.tif`. `rasters.npz` gains `water_surface` (NaN where dry), and
+  `metric_world.build` fills water from the bed up to it. Beds below the dimension floor are held
+  3 blocks above it and counted in the `water` receipt in `sources.json`.
+- **Rivers** mapped as centrelines (`waterway=river|canal|stream|drain|ditch`, not culverts or
+  tunnels) take their mapped width, else a presentation width by class (river 12 m, canal 8 m,
+  stream 3 m, drain 2 m, ditch 1.5 m). The level is the lowest observed ground within the channel
+  width, so banks never sit below the water; depth is 2 m for rivers and canals, 1 m otherwise.
+- **WorldCover water** (class 80) the map layers leave dry, in patches of at least 100 cells, takes
+  the same local-minimum level, 1 m deep: unmapped ponds, river reaches and shore gaps.
+- Ground is a two-block slab (surface over dirt) that reaches down to one above the lowest of its eight neighbours, so
+  a step of more than two blocks shows soil and stone instead of sky (`geometry_layers.support_floor`).
+- Pages built before the current `TERRAIN_VERSION` (nearest-pixel terraces, see-through steps, and for some no or older water) are
+  reselected and rebuilt in place. The runner upgrades the published plan, which changes the plan hash so old
+  tiles are not adopted, and the rebuilt tiles land in the newest shard, which readers prefer. Old tiles stay
+  visible until their page is rebuilt.
+- Trees: when a page is planned, `atlas_canopy` reads the Meta/WRI 1 m canopy height map over it, finds tree
+  tops (local maxima at least 5 m tall, one per crown radius) and their watershed crowns, and keeps the trees, not
+  the raster (about 200 KB a page instead of 2-8 MB). `metric_world.build` grows each tree: an ellipsoid crown
+  (a cone for narrow conical crowns) of its height and radius, and a trunk on open ground within 3 m of its top.
+  Crowns stay out of building columns and fill air only. Where the detail lane plants LiDAR trees, they replace
+  these. Pages planned before trees are rebuilt in place, as for a terrain change.
+- Colour: when a page is planned, `atlas_colour` finds the clearest Sentinel-2 L2A scenes of the last two years
+  (cloud cover under 20%), reads B04/B03/B02 over the page where each scene's classification is clear, and keeps
+  the per-cell median reflectance on a 10 m grid. `metric_world.build` gives each building's roof cap the concrete
+  block nearest the median colour of its footprint (white, light grey, grey, black, brown, red or orange), and
+  paves built-up WorldCover cells whose colour is not green with stone. A 10 m cell mixes a roof with what is
+  around it, so the colour is a presentation, not a roof material. `receipts/geometry.json` names the colour
+  source (`checks.colour_source`). Pages planned before colour are rebuilt in place.
+- Tiles without `water_surface` (all of Chicago) build as before; WorldCover water there is drawn as
+  a water surface block instead of stone.
+
+Terrain repair: some zoom-15 Terrarium PNGs carry corrupt pixels (off New York: −14,940 m,
+stepping by about 1,017 m, beside 2 m water) or no data at all. Atlas tiles fill no-data pixels
+from zooms 14, 13 and 12 at the same place. A pixel is replaced by the median of zooms 15 and 14
+down to 9 (values below −11,000 m ignored) when it is more than 300 m from that median, or below
+sea level and more than 50 m deeper than it. Seven zooms outvote three corrupt ones. Counts are in
+`sources.json` (`elevation_coarser_zoom_cells`, `water.terrain_repaired_cells`). Chicago terrain
+is unchanged and still refuses missing data.
+
+Terrain sampling: Terrarium zoom 15 is interpolated bilinearly between pixel centres where the four corners agree
+within 50 m, so ~4 m source pixels do not show as terraces on the 1 m grid. Cliffs and corrupt pixels stay nearest.
+A tile under 50% interpolated is rejected.
+
+Terrain source: the planner's tile elevations (`atlas_page.sample_tiles`) and each tile's heights
+(`regional_generate.make_source`, used by the runner and `browser_build.py`) read terrain through one
+module, `atlas_terrain.py`, chosen by the plan's `terrain_source`. It defaults to `terrarium` and is
+left out of `plan.json` when it is the default, so published plans are unchanged. Only `terrarium` is
+accepted for now; a plan naming another source fails. Copernicus GLO-30 (`atlas_glo30.py`) is the
+next source behind this switch (#158 step 5) and comes with a `TERRAIN_VERSION` bump.
+
+Known limit: the Caspian and other below-sea-level water mapped as coastline gets a 0 m surface.
+
+## Pages and order
+
+- A page plans the 512 m tiles of its generation grid that touch its own area and hold land.
+  Its halo belongs to the neighbouring pages. All-sea tiles and pages are left to the generator.
+- A page with ground above about 1,830 m is built in a raised layer, never clipped or compressed.
+  Only a page with more relief than one layer holds, or beyond 85° latitude where the terrain
+  source ends, is **deferred**. Pages deferred for height before layers existed are retried.
+- Pages are taken in rings around `configs/atlas-seeds.json`, starting with San Francisco. Ring 0
+  of every seed comes first, then ring 1, and so on.
+- `tiles/atlas/v3/ec1/ledger.json` records each page as `complete`, `sea`, `deferred` or `active`.
+  Any runner continues from it.
+
+## Dataset layout
+
+```
+tiles/atlas/v3/ec1/ledger.json
+tiles/atlas/v3/ec1/bBBBB/cCCCC/plan.json                 page plan, frame and placement
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/overture-ways.sqlite and .json
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/worldcover.npz        land cover classes, 10 m
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/canopy-trees.npz      trees from the canopy height map
+tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/sentinel-colour.npz   Sentinel-2 median colour, 10 m
+tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/...             same tile layout as tiles/v2
+```
+
+`tiles/atlas/ec1/` (no water) and `tiles/atlas/v2/ec1/` (per-page offsets) hold earlier test
+output. Both are superseded by v3 and are not extended.
+
+Tile ids are region coordinates in the page's own frame. Region `r.<tx>.<tz>` sits at
+`save_offset_blocks + 512·(tx, tz)` in one save. Pages are placed on an 18,432-block grid, and the
+whole Earth fits inside the world border. The installer does not place atlas pages yet.
+
+## Run it
 
 ```sh
-.venv/bin/python scripts/regional_generate.py --frame runs/chicago-adaptation-city-001/frame.json --seed-control
+scripts/atlas_runner.sh                       # setup, token check, 50 min of pages
+EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh
+.venv/bin/python scripts/atlas_page.py next --count 10
+.venv/bin/python scripts/atlas_page.py plan --page ec1/b0865/c0309 --out /tmp/page
 ```
 
-This copies the plan and job list from the dataset's
-`archive/mini-worker-20260929/`. The world templates go in
-`runs/regional/control/templates/`: fetch the public, player-free copy with
-`scripts/clean_templates.py fetch --out runs/regional/control/templates`
-(it produces byte-identical tiles).
-
-Anyone can also contribute compute through dataset pull requests:
-`scripts/contribute.py` (see [CONTRIBUTING.md](../CONTRIBUTING.md)). A
-validator in GitHub Actions (`validate.yml`, every 30 min, repository secret
-`HF_TOKEN`) checks each open pull request and comments PASS or FAIL; it never
-merges. A Linux host can also run it with a regeneration spot check
-(`earthcraft-validate.timer`).
-
-Run, check, stop:
+`atlas_page.py detail` rebuilds finished pages at full quality where USGS 3DEP LiDAR covers them:
+LiDAR ground, building shapes and trees, NAIP roof and ground colour, facades, and WorldCover ground.
+A tile takes about 65 s instead of 4 s. Each page records `detail.json` beside its `plan.json` (state
+`complete` or `no-lidar`, with the plan's SHA-256); the ledger stays the base lane's. A page is taken
+only after its base build is current, and again whenever its plan changes.
 
 ```sh
-# one tile, as a smoke test
-.venv/bin/python scripts/regional_generate.py --frame FRAME --hf-python "$HF_PYTHON" --tiles 17_54 --limit 1
-# keep workers running (unattended)
-.venv/bin/python scripts/regional_supervisor.py --frame FRAME --hf-python "$HF_PYTHON" --footprints
-# status
-.venv/bin/python scripts/regional_generate.py --frame FRAME --status
+.venv/bin/python scripts/atlas_page.py detail --budget-minutes 240 --workers 3
+.venv/bin/python scripts/atlas_page.py detail --page ec1/b0865/c0309
 ```
 
-Stop the supervisor with Ctrl-C or `kill` (its workers stop with it).
-`runs/regional/control/supervisor-status.json` and `control/logs/` show
-progress. Failed tiles retry with backoff; `--requeue-failed` puts them back in
-the queue. `configs/earthcraft-regional-generator.plist` is a launchd template
-for running the supervisor at login.
+Caps: the scratch footprint passed to the generator is computed from the worker count
+(`cache + workers × (tile 1 GiB + batch 1 GiB + hf 1 GiB) + 0.5 GiB`), so one worker per CPU always
+fits. A fixed 24 GiB with 4 GiB per tile refused to start 4 workers.
 
-Source downloads. Will and Kendall terrain comes from county ArcGrid ZIPs
-on the ISGS clearinghouse; one ZIP member is a 31 km east-west strip
-(~1.2 GB inflated). Members are fetched once with parallel 16 MiB range
-requests, kept in the LRU cache and shared by every worker. All workers on a
-machine share at most `EARTHCRAFT_HOST_CONNECTIONS` (default 4) connections
-per source host, with exponential backoff on 429/5xx. At start the supervisor
-ranks pending tiles so tiles reading the same strip run back to back
-(`--route-locality`, once per plan), and each worker prefetches the next
-tiles' members while its current tile computes.
+Speed: a tile takes about 3.5 s of CPU (sources 0.4 s, build 2.8 s, verify 0.3 s). The verifier
+decodes only the sections a chunk stores, not the whole 4,064-block column. One worker
+runs per CPU (at most 6), and each commits 24 tiles at a time. Hugging Face commits, not tile
+builds, were the bottleneck at 4 tiles per commit.
 
-### Scaling
+`atlas_runner.sh` holds a lock, so overlapping hourly runs exit at once. It installs
+`requirements-atlas.txt`, fetches the client JAR and player-free templates, and checks the token
+before it builds anything.
 
-- **More workers on one box:** set `EARTHCRAFT_WORKERS=N` in
-  `/etc/earthcraft/pipeline.env` (or pass `--workers N`, 1-8) and restart. On
-  AWS the footprint cap grows with it (cache + 5 GiB per worker + 1 GiB).
-- **More boxes:** `scripts/aws_pipeline_setup.sh launch --count N` starts N
-  more identical spot boxes that bootstrap themselves. Add `--dry-run` to
-  print the AWS calls without launching anything.
-- **No collisions without a shared database:** every box is tagged
-  `EarthcraftShard=i/T` and claims only its share (`--shard i/T`, or
-  `EARTHCRAFT_SHARD`): whole 4-tile (2 km) east-west bands of the plan grid,
-  band mod T, so source strips stay on one box. Existing boxes pick up a new
-  tag at their next update tick. A tile that is already on the Hub is adopted,
-  not regenerated, so re-sharding never duplicates work.
+When an attempt fails (a network error, Hugging Face answering 429 or 5xx, a crash mid-page),
+`scripts/atlas_supervise.sh` starts it again after 60 s, then 120 s and 240 s, with the minutes
+still left as its budget. It stops after 4 attempts, or when fewer than 8 minutes would be left.
+The log shows `atlas_attempt_start`, `atlas_run_retry` and `atlas_run_gave_up`. A paused page
+resumes from its journal on the next attempt, as it does on the next hourly run.
 
-## 2. Install into the save
+- **Token.** Uploads need a Hugging Face write token. On a Mac or Linux host, export `HF_TOKEN`.
+  In a Claude Code cloud session, save it as a network secret for host `huggingface.co` (not
+  `*.huggingface.com`). The runner then sends the placeholder `proxy-injected`, and the proxy
+  supplies the real token. The token must also be allowed to create datasets in the owner's
+  account: when the dataset or its newest shard is full, the run opens the next shard
+  (`EricSpencer00/earthcraft-shard-N`, [DATASET.md](DATASET.md#shards)) and keeps publishing.
+- **Cloud network hosts.** A cloud session needs these hosts allowed: `huggingface.co`,
+  `cdn-lfs.hf.co`, `cas-bridge.xethub.hf.co`, `cas-server.xethub.hf.co`,
+  `elevation-tiles-prod.s3.amazonaws.com`, `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`,
+  `overturemaps-us-west-2.s3.amazonaws.com`, `piston-meta.mojang.com`, `esa-worldcover.s3.eu-central-1.amazonaws.com`,
+  `dataforgood-fb-data.s3.amazonaws.com` and
+  `piston-data.mojang.com`.
 
-Quit Minecraft to the title screen first. The installer refuses while the game
-holds the save's `session.lock`.
-
-```sh
-.venv/bin/python scripts/hf_install.py --save runtime/traversal/saves/Earthcraft --hf-python "$HF_PYTHON" --dry-run
-.venv/bin/python scripts/hf_install.py --save runtime/traversal/saves/Earthcraft --hf-python "$HF_PYTHON"
-```
-
-It downloads tiles that are not yet in the save, adds missing chunks, and
-upgrades a chunk only if nobody changed it in the game. Before it touches a
-file it backs up the original to `archive/install-backups/` in the dataset.
-At the end it runs `hf_store.py push-world --only-changed` to update `world/`.
-
-## 3. Detail passes
-
-`detail_build.py` builds layers (buildings, trees, street, streetlights,
-facades), `detail_water.py` builds water, and `detail_apply.py` writes them
-into **copies** of region files, never into the open save. See
-[STREET_DETAIL.md](STREET_DETAIL.md).
-
-## 4. Visual QA
-
-```sh
-node scripts/qa_sample.mjs --count 24 --out runs/scratch/qa/<run-id>
-```
-
-It renders random chunks from the dataset through the 3D viewer. Score them
-with `.claude/commands/qa-chunks.md`, then upload the run with
-`hf_store.py push-files`.
-
-## 5. Game load check
-
-```sh
-PYTHONPATH=scripts .venv/bin/python scripts/load_check.py --accept-eula --count 3
-```
-
-It puts published tiles in an empty world, starts Mojang's 1.21.10 dedicated server (Java 21+),
-force-loads every chunk and asks the server whether sampled positions hold the generator's
-blocks. `load-check.yml` runs it nightly once the repository variable `MINECRAFT_EULA` is `true`
-(running the server means agreeing to the Minecraft EULA).
-
-## Disk rules
-
-- Every write goes through a guard with a byte cap and a free-space floor,
-  checked before each write. Defaults: source cache 12 GiB, total footprint
-  25 GiB, one tile 4 GiB, free-space floor 40 GiB.
-- When the guard refuses, workers wait; they do not fail.
-- Scratch lives in `runs/scratch/<task>/` and is empty when a task ends.
-- Nothing bulky is kept locally: the dataset is the only durable store.
-- Keep Hugging Face caches inside scratch, never in `~/.cache`.
-
-## `hf_store.py` commands
-
-| Command | Use |
-| --- | --- |
-| `push-batch` | Upload a batch of packaged tiles (used by the generator). |
-| `push-world` | Upload a closed save to `world/` (`--only-changed` for a sync). |
-| `push-files` | Upload arbitrary files, such as QA runs or detail layers. |
-| `verify` | Check remote files against their recorded hashes. |
-| `migrate` | Move older private datasets into this one. |
-
-## Health monitoring
-
-A GitHub Actions workflow (`monitor.yml`) runs every 4 hours to check pipeline freshness, dataset integrity, CI health, and site availability. See `scripts/monitor.py`.
+Only one runner should take pages at a time. The ledger has a single writer, and two runners
+would pick the same page. They would adopt each other's published tiles, which is safe but wastes
+work. Chicago (`tiles/v2`) runs independently on mb16.

@@ -60,7 +60,7 @@ def get(url, limit=128 * MiB):
 
 
 def bitmap_tiles(entry):
-    """Tile ids from a status bitmap (scripts/aws_pipeline_setup.sh status)."""
+    """Tile ids from a status bitmap (status/pipeline.json)."""
     if not entry:
         return []
     bits = zlib.decompress(base64.b64decode(entry['bitmap']))

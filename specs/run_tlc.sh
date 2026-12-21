@@ -18,11 +18,5 @@ check() {  # module config expect(pass|violation)
 }
 check MCCacheLeases CacheLeasesFixed   pass
 check MCCacheLeases CacheLeasesBuggy   violation
-check Deploy        Deploy_fixed_fresh pass
-check Deploy        Deploy_fixed_stuck pass
-check Deploy        Deploy_pr29_fresh  violation
-check Deploy        Deploy_pr29_stuck  violation
-check Deploy        Deploy_head_fresh  violation
-check Deploy        Deploy_head_stuck  violation
 rm -f ./*_TTrace_*
 exit $status

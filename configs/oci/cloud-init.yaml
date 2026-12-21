@@ -1,14 +1,28 @@
 #cloud-config
-# User data for an Oracle Cloud Always Free Ampere A1 instance (4 OCPU, 24 GB, Ubuntu 24.04 aarch64).
-# Public bootstrap only: no token, no private files. `aws_pipeline_setup.sh push <host>` copies the
-# client JAR, templates, frame and HF token afterwards; the service waits for them.
+# User data for an Oracle Cloud Always Free Ampere A1 instance (Ubuntu 24.04 aarch64). Public bootstrap only:
+# copy a dataset write token to /etc/earthcraft/hf_token after boot and the service starts building.
+packages: [git, python3-venv]
 write_files:
-  - path: /etc/earthcraft/pipeline.env
-    permissions: '0644'
+  - path: /etc/systemd/system/earthcraft-atlas.service
     content: |
-      EARTHCRAFT_BRANCH=main
-      EARTHCRAFT_PROVIDER=oci
-      EARTHCRAFT_WORKERS=4
-      EARTHCRAFT_MEMORY_MAX=20G
+      [Unit]
+      Description=Earthcraft atlas pages past the runner's front
+      After=network-online.target
+      ConditionPathExists=/etc/earthcraft/hf_token
+      [Service]
+      ExecStart=/opt/earthcraft/scripts/atlas_host.sh
+      Restart=always
+      RestartSec=60
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/earthcraft-atlas.path
+    content: |
+      [Path]
+      PathExists=/etc/earthcraft/hf_token
+      [Install]
+      WantedBy=multi-user.target
 runcmd:
-  - [bash, -c, "curl -fsSL https://raw.githubusercontent.com/EricSpencer00/earthcraft/main/scripts/aws_pipeline_setup.sh -o /root/earthcraft-setup.sh && bash /root/earthcraft-setup.sh bootstrap > /var/log/earthcraft-bootstrap.log 2>&1"]
+  - [mkdir, -p, /etc/earthcraft]
+  - [git, clone, -q, https://github.com/EricSpencer00/earthcraft, /opt/earthcraft]
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, earthcraft-atlas.path, earthcraft-atlas.service]

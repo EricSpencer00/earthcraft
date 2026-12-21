@@ -1,4 +1,4 @@
-// Bitmaps in status/pipeline.json (scripts/aws_pipeline_setup.sh status) and progress/world.json
+// Bitmaps in status/pipeline.json (written by the retired Chicago host lane) and progress/world.json
 // (scripts/site_cache.py): base64(zlib(bits)), bit i = (z - z0) * width + (x - x0), least
 // significant bit first. A few KB stand in for lists of hundreds of thousands of ids.
 export async function decodeBits(map){

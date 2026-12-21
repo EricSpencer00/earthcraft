@@ -124,28 +124,23 @@ guide is in [CONTRIBUTING.md](CONTRIBUTING.md#contribute-compute).
 
 ## How it works
 
-1. The world is cut into 512 m × 512 m tiles.
-2. `scripts/regional_generate.py` builds one tile at a time from open data.
-   `scripts/regional_supervisor.py` keeps the workers running.
-3. Each finished tile is uploaded to the Hugging Face dataset by
-   `scripts/hf_store.py`, then deleted locally. Local disk use stays capped.
-4. `scripts/hf_install.py` downloads tiles into the one Minecraft save.
-5. Trees, facades and ground cover are added in one pass over each tile.
+1. The Earth is cut into pages about 16 km across, each split into 512 m tiles (`scripts/atlas_page.py`).
+2. A page is planned from open data, then each tile is built by the generator: terrain, water, land cover,
+   buildings, roads and trees, with colour from satellite and aerial photos.
+3. Tiles go straight to the Hugging Face dataset (`scripts/hf_store.py`); local disk use stays capped.
+4. Builders: the runner takes pages outward from the seed cities in `configs/atlas-seeds.json`, GitHub
+   Actions builds pages further out and rebuilds tiles at full quality from LiDAR, and visitors' browsers
+   build tiles that are merged only when they match the runner's build byte for byte.
 
-The pipeline runs unattended on one server. See [docs/PIPELINE.md](docs/PIPELINE.md)
-and [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+See [docs/PIPELINE.md](docs/PIPELINE.md).
 
 ## Play the world
 
 1. Install Minecraft Java Edition 1.21.10.
-2. Download the regions you want. The whole Chicago world is in `world/`, and
-   newer Chicago tiles are under `tiles/v2/<tile>/` and Earth tiles under
-   `tiles/atlas/v3/ec1/`. See [docs/DATASET.md](docs/DATASET.md).
-3. Put the region files in `saves/Earthcraft/region/` (flat, without the
-   `<bx>/` subfolders) with the `level.dat` from `world/meta/`, and open the world.
+2. Download the regions you want from `tiles/atlas/v3/ec1/` in the dataset, or let
+   `scripts/hf_install.py` place them in the one save. See [docs/DATASET.md](docs/DATASET.md).
 
-A few regions load fast. The full world is tens of gigabytes, so start with
-the places you want to see.
+A few regions load fast. The whole world is large, so start with the places you want to see.
 
 ## Run the pipeline
 
@@ -162,10 +157,10 @@ write token to upload.
 
 | Path | What it is |
 | --- | --- |
-| `scripts/` | The pipeline: generator, supervisor, store, installer, detail passes, QA sampler. |
+| `scripts/` | The pipeline: atlas pages, generator, store, installer, QA. |
 | `dashboard/` | The website (static files, no build step). Published by GitHub Pages. |
 | `tests/` | Offline Python tests and browser tests for the site. |
-| `configs/` | City list for the site, and service templates for the server. |
+| `configs/` | Seed cities, data sources, the site's city list, and the spare-host setup. |
 | `progress/earth.json` | Coverage snapshot the site's map reads. Rebuilt on deploy. |
 | `docs/readme/` | The pictures on this page. |
 | `runtime/traversal/saves/Earthcraft` | The one Minecraft save (not in git). |
@@ -173,7 +168,7 @@ write token to upload.
 
 ## Docs
 
-- [docs/PIPELINE.md](docs/PIPELINE.md) — generate, upload, install, detail; disk rules.
+- [docs/PIPELINE.md](docs/PIPELINE.md) — how pages and tiles are built and published.
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — where a tile's time goes.
 - [docs/DATASET.md](docs/DATASET.md) — what is in the Hugging Face dataset.
 - [docs/SITE.md](docs/SITE.md) — the map, the 3D viewer, and the view cache.
