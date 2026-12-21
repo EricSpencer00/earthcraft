@@ -276,7 +276,8 @@ class MonitorShardTests(unittest.TestCase):
     def test_the_newest_shard_with_a_tile_commit_wins(self):
         commits = {
             f'{monitor.HF_DATASET}-shard-2': [{'title': f'Open shard 2 of {monitor.HF_DATASET} [hf_store]'}],
-            monitor.HF_DATASET: [{'title': 'Generate tiles/v2: 8 tile(s)', 'id': 'base'}],
+            monitor.HF_DATASET: [{'title': 'Generate tiles/v2: 8 tile(s)', 'id': 'old-layer'},
+                                 {'title': 'Generate tiles/atlas/v3/ec1/b0001/c0001: 8 tile(s)', 'id': 'base'}],
         }
         def fetch(url, headers=None):
             return next(value for repo, value in commits.items() if f'/datasets/{repo}/commits' in url)
@@ -284,7 +285,7 @@ class MonitorShardTests(unittest.TestCase):
                 mock.patch.object(monitor, 'fetch_json', side_effect=fetch):
             repo, commit, error = monitor.newest_tile_commit()
         self.assertEqual((repo, commit['id'], error), (monitor.HF_DATASET, 'base', None))
-        commits[f'{monitor.HF_DATASET}-shard-2'].insert(0, {'title': 'Generate tiles/v2: 1 tile(s)', 'id': 'new'})
+        commits[f'{monitor.HF_DATASET}-shard-2'].insert(0, {'title': 'Generate tiles/atlas/v3/ec1/b0001/c0002: 1 tile(s)', 'id': 'new'})
         with mock.patch.object(monitor, 'dataset_repos', return_value=list(commits)), \
                 mock.patch.object(monitor, 'fetch_json', side_effect=fetch):
             repo, commit, _ = monitor.newest_tile_commit()

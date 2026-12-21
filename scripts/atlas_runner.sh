@@ -19,13 +19,17 @@ mkdir -p "$WORK" "$ROOT/vendor"
 # runs this script again for each attempt, restarting it after a failure while time is left.
 if [ -z "${EARTHCRAFT_ATLAS_ATTEMPT:-}" ]; then
   exec 9>"$LOCK"
-  if ! flock -n 9; then echo '{"event":"atlas_run_skipped","reason":"another run holds the lock"}'; exit 0; fi
+  # flock(1) where it exists; elsewhere (macOS) the same BSD lock taken on fd 9 by Python.
+  if command -v flock >/dev/null; then locked() { flock -n 9; }
+  else locked() { python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; }; fi
+  if ! locked; then echo '{"event":"atlas_run_skipped","reason":"another run holds the lock"}'; exit 0; fi
   exec "$ROOT/scripts/atlas_supervise.sh" "$ROOT/scripts/atlas_runner.sh"
 fi
 echo "{\"event\":\"atlas_attempt_start\",\"attempt\":$EARTHCRAFT_ATLAS_ATTEMPT,\"budget_minutes\":${EARTHCRAFT_ATLAS_BUDGET:-50}}"
 
 if [ ! -x "$PY" ]; then
-  if command -v uv >/dev/null; then uv venv -q -p python3.11 "$ROOT/.venv"; else python3.11 -m venv "$ROOT/.venv"; fi
+  if command -v uv >/dev/null; then uv venv -q -p python3.11 "$ROOT/.venv"
+  else "$(command -v python3.11 || command -v python3)" -m venv "$ROOT/.venv"; fi
 fi
 if command -v uv >/dev/null; then uv pip install -q -p "$PY" -r requirements-atlas.txt
 else "$PY" -m pip install -q -r requirements-atlas.txt; fi

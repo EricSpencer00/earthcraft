@@ -1,9 +1,9 @@
 // Whole-Earth atlas progress, read live from the ledger the hourly runs publish
 // (tiles/atlas/v3/ec1/ledger.json, newest shard first). The Chicago snapshot on the map is a
 // separate, older world; without this the atlas pages the runs build every hour never show.
-import {pageBounds} from './atlas.mjs?v=atlas-5';
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-11';
-import {EARTH_BREADTH} from './layers.mjs?v=layers-2';
+import {pageBounds} from './atlas.mjs?v=atlas-6';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-12';
+import {EARTH_BREADTH} from './layers.mjs?v=layers-3';
 import {staleParts} from './atlas-versions.mjs?v=versions-2';
 
 const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;

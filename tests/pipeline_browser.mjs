@@ -13,8 +13,8 @@ await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const origin=`http://127.0.0.1:${server.address().port}`,revision='a'.repeat(40);
 const header=Buffer.alloc(8192); // An absent excerpt is a valid outcome; it must not fabricate geometry.
 const now=new Date().toISOString();
-let batch={id:revision,date:now,title:'Generate tiles/v2: 2 tile(s) -136_68, -130_68: batch 1 (16 files) [hf_store]'};
-const manifest={schema:'earthcraft.generated-tile.v2',tile:'-136_68',region:{x:-136,z:68},quality:'scan-points-and-roof',generator:{seconds:697},files:[{role:'region',path:'tiles/v2/-136_68/region/r.-136.68.mca',bytes:4202496,sha256:'f'.repeat(64)}]};
+let batch={id:revision,date:now,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 2 tile(s) -136_68, -130_68: batch 1 (16 files) [hf_store]'};
+const manifest={schema:'earthcraft.generated-tile.v2',tile:'-136_68',region:{x:-136,z:68},quality:'scan-points-and-roof',generator:{seconds:697},files:[{role:'region',path:'tiles/atlas/v3/ec1/b0885/c0544/-136_68/region/r.-136.68.mca',bytes:4202496,sha256:'f'.repeat(64)}]};
 const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const problems=[];let commitsFail=false,old=false,regionRequests=0;
 await mkdir(resolve(root,'test-results'),{recursive:true});
@@ -23,11 +23,10 @@ try{
   await context.route('https://huggingface.co/**',async route=>{
     const url=route.request().url();let value;
     if(url.includes('/api/datasets/EricSpencer00/earthcraft-shard-'))return route.fulfill({status:404,body:'Not found'});
-    if(url.endsWith('/tiles/atlas/v3/ec1/ledger.json'))return route.fulfill({status:404,body:'Not found',headers:{'Access-Control-Allow-Origin':'*'}});
-    if(url.includes('/paths-info/'))value=[{type:'file',path:'tiles/v2/-136_68/tile.json'}];
+    if(url.includes('/tiles/atlas/v4/'))return route.fulfill({status:404,body:'Not found',headers:{'Access-Control-Allow-Origin':'*'}});
+    if(url.endsWith('/tiles/atlas/v3/ec1/ledger.json'))value={pages:{'ec1/b0885/c0544':{state:'complete',tiles:2}}};
     else if(url.includes('/commits/main')){if(commitsFail)return route.fulfill({status:503,body:'Unavailable'});value=[{...batch,date:old?new Date(Date.now()-4*3600000).toISOString():now}];}
     else if(url.endsWith('/tile.json'))value=manifest;
-    else if(url.includes('/tree/')&&url.includes('/tiles/v2'))value=[{type:'directory',path:'tiles/v2/-136_68'},{type:'directory',path:'tiles/v2/-130_68'}];
     else if(url.endsWith('/r.-136.68.mca')){regionRequests++;return route.fulfill({status:206,body:header,headers:{'Content-Range':'bytes 0-8191/4202496','Content-Type':'application/octet-stream','Access-Control-Allow-Origin':'*'}});}
     else throw Error('Unexpected network request: '+url);
     return route.fulfill({status:200,body:JSON.stringify(value),contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'}});

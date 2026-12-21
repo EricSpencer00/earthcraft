@@ -1,9 +1,9 @@
 // Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
-import {locateAll} from './atlas.mjs?v=atlas-5';
+import {locateAll} from './atlas.mjs?v=atlas-6';
 import {frameForward} from './frame.mjs';
-import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-2';
+import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-3';
 import {staleParts,lacking,isFull,lidarAt} from './atlas-versions.mjs?v=versions-2';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;

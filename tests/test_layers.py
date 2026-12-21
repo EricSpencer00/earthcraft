@@ -19,7 +19,8 @@ class LayerTests(unittest.TestCase):
     def test_commit_title_round_trips(self):
         js = (ROOT / 'dashboard' / 'layers.mjs').read_text()
         pattern = re.search(r'export const COMMIT=/(.+)/;', js).group(1).replace('\\/', '/')
-        for root in (layers.CHICAGO, f'{layers.EARTH}/b0885/c0544'):
+        self.assertIsNone(re.match(pattern, layers.commit_label(layers.CHICAGO, ['1_2'])), 'the site reads atlas tiles only')
+        for root in (f'{layers.EARTH}/b0885/c0544',):
             tiles = [f'{i}_2' for i in range(8)]
             m = re.match(pattern, layers.commit_label(root, tiles) + ': batch 1 (40 files) [hf_store]')
             self.assertEqual((m.group(1), m.group(2)), (root, '8'))

@@ -13,7 +13,7 @@ class FreshnessTests(unittest.TestCase):
 
     def report(self, age_hours):
         date = (datetime.now(timezone.utc) - timedelta(hours=age_hours)).isoformat()
-        commit = {'title': 'Generate tiles/v2: 1 tile(s) 1_2', 'date': date}
+        commit = {'title': 'Generate tiles/atlas/v3/ec1/b0001/c0001: 1 tile(s) 1_2', 'date': date}
         result = monitor.MonitorReport()
         with patch.object(monitor, 'fetch_json', return_value=[commit]):
             monitor.check_pipeline_freshness(result)
