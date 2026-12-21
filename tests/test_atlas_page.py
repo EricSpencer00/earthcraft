@@ -673,3 +673,10 @@ class DetailLaneTests(unittest.TestCase):
             db.commit()
             db.close()
             self.assertEqual(atlas_page.detail_stages(tmp), {'complete': 2, 'pending': 1})
+
+    def test_breadth_record_creates_its_folder(self):
+        # A breadth run whose records folder does not exist yet must still keep its record.
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'runs' / 'records' / 'record.json'
+            atlas_page.write_record(target, {'page': 'ec1/b0656/c1237', 'built': 256})
+            self.assertEqual(json.loads(target.read_text()), {'built': 256, 'page': 'ec1/b0656/c1237'})

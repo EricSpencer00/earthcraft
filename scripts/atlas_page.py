@@ -1107,6 +1107,12 @@ def breadth_pick(args, log=print):
     return 0
 
 
+def write_record(path, record):
+    """Write a breadth record, creating its folder first (the publish has already succeeded)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, sort_keys=True))
+
+
 def breadth_page(args, log=print):
     """Plan one page and build every tile with the visitors' generator (LQ), BREADTH_CHUNK tiles a commit, until the budget
     is spent. Never replaces a full-quality tile. Publishes breadth.json beside the plan and writes it to --record."""
@@ -1143,7 +1149,7 @@ def breadth_page(args, log=print):
     (staging / BREADTH).write_text(json.dumps(record, indent=1, sort_keys=True))
     publish(staging, page_root(address), repo=args.repo, scratch=scratch / 'hf', python=sys.executable)
     if args.record:
-        Path(args.record).write_text(json.dumps(record, sort_keys=True))
+        write_record(Path(args.record), record)
     log(json.dumps({'event': 'atlas_breadth_page', **record}), flush=True)
     return 0
 
