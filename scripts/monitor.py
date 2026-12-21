@@ -108,7 +108,7 @@ def newest_tile_commit() -> Tuple[Optional[str], Optional[Dict[str, Any]], Optio
         if not commits:
             return None, None, f"Cannot fetch HF commits for {repo}"
         for commit in commits:
-            if commit.get("title", "").startswith("Generate tiles/"):
+            if commit.get("title", "").startswith("Generate tiles/atlas/"):
                 return repo, commit, None
     return None, None, "No tile-generation commits found"
 

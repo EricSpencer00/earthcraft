@@ -2,12 +2,12 @@ import {installCellBrowser} from './cell-browser.mjs?v=simple-3';
 import {parseCoordinates,placeIndex,searchPlaces,fold} from './location-search.mjs?v=places-1';
 import {frameInverse,frameForward} from './frame.mjs?v=frame-2';
 import {decodeBits} from './fresh-tiles.mjs?v=fresh-2';
-import {CHICAGO,LAKE} from './layers.mjs?v=layers-2';
+import {CHICAGO,LAKE} from './layers.mjs?v=layers-3';
 import {geocoder,GeocodeError} from './geocode.mjs?v=geocode-1';
-import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-11';
-import {pageInverse,locate} from './atlas.mjs?v=atlas-5';
+import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=lookup-12';
+import {pageInverse,locate} from './atlas.mjs?v=atlas-6';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
-import {loadProgress,extent,tour,ago} from './atlas-progress.mjs?v=progress-8';
+import {loadProgress,extent,tour,ago} from './atlas-progress.mjs?v=progress-9';
 import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-7';
 
 const $=id=>document.getElementById(id);
@@ -410,7 +410,7 @@ function facts(rows){
   $('selection-coords').hidden=!rows.length;
 }
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=area-2');
+  cellPreview??=import('./cell-preview.mjs?v=area-3');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){

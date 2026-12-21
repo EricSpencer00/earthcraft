@@ -1,8 +1,8 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-11';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-12';
 import {archiveFetch} from './atlas-range.mjs';
-import {CHICAGO,EARTH,COMMIT} from './layers.mjs?v=layers-2';
+import {EARTH,COMMIT} from './layers.mjs?v=layers-3';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
@@ -12,15 +12,6 @@ const root=repo=>`${HUB}/datasets/${repo}`;
 export const feedUrl=repo=>`${HUB}/api/datasets/${repo}/commits/main?limit=100`;
 export const STALL_MS=90*60000;
 
-// Folders that can hold a batch's tile: the root its commit names, else (older commits titled
-// tiles/v2 for both) Chicago, then the Earth pages the ledger touched last.
-export function tileFolders(tile,ledger,pages=6,root=CHICAGO){
-  if(!TILE.test(tile))throw Error('Invalid tile publication.');
-  if(root!==CHICAGO)return [`${root}/${tile}`];
-  const recent=Object.entries(ledger?.pages||{}).filter(([id,p])=>PAGE.test(id)&&(p?.state==='active'||p?.state==='complete'))
-    .sort(([,a],[,b])=>(b.state==='active')-(a.state==='active')||String(b.updated_utc).localeCompare(String(a.updated_utc)));
-  return [`${CHICAGO}/${tile}`,...recent.slice(0,pages).map(([id])=>`${EARTH}/${id.slice(4)}/${tile}`)];
-}
 // Tiles in finished atlas pages, from the page ledger.
 export function atlasTiles(ledger){
   const done=Object.values(ledger?.pages||{}).filter(p=>p?.state==='complete');
@@ -56,9 +47,9 @@ export function activePage(ledger){
   return {id,share:total?Math.floor(100*(Number(stages.complete)||0)/total):null};
 }
 
-export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`${CHICAGO}/${tile}`}={}){
+export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`${batch.root}/${tile}`}={}){
   const atlasFolder=folder.endsWith(`/${tile}`)&&PAGE.test('ec1/'+folder.slice(`${EARTH}/`.length,-tile.length-1))&&folder.startsWith(`${EARTH}/`);
-  if(!SHA.test(batch.revision)||!TILE.test(tile)||!batch.tiles.includes(tile)||folder!==`${CHICAGO}/${tile}`&&!atlasFolder)throw Error('Invalid tile publication.');
+  if(!SHA.test(batch.revision)||!TILE.test(tile)||!batch.tiles.includes(tile)||!atlasFolder)throw Error('Invalid tile publication.');
   const [x,z]=tile.split('_').map(Number);
   if(manifest?.schema!=='earthcraft.generated-tile.v2'||manifest.tile!==tile||manifest.region?.x!==x||manifest.region?.z!==z)throw Error('The tile manifest does not match this publication.');
   const region=manifest.files?.find(f=>f.role==='region');
@@ -91,30 +82,6 @@ async function jsonPage(url,limit=2*1024*1024){
 }
 async function json(url,limit){return (await jsonPage(url,limit)).data;}
 
-// List directory names only, at the same immutable publication as the preview.
-// Ten bounded pages cap work; beyond that the result is explicitly a lower bound.
-export async function publishedTileCount(revision,read=jsonPage,repo=REPO){
-  if(!SHA.test(revision))throw Error('Invalid publication revision.');
-  const prefix=`${HUB}/api/datasets/${repo}/tree/${revision}/${CHICAGO}`;
-  let url=prefix+'?recursive=false&expand=false&limit=1000',pages=0;
-  const tiles=new Set();
-  while(url&&pages<10){
-    const {data,link}=await read(url,512*1024);
-    if(!Array.isArray(data)||data.length>1000)throw Error('Invalid published-tile listing.');
-    for(const entry of data){
-      const tile=String(entry.path||'').slice(`${CHICAGO}/`.length);
-      if(entry.type==='directory'&&entry.path===`${CHICAGO}/${tile}`&&TILE.test(tile))tiles.add(tile);
-    }
-    const next=/<([^>]+)>;\s*rel="next"/.exec(link)?.[1];
-    if(next){
-      const continuation=new URL(next);
-      if(continuation.origin!==HUB||continuation.username||continuation.password||
-          decodeURIComponent(continuation.pathname)!==new URL(prefix).pathname)throw Error('Unexpected tile-list continuation.');
-    }
-    url=next;pages++;
-  }
-  return {count:tiles.size,complete:!url};
-}
 export const dateLabel=at=>new Date(at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 export function ageLabel(at,now=Date.now()){
   const minutes=Math.max(0,Math.floor((now-at)/60000));
@@ -139,7 +106,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=part-1');
+        preview??=await import('./cell-preview.mjs?v=part-2');
         if(generation!==drawGeneration)return;
         // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
         const [rx,rz]=source.tile.split('_');
@@ -170,28 +137,17 @@ export function installPipeline(doc=document){
       const latest=batches[0],tile=latest.tiles[0];
       text('publication-state',`Latest batch: ${latest.count} tile${latest.count===1?'':'s'}, published ${ageLabel(latest.at)}.`);
       if(shown!==latest.revision){
-        const folders=tileFolders(tile,ledger?.data,6,latest.root);
-        const found=await fetch(`${HUB}/api/datasets/${repo}/paths-info/${latest.revision}`,{method:'POST',credentials:'omit',signal:AbortSignal.timeout(20000),
-          headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(folders.map(f=>['paths',`${f}/tile.json`]))}).then(r=>r.ok?r.json():[]);
-        const folder=folders.find(f=>Array.isArray(found)&&found.some(row=>row?.path===`${f}/tile.json`));
-        if(!folder)throw Error('The latest tile could not be found in the dataset.');
+        const folder=`${latest.root}/${tile}`;
         const manifest=await json(`${root(repo)}/resolve/${latest.revision}/${folder}/tile.json`,512*1024);
         current=tileSource(manifest,latest,tile,{repo,folder});shown=latest.revision;
         // Atlas tiles in a finished page's v4 part (null when none): the preview reads them from there.
-        current.archive=folder.startsWith(`${EARTH}/`)?await reader.tilePart(folder):null;
+        current.archive=await reader.tilePart(folder);
         current=withArchive(current,current.archive);
-        text('published-tiles','Checking');
-        const atlas=folder.startsWith(`${EARTH}/`)&&ledger?atlasTiles(ledger.data):null;
-        if(atlas){
-          text('published-tiles',count(atlas.tiles));
-          text('published-basis',`Tiles in ${count(atlas.pages)} finished Earth pages.`);
-        }else void publishedTileCount(latest.revision,jsonPage,repo).then(result=>{
-          if(shown!==latest.revision)return;
-          text('published-tiles',(result.complete?'':'At least ')+count(result.count));
-          text('published-basis',`Chicago tile folders at publication ${latest.revision.slice(0,8)}.`);
-        }).catch(()=>{if(shown===latest.revision){text('published-tiles','Unavailable');text('published-basis','The published tile count could not be read.');}});
+        const atlas=atlasTiles(ledger?.data);
+        text('published-tiles',ledger?count(atlas.tiles):'Unavailable');
+        text('published-basis',`Tiles in ${count(atlas.pages)} finished pages.`);
         text('tile-id',tile);text('tile-published',dateLabel(latest.at));
-        text('tile-description',`An excerpt from tile ${tile}${atlas?` of atlas page ${folder.split('/').slice(3,6).join('/')}`:''} in the latest published batch. Each tile covers 512 × 512 m; this view shows its centre.`);
+        text('tile-description',`An excerpt from tile ${tile} of page ${folder.split('/').slice(3,6).join('/')} in the latest published batch. Each tile covers 512 × 512 m; this view shows its centre.`);
         text('tile-quality',({LQ:'Base terrain','scan-roof':'LiDAR roofs','scan-points-and-roof':'LiDAR points & roofs','classified-scan-points':'Classified LiDAR points'})[manifest.quality]||'Not recorded');
         const seconds=manifest.generator?.seconds;text('tile-duration',Number.isFinite(seconds)?`${(seconds/60).toFixed(1)} min`:'Not recorded');
         link('tile-open',current.href);link('tile-manifest',`${root(repo)}/blob/${latest.revision}/${folder}/tile.json`);link('tile-commit',`${root(repo)}/commit/${latest.revision}`);
