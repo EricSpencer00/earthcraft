@@ -570,6 +570,36 @@ def repo_full(error):
     return bool(REPO_FULL.search(text))
 
 
+# The Hub appends one .gitattributes line per LFS file whose name no rule covers, and refuses every commit
+# once .gitattributes passes 10 MiB. Shard 3 reached it on 2026-12-21 (117,441 lines, nearly all *.mcp):
+# every upload failed. Two wildcard rules cover what we publish; a shard starts with them, and a refused
+# commit compacts the file and tries again.
+LFS_ATTRIBUTES = 'filter=lfs diff=lfs merge=lfs -text'
+LFS_PATTERNS = ('*.mcp', '*.sqlite')
+ATTRIBUTES_FULL = re.compile(r'larger than 10 MiB.*\.gitattributes', re.I | re.S)
+
+
+def attributes_full(error):
+    """True when the Hub refused a commit because .gitattributes is over its 10 MiB limit."""
+    response = getattr(error, 'response', None)
+    return bool(ATTRIBUTES_FULL.search(f'{error} {getattr(response, "text", "") or ""}'))
+
+
+def compact_gitattributes(text):
+    """.gitattributes with LFS_PATTERNS, less every one-file LFS line those patterns already cover."""
+    lines = text.splitlines()
+    rules = {line.split(None, 1)[0] for line in lines if line.strip() and not line.startswith('#')}
+    lines += [f'{pattern} {LFS_ATTRIBUTES}' for pattern in LFS_PATTERNS if pattern not in rules]
+    kept = []
+    for line in lines:
+        path, _, attributes = line.partition(' ')
+        covered = ('/' in path and not any(c in path for c in '*?[') and attributes.split() == LFS_ATTRIBUTES.split()
+                   and any(fnmatch.fnmatchcase(path.rsplit('/', 1)[-1], p) for p in LFS_PATTERNS))
+        if not covered:
+            kept.append(line)
+    return '\n'.join(kept) + '\n'
+
+
 def shard_card(base, repo, number):
     return f'''---
 pretty_name: Earthcraft (shard {number})
@@ -822,13 +852,15 @@ class VerificationError(RuntimeError):
 
 class BatchCommitter:
     def __init__(self, hub, repo_id, ledger, guard, *, retry, log, max_bytes=GiB, max_files=400,
-                 revision='main', label='upload', expand=True, on_flushed=None, on_full=None):
+                 revision='main', label='upload', expand=True, on_flushed=None, on_full=None,
+                 on_attributes=None):
         if max_files < 1 or max_bytes < 1:
             raise ValueError('Positive batch bounds are required')
         self.hub, self.repo_id, self.ledger, self.guard = hub, repo_id, ledger, guard
         self.retry, self.log, self.max_bytes, self.max_files = retry, log, max_bytes, max_files
         self.revision, self.label, self.expand, self.on_flushed = revision, label, expand, on_flushed
         self.on_full = on_full  # repo -> the next shard, when a commit to main is refused as over the file limit
+        self.on_attributes = on_attributes  # repo -> None: compact its .gitattributes once the Hub refuses it
         self.create_pr, self.pr = False, None  # True: the first commit opens a pull request, later ones extend it
         self.pending, self.stats = [], {'committed_files': 0, 'committed_bytes': 0, 'skipped_files': 0,
                                         'skipped_bytes': 0, 'commits': []}
@@ -910,12 +942,16 @@ class BatchCommitter:
                                        create_pr=True)
             return self.hub.commit(self.repo_id, list(self.pending), message, revision=self.revision)
 
-        rolls = 0
+        rolls, compacted = 0, False
         while True:
             try:
                 commit = self.retry.call(attempt, what='create_commit', before_retry=self._drop_present)
                 break
             except Exception as error:  # noqa: BLE001 - only a full repository is handled here
+                if self.on_attributes and not compacted and not self.create_pr and attributes_full(error):
+                    compacted = True
+                    self.on_attributes(self.repo_id)
+                    continue
                 if (self.on_full is None or self.create_pr or self.revision != 'main' or rolls >= 3
                         or not repo_full(error)):
                     raise
@@ -1557,7 +1593,39 @@ class Context:
         return BatchCommitter(self.hub, self.write_repo(), ledger, self.guard, retry=self.retry, log=self.log,
                               max_bytes=self.batch_bytes, max_files=self.batch_files, label=label,
                               expand=self.expand, on_flushed=on_flushed,
-                              on_full=self.next_shard if self.shards else None)
+                              on_full=self.next_shard if self.shards else None,
+                              on_attributes=self.compact_attributes)
+
+    def compact_attributes(self, repo):
+        """Commit a compacted .gitattributes to `repo` (see LFS_PATTERNS); nothing else changes."""
+        self.guard.ensure_dir('tmp', 'attributes')
+        try:
+            try:
+                local = self.retry.call(lambda: self.hub.download(repo, '.gitattributes', 'main',
+                                                                  self.guard.path('tmp', 'attributes')),
+                                        what='download .gitattributes')
+                before = Path(local).read_text()
+            except Exception as error:  # noqa: BLE001 - a repository without the file starts empty
+                status = getattr(getattr(error, 'response', None), 'status_code', None)
+                if (status != 404 and 'EntryNotFound' not in type(error).__name__
+                        and not isinstance(error, (KeyError, FileNotFoundError))):
+                    raise
+                before = ''
+            after = compact_gitattributes(before)
+            if after == before:
+                return
+            target = self.guard.path('tmp', 'gitattributes')
+            self.guard.write_bytes(target, after.encode())
+            try:
+                item = Item('.gitattributes', target, hash_file(target))
+                self.retry.call(lambda: self.hub.commit(repo, [item], 'Compact .gitattributes: one LFS rule per '
+                                                        'file type [hf_store]'), what='create_commit')
+            finally:
+                self.guard.remove(target)
+            self.log(event='attributes_compacted', repo=repo, before_bytes=len(before.encode()),
+                     after_bytes=len(after.encode()))
+        finally:
+            shutil.rmtree(self.guard.path('tmp', 'attributes'), ignore_errors=True)
 
     def _exists(self, repo):
         return self.retry.call(lambda: self.hub.exists(repo), what='repo_exists')
@@ -1588,6 +1656,7 @@ class Context:
                                 what='create_commit')
             finally:
                 self.guard.remove(card)
+            self.compact_attributes(name)
             self.log(event='shard_created', repo=name, after=full, private=private)
         self._shards = [shard_repo(self.repo, n) for n in range(1, number + 1)]
         return name
