@@ -59,6 +59,23 @@ assert.equal(partFetch(null),undefined);
   assert.equal(await (await read(`${packedSource.base}r.-135.68.mcp`,{})).text(),'v3 bytes');
   assert.ok(seen.includes(region) && seen.includes(partUrl));
 }
+// A neighbour that the page index lists is read from its own part; an unlisted one, a region outside the
+// viewer's folder and a read the part cannot answer all go to the v3 folder (issue #157).
+{
+  const seen=[],indexUrl=new URL('index.json',partUrl).href,neighbourPart=new URL('part-00001.zip',partUrl).href;
+  const sha='0'.repeat(64),index={schema:'earthcraft-atlas-v4-index-1',page:'ec1/b0865/c0310',tiles:2,bytes:2,parts:[
+    {name:'part-00000.zip',tiles:['-136_68'],members:1,bytes:1,sha256:sha},{name:'part-00001.zip',tiles:['-135_68'],members:1,bytes:1,sha256:sha}]};
+  const fetcher=async target=>{seen.push(String(target));return String(target)===indexUrl?new Response(JSON.stringify(index),{status:200}):new Response('v3 bytes',{status:200});};
+  const read=partFetch({url:partUrl,tile:'-136_68'},fetcher,packedSource.base);
+  assert.equal(await (await read(`${packedSource.base}r.-135.68.mcp`,{})).text(),'v3 bytes');
+  assert.ok(seen.includes(indexUrl) && seen.includes(neighbourPart));
+  seen.length=0;
+  assert.equal(await (await read(`${packedSource.base}r.-130.68.mcp`,{})).text(),'v3 bytes');
+  assert.ok(!seen.some(u=>u.includes('/part-')));  // the index is read once per viewer, so it is not fetched again
+  seen.length=0;
+  assert.equal(await (await read('https://example.org/other/region/r.-135.68.mcp',{})).text(),'v3 bytes');
+  assert.ok(!seen.some(u=>u.includes('/part-')));
+}
 assert.ok(new RegionClient({base:packedSource.base,layout:'flat-packed'}).url(-136,68).endsWith('/region/r.-136.68.mcp'));
 assert.throws(()=>tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/v2/-136_68/region/r.-136.68.mcz'}]},batches[0]),/unavailable/);
 const countPrefix=`https://huggingface.co/api/datasets/EricSpencer00/earthcraft/tree/${revision}/tiles/v2`;
