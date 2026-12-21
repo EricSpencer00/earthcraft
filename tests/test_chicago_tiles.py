@@ -12,7 +12,8 @@ from shapely.geometry import box, mapping
 from shapely.ops import transform
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from chicago_tiles import Journal, tile_plan
+from chicago_tiles import JOB_COLUMNS, Journal, _add_job_columns, tile_plan
+import sqlite3
 from metric_frame import tile_layout,validate_frame
 
 
@@ -55,6 +56,20 @@ class ChicagoTileTests(unittest.TestCase):
         with self.assertRaises(ValueError):tile_layout(meta,low,FRAME,2000)
         for crs in ('EPSG:4326','EPSG:3435'):
             with self.assertRaises(ValueError):validate_frame(dict(FRAME,crs=crs))
+
+    def test_job_column_migration_tolerates_a_column_added_by_another_worker(self):
+        # Workers open the same journal at once: one may add a column between another's check and its ALTER.
+        db=sqlite3.connect(':memory:',isolation_level=None)
+        db.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER)')
+        _add_job_columns(db)
+        columns={row[1] for row in db.execute('PRAGMA table_info(jobs)')}
+        self.assertEqual({name for name,_ in JOB_COLUMNS},columns-{'tile','stage'})
+        # Re-running on a migrated table, or on a table another worker has just migrated, is not an error.
+        _add_job_columns(db)
+        db2=sqlite3.connect(':memory:',isolation_level=None)
+        db2.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER, rebuild INTEGER NOT NULL DEFAULT 0)')
+        _add_job_columns(db2)
+        self.assertEqual(len(JOB_COLUMNS)+2,len({row[1] for row in db2.execute('PRAGMA table_info(jobs)')}))
 
     def test_journal_fences_expired_workers_and_resume_does_not_duplicate(self):
         with tempfile.TemporaryDirectory() as directory:
