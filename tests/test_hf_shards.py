@@ -37,12 +37,12 @@ class ShardHub(FakeHub):
 
     def create(self, repo, private=False):
         self.created.append((repo, private))
-        if repo not in self.repos:
-            self.add_repo(repo, {}, private=private)
+        if repo not in self.repos:  # the Hub opens a repository with its default .gitattributes
+            self.add_repo(repo, {'.gitattributes': b'*.zip filter=lfs diff=lfs merge=lfs -text\n'}, private=private)
 
     def commit(self, repo, items, message, revision=None, create_pr=False):
-        files = self.repos[repo]['files']
-        adding = sum(1 for item in items if item.path_in_repo not in files)
+        files = {path for path in self.repos[repo]['files'] if path != '.gitattributes'}
+        adding = sum(1 for item in items if item.path_in_repo not in files and item.path_in_repo != '.gitattributes')
         if len(files) + adding > self.limit:
             raise FullError(len(files), adding)
         return super().commit(repo, items, message, revision)
@@ -97,6 +97,7 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(self.hub.created, [(SHARD2, False)], 'same visibility as the dataset')
         shard = self.hub.repos[SHARD2]['files']
         self.assertIn('README.md', shard)
+        self.assertIn('*.mcp filter=lfs', shard['.gitattributes'].decode(), 'a new shard starts with the LFS rules')
         card = shard['README.md'].decode()
         self.assertIn(f'continues [{REPO}]', card)
         self.assertIn('ODbL', card)
@@ -211,6 +212,64 @@ class ReaderTests(unittest.TestCase):
                                   retry=hs.Retry(attempts=2, sleep=lambda _s: None))
         self.assertEqual(reader.repos(), [REPO])
         self.assertEqual(json.loads(reader.read('tiles/atlas/v3/ec1/ledger.json')), {'old': 1})
+
+
+class AttributesFullError(Exception):
+    """What the Hub answers once .gitattributes passes 10 MiB (shard 3, 2026-12-21)."""
+
+    def __init__(self):
+        super().__init__('Bad request for commit endpoint: Your push was rejected because it contains files larger '
+                         'than 10 MiB. Offending files: - .gitattributes (ref: refs/heads/main)')
+
+
+class AttributesHub(ShardHub):
+    """Refuses commits while .gitattributes holds one-file LFS lines."""
+
+    def commit(self, repo, items, message, revision=None, create_pr=False):
+        current = self.repos[repo]['files'].get('.gitattributes', b'').decode()
+        if any(item.path_in_repo == '.gitattributes' for item in items):
+            return super().commit(repo, items, message, revision)
+        if '/r.' in current:
+            raise AttributesFullError()
+        return super().commit(repo, items, message, revision)
+
+
+DEFAULT = '*.zip filter=lfs diff=lfs merge=lfs -text\n# Image files\n*.png filter=lfs diff=lfs merge=lfs -text\n'
+
+
+class AttributesTests(unittest.TestCase):
+    def test_compaction_keeps_rules_it_does_not_cover(self):
+        text = (DEFAULT + 'tiles/atlas/v3/ec1/b1/c1/0_0/region/r.0.0.mcp filter=lfs diff=lfs merge=lfs -text\n'
+                'tiles/v2/1_1/world.sqlite filter=lfs diff=lfs merge=lfs -text\n'
+                'tiles/v2/1_1/big.json filter=lfs diff=lfs merge=lfs -text\n')
+        after = hs.compact_gitattributes(text)
+        self.assertEqual(after.splitlines(), ['*.zip filter=lfs diff=lfs merge=lfs -text', '# Image files',
+                                              '*.png filter=lfs diff=lfs merge=lfs -text',
+                                              'tiles/v2/1_1/big.json filter=lfs diff=lfs merge=lfs -text',
+                                              '*.mcp filter=lfs diff=lfs merge=lfs -text',
+                                              '*.sqlite filter=lfs diff=lfs merge=lfs -text'])
+        self.assertEqual(hs.compact_gitattributes(after), after)
+
+    def test_a_refused_gitattributes_is_compacted_and_the_commit_retried(self):
+        self.assertTrue(hs.attributes_full(AttributesFullError()))
+        self.assertFalse(hs.attributes_full(FullError(999986, 120)))
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = AttributesHub(limit=100)
+            bloated = DEFAULT + ''.join(f'tiles/x/{i}/r.0.0.mcp filter=lfs diff=lfs merge=lfs -text\n'
+                                        for i in range(50))
+            hub.add_repo(REPO, {'.gitattributes': bloated.encode()})
+            ctx = make_ctx(Path(tmp) / 'scratch', hub)
+            local = Path(tmp) / 'tile.json'
+            local.write_text('{}')
+            digest = hs.hash_file(local)
+            hs.push_batch(ctx, [{'path': 'tiles/x/1/tile.json', 'local': str(local), 'sha256': digest.sha256,
+                                 'bytes': digest.size}], 'x')
+            files = hub.repos[REPO]['files']
+            self.assertIn('tiles/x/1/tile.json', files)
+            self.assertEqual(files['.gitattributes'].decode(), hs.compact_gitattributes(DEFAULT))
+            done = [e for e in ctx.events if e.get('event') == 'attributes_compacted']
+            self.assertEqual(len(done), 1)
+            self.assertGreater(done[0]['before_bytes'], done[0]['after_bytes'])
 
 
 class MonitorShardTests(unittest.TestCase):
