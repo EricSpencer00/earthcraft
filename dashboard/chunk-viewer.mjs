@@ -59,13 +59,32 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
   return {base,layout,custom:!!custom,revision,center,block,radius,area,archive,view,yaw,pitch:number('pitch',-89,90),
     width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor)};
 }
-// Reads the tile's own region from its member of a v4 part; every other region, and any read the part cannot
-// answer, goes to the v3 folder (the viewer's base). Undefined when there is no part (the reader's default fetch).
-export function partFetch(archive,fetcher){
+// Reads a region of this page from its member of a v4 part: the viewer's own tile from the archive it was given,
+// and each neighbour from the part that index.json beside the parts lists for it (issue #157). A region that no
+// part lists, a part that cannot answer, and a missing or unreadable index all go to the v3 folder (`base`, the
+// viewer's region folder when given). Undefined when there is no part (the reader's default fetch).
+export function partFetch(archive,fetcher=(...a)=>globalThis.fetch(...a),base=null){
   if(!archive)return undefined;
-  const [x,z]=archive.tile.split('_'),name=`/region/r.${x}.${z}.mcp`;
-  return archiveFetch({fetch:fetcher,url:archive.url,member:`${archive.tile}/region/r.${x}.${z}.mcp`,
-    matches:url=>new URL(url,globalThis.location?.href).pathname.endsWith(name)});
+  const readers=new Map(),indexUrl=new URL('index.json',archive.url).href;
+  let index=null;
+  // The part that holds tile, or null. The index is read once, and a bad index is no index.
+  const partOf=tile=>{
+    if(tile===archive.tile)return archive.url;
+    index??=Promise.resolve().then(()=>fetcher(indexUrl,{credentials:'omit',cache:'no-cache'})).then(r=>r.ok?r.json():null).catch(()=>null);
+    return index.then(data=>{
+      const part=Array.isArray(data?.parts)?data.parts.find(p=>Array.isArray(p?.tiles)&&p.tiles.includes(tile)):null;
+      return part&&/^part-\d{5}\.zip$/.test(part.name)?new URL(part.name,archive.url).href:null;
+    });
+  };
+  return async(target,init={})=>{
+    const url=String(target),m=/\/region\/r\.(-?\d+)\.(-?\d+)\.mcp$/.exec(new URL(url,globalThis.location?.href).pathname);
+    if(!m||(base&&!url.startsWith(base)))return fetcher(target,init);
+    const tile=`${m[1]}_${m[2]}`,partUrl=await partOf(tile);
+    if(!partUrl)return fetcher(target,init);
+    const key=`${partUrl} ${tile}`;
+    if(!readers.has(key))readers.set(key,archiveFetch({fetch:fetcher,url:partUrl,member:`${tile}/region/r.${m[1]}.${m[2]}.mcp`,matches:()=>true}));
+    return readers.get(key)(target,init);
+  };
 }
 // A window is a square of chunks: its north-west chunk x, z and its side n.
 export const radiusWindow=([cx,cz],radius)=>({x:cx-radius,z:cz-radius,n:2*radius+1});
@@ -305,7 +324,7 @@ export function installBlocksPage(doc=document){
     new ResizeObserver(entries=>doc.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px')).observe(doc.querySelector('.viewer-tools'));
   }
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('viewer-status').textContent='The graphics context was lost. Reload the page to draw the blocks again.';});
-  const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES,fetch:partFetch(params.archive)}),registry=new BlockRegistry();
+  const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES,fetch:partFetch(params.archive,undefined,params.base)}),registry=new BlockRegistry();
   let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,faces:0,blocks:0,loaded:0,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
   viewer.setView(params.view,{yaw:params.yaw,pitch:params.pitch??DEFAULT_PITCH[params.view]});
   const setStatus=text=>{$('viewer-status').textContent=text;};
