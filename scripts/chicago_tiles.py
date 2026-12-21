@@ -131,6 +131,34 @@ def tile_plan(document, frame, tile_size=256, halo=32, *, max_area_m2=1e9,
         'geometry_tiles_generated':0,'appearance_tiles_verified':0,'playable_city':False}
 
 
+# Scheduling and evidence columns added to older journals, in the order they were introduced.
+JOB_COLUMNS=(
+    ('source_key',"TEXT NOT NULL DEFAULT ''"),
+    ('route_rank','INTEGER'),
+    ('route_label','TEXT'),
+    ('not_before','REAL NOT NULL DEFAULT 0'),
+    ('deferrals','INTEGER NOT NULL DEFAULT 0'),
+    ('defer_reason','TEXT'),
+    # One-pass regional tiles record dataset evidence (tiles/v2/... path,
+    # SHA-256 and the verified Hub commit) instead of a local receipt path.
+    ('evidence_commit','TEXT'),
+    # A stage reopened to rebuild a published tile with newer code: its Hub package is the one being
+    # replaced, so a worker must not adopt it. The next completion clears the mark.
+    ('rebuild','INTEGER NOT NULL DEFAULT 0'),
+)
+
+def _add_job_columns(db):
+    """Additive migration of the jobs table. Older journals predate the locality scheduler; this changes
+    only scheduling metadata, never the frozen plan or any stage evidence. Several workers can open the
+    same journal at once, so a column that another worker has just added is not an error: the column
+    list is not read first, each ALTER is attempted and only 'duplicate column name' is absorbed."""
+    for name,ddl in JOB_COLUMNS:
+        try:
+            db.execute(f'ALTER TABLE jobs ADD COLUMN {name} {ddl}')
+        except sqlite3.OperationalError as error:
+            if 'duplicate column name' not in str(error):
+                raise
+
 class Journal:
     """Local SQLite state; leases fence stale workers after crash/restart."""
     def __init__(self,path,plan,source_order=None):
@@ -165,27 +193,7 @@ class Journal:
         # Older journals predate the locality scheduler.  This additive
         # migration changes only scheduling metadata, never the frozen plan or
         # any stage evidence.
-        columns={row[1] for row in self.db.execute('PRAGMA table_info(jobs)')}
-        if 'source_key' not in columns:
-            self.db.execute("ALTER TABLE jobs ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
-        if 'route_rank' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN route_rank INTEGER')
-        if 'route_label' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN route_label TEXT')
-        if 'not_before' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN not_before REAL NOT NULL DEFAULT 0')
-        if 'deferrals' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0')
-        if 'defer_reason' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN defer_reason TEXT')
-        # One-pass regional tiles record dataset evidence (tiles/v2/... path,
-        # SHA-256 and the verified Hub commit) instead of a local receipt path.
-        if 'evidence_commit' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN evidence_commit TEXT')
-        # A stage reopened to rebuild a published tile with newer code: its Hub package is the one being
-        # replaced, so a worker must not adopt it. The next completion clears the mark.
-        if 'rebuild' not in columns:
-            self.db.execute('ALTER TABLE jobs ADD COLUMN rebuild INTEGER NOT NULL DEFAULT 0')
+        _add_job_columns(self.db)
         fingerprint=digest(plan)
         self._begin_immediate()
         try:
