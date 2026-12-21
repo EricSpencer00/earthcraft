@@ -58,7 +58,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 8
       matrix:
         page: ${{ fromJSON(needs.pick.outputs.pages) }}
     steps:
