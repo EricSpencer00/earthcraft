@@ -124,7 +124,7 @@ the next slowest step shows up in the logs rather than in a one-off profile.
 
 ## Contributor tiles, profiled (2026-11-11)
 
-`scripts/contribute.py --check-tile` under cProfile on an M-series MacBook, base lane with EPT
+One tile under cProfile on an M-series MacBook, base lane with EPT
 scans, footprints and roof colour. Tile `-58_4`: 32.3 s, of which `detail_points.crop` was 15.7 s
 waiting on EPT node downloads (4 in flight), and each worker start spent 4.7 s on 51,602 R-tree
 queries in `empty_tiles` for every open scan in the plan.

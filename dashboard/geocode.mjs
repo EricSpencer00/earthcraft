@@ -1,4 +1,4 @@
-// Street addresses and places outside places.json, from OpenStreetMap's Nominatim
+// Places and street addresses, from OpenStreetMap's Nominatim
 // (https://operations.osmfoundation.org/policies/nominatim/). The policy allows this use with
 // these limits, which this module keeps: one search per submitted query (never per keystroke),
 // at most one request a second from a page, results cached for the session, the site's own

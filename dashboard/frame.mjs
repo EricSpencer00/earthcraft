@@ -1,5 +1,4 @@
-// Minecraft block -> WGS84 for the Earthcraft frame: a Transverse Mercator on WGS84
-// (configs/world-frame.json). Block X = easting - west, block Z = north - northing.
+// Minecraft block -> WGS84 for Chicago's frame (atlas-lookup.mjs FRAME): a Transverse Mercator on WGS84. Block X = easting - west, block Z = north - northing.
 // Inverse series from Snyder, Map Projections: A Working Manual (USGS PP 1395), pp. 63-64;
 // tests/frame.mjs checks it against pyproj to a few millimetres across the plan.
 const A=6378137,F=1/298.257223563,E2=F*(2-F),EP2=E2/(1-E2);
@@ -10,7 +9,7 @@ function meridian(phi){
     +(15*e4/256+45*e6/1024)*Math.sin(4*phi)-(35*e6/3072)*Math.sin(6*phi));
 }
 
-// projection: {lat_0, lon_0, k, west, north} as published in generated_world.projection.
+// projection: {lat_0, lon_0, k, west, north}.
 export function frameInverse(projection){
   const {lat_0,lon_0,k=1,west,north}=projection,rad=Math.PI/180;
   const m0=meridian(lat_0*rad),e1=(1-Math.sqrt(1-E2))/(1+Math.sqrt(1-E2));

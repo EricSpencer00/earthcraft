@@ -45,15 +45,12 @@ print(f'{{"event":"atlas_token_ok","user":"{user}"}}')
 PY
 
 JAR="$JAR" WORK="$WORK" PYTHONPATH="$ROOT/scripts" "$PY" - <<'PY'
-import hashlib, os
+import os
 from pathlib import Path
-import contribute, contributions, clean_templates
+import clean_templates, client_jar
 from hf_store import DEFAULT_REPO, DatasetReader
 jar, work = Path(os.environ['JAR']), Path(os.environ['WORK'])
-if not jar.is_file():
-    contribute.download_client_jar(jar)
-if hashlib.sha1(jar.read_bytes()).hexdigest() != contributions.CLIENT_SHA1:
-    raise SystemExit(f'{jar} is not the official {contributions.CLIENT_VERSION} client.jar')
+client_jar.ensure(jar)
 if not (work / 'templates').is_dir():
     clean_templates.fetch(work / 'templates', DatasetReader(DEFAULT_REPO))
 PY

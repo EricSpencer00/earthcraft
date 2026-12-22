@@ -7,12 +7,12 @@ fonts are vendored under `dashboard/assets/`.
 
 ## Pages
 
-- `index.html` — the map. Whole-Earth pages from the build ledgers draw as dots
-  zoomed out and as squares zoomed in; Chicago's 256 m cells come from
-  `progress/world.json` and `progress/status.json`. The progress card counts the
-  places and tiles built and flies to each place, newest first. Hovering a built
-  page outlines the 512 m tile under the pointer; a click opens it in the details
-  panel, titled with the nearest place name on the street map, with **Open in 3D**.
+- `index.html` — the map. Everything built is one flat layer (`built-map.mjs`): green tiles have trees and
+  surface colour, amber ones terrain and buildings, gray ones are being built. Pages come live from the two
+  page ledgers. Chicago was built before the grid, in one frame of its own; `chicago.json` lists its tiles and
+  they draw, hover, open and count like any other place. The map opens on the world, and nothing that loads
+  later moves it (`tests/dashboard_browser.mjs` checks every frame). The progress card counts places and tiles
+  and flies to each place, newest first. A click opens the 512 m tile there in the details panel.
   `nav.mjs` folds the nav on every page into a Menu button under 600 px.
   When a visitor builds a tile in their browser, the build card draws it as the
   generator makes it (`build-live.mjs`): the ground is laid, buildings rise, trees
@@ -22,36 +22,24 @@ fonts are vendored under `dashboard/assets/`.
 - `blocks.html` — the 3D block viewer. It reads region files straight from the
   dataset with HTTP Range requests and decodes the chunks in the browser.
   Block colours come from `block-colors.mjs`; no Minecraft textures are used.
-- `pipeline.html` — recent tile publications, a block excerpt from the latest
-  batch, AWS host telemetry and cumulative build stages. It reads public HF
-  metadata every two minutes while visible. The preview and receipts pin the
-  publication commit; it does not confuse the installed save with a new tile.
-  Host telemetry has its own timestamp and is labelled old after 90 minutes.
-  Published Chicago tile folders are counted separately at the preview's pinned
-  commit, with a ten-page cap. Journal work history includes inherited stage
-  completions and is not a published-tile count. The map is a saved-world
-  footprint snapshot, not a live AWS publication index; its publication date
-  does not establish the age of the underlying generation work.
+- `pipeline.html` — the newest tiles, the hourly rate and the page being built, from the dataset's public
+  commits and the page ledger, every two minutes while visible. The preview and receipts pin the publication
+  commit.
 
 ### Search
 
 The search box on the map takes a place, a street address or `latitude, longitude`.
 
-1. Coordinates and Chicago place names (`dashboard/places.json`) answer in the browser.
+1. Coordinates answer in the browser.
 2. Anything else goes to [OpenStreetMap Nominatim](https://nominatim.org/)
    (`dashboard/geocode.mjs`). Its [usage policy](https://operations.osmfoundation.org/policies/nominatim/)
    allows this with limits the module keeps: one request per search, never per
    keystroke; at most one a second; answers cached for the visit; the site's own
-   Referer; and the credit line under the box. If Nominatim has no answer or is down,
-   the Chicago names are the fallback.
-3. If the point is on a built cell of the Chicago map, the map selects it, as before.
-4. Otherwise `dashboard/atlas-lookup.mjs` finds the point's whole-Earth atlas tile
-   (`dashboard/atlas.mjs` is a port of `scripts/global_projection.py`, checked against it
-   by `tests/atlas.mjs` and `tests/test_atlas_fixture.py`). It asks the Hub whether the
-   tile's `tile.json` is in any shard, newest first. A built tile gets an
-   **Open in 3D viewer** link. Otherwise the ledger and the page plan say whether
-   the tile is open water, deferred, on the page being built now, failed, or on a page
-   not reached yet.
+   Referer; and the credit line under the map.
+3. `dashboard/atlas-lookup.mjs` finds the tile at that point and asks the Hub whether it is published, newest
+   shard first. A built tile opens in the details panel. Otherwise the ledger and the page plan say whether it
+   is open water, being built, or not built yet, and the visitor's browser can build it. (`dashboard/atlas.mjs`
+   is a port of `scripts/global_projection.py`, checked by `tests/atlas.mjs` and `tests/test_atlas_fixture.py`.)
 
 Viewer URL options:
 
@@ -86,36 +74,19 @@ node scripts/build_view_cache.mjs --revision <40-hex dataset commit>
 Then set `PINNED_REVISION` in `dashboard/anvil.mjs` to the same commit.
 `tests/view_cache.mjs` checks that they match.
 
-## Map data: GitHub daily, Hugging Face for blocks only
-
-A visit reads about 35 KB of map data, all from GitHub Pages:
+## Map data
 
 | File | What | Made by |
 | --- | --- | --- |
-| `progress/world.json` | The snapshot with cells, Chicago, Lake and planned tiles as bitmaps | `scripts/site_cache.py` from `progress/earth.json` and the dataset's plan |
-| `progress/status.json` | The pipeline's `status/pipeline.json` (published and detailed tiles) | `scripts/site_cache.py`, copied from the dataset |
-| `progress/detail.json` | `world/index/detail-levels.json` | `scripts/site_cache.py`, copied from the dataset |
-
-The Pages workflow refreshes them once a day (and on every site push). The map
-reads Hugging Face only for block data, when someone opens a tile.
-`progress/earth.json` (16 MB) stays for the legacy Published view and the cell
-browser's provenance link.
-
-Cells are drawn as canvases, one pixel per cell and 64 × 64 cells each, placed by
-their exact corners; the pointer finds its cell with `frameForward`. There are no
-per-cell objects until a cell is selected. Compared with the 315k-polygon GeoJSON
-this replaced: time to a usable map 7.0 s → 2.8 s on an M-series laptop
-(17.6 s → 6.6 s at 4× CPU throttle), JS heap 594 MB → 16 MB.
-
-Planned tiles that nobody has built show as **queued**, so the build front reads
-as work in progress rather than a hole.
+| `tiles/atlas/v3/ec1/ledger.json`, `breadth-ledger.json` (dataset) | Every page built or being built | the builders, live |
+| `chicago.json` | Chicago's 83,250 tiles, 44,735 of them detailed, as two bitmaps (11 KB) | frozen on 2026-12-21, when its builder was retired |
+| `progress/shards.json` | The dataset's shards, newest first | `scripts/site_cache.py`, at each deploy |
 
 ## Deploy
 
 `.github/workflows/progress-pages.yml` deploys on every push to `main` that
-touches the site, and daily. It rebuilds `progress/earth.json`
-(`scripts/progress_snapshot.py`) and the compact map data (`scripts/site_cache.py`),
-copies `dashboard/` into `site/`, runs the browser tests, and publishes. The site must stay under 20 MiB.
+touches the site, and daily. It lists the shards (`scripts/site_cache.py`), copies `dashboard/` into `site/`,
+runs the browser tests, and publishes. The site must stay under 20 MiB.
 
 ## Test locally
 

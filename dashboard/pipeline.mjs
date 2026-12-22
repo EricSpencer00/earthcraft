@@ -1,8 +1,8 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-12';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-13';
 import {archiveFetch} from './atlas-range.mjs';
-import {EARTH,COMMIT} from './layers.mjs?v=layers-3';
+import {EARTH,COMMIT} from './layers.mjs?v=layers-4';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
@@ -106,7 +106,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=part-2');
+        preview??=await import('./cell-preview.mjs?v=area-4');
         if(generation!==drawGeneration)return;
         // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
         const [rx,rz]=source.tile.split('_');

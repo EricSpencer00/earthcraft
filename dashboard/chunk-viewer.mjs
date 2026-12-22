@@ -6,8 +6,7 @@
 import * as THREE from './assets/vendor/three/three.module.min.js';
 import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
-import {LakeClient} from './lake.mjs?v=lake-1';
-import {CHICAGO} from './layers.mjs?v=layers-3';
+import {CHICAGO} from './layers.mjs?v=layers-4';
 import {archiveFetch} from './atlas-range.mjs';
 
 export const WATER_TOWER_BLOCK=[32,33];// Inherited frame: easting 0, northing 0 → X 32, Z 33.
@@ -29,7 +28,7 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
   const revision=q.get('revision')||PINNED_REVISION,custom=featured?tileBase(FEATURED.tile):q.get('base');
   const base=custom?new URL(custom,href).href:hfRegionBase(revision);
   const layout=featured?'flat-auto':q.get('layout')||'bucketed';
-  if(!['bucketed','flat','flat-packed','flat-auto','lake'].includes(layout))throw Error('Unknown region layout.');
+  if(!['bucketed','flat','flat-packed','flat-auto'].includes(layout))throw Error('Unknown region layout.');
   const region=pair('region'),chunk=pair('chunk'),block=pair('block'),areaText=q.get('area');
   let center,area=null;
   if(areaText){
@@ -324,7 +323,7 @@ export function installBlocksPage(doc=document){
     new ResizeObserver(entries=>doc.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px')).observe(doc.querySelector('.viewer-tools'));
   }
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('viewer-status').textContent='The graphics context was lost. Reload the page to draw the blocks again.';});
-  const client=params.layout==='lake'?new LakeClient({base:params.base}):new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES,fetch:partFetch(params.archive,undefined,params.base)}),registry=new BlockRegistry();
+  const client=new RegionClient({base:params.base,layout:params.layout,packs:params.custom?[]:VIEW_CACHES,fetch:partFetch(params.archive,undefined,params.base)}),registry=new BlockRegistry();
   let world=new BlockWorld(registry),state={center:params.center,radius:params.radius,win:params.area||radiusWindow(params.center,params.radius),area:Boolean(params.area),floor:params.floor,faces:0,blocks:0,loaded:0,floorY:-64,originX:0,originZ:0,statuses:new Map(),errors:[]},session=null,hover=null,pinned=null;
   viewer.setView(params.view,{yaw:params.yaw,pitch:params.pitch??DEFAULT_PITCH[params.view]});
   const setStatus=text=>{$('viewer-status').textContent=text;};

@@ -1,7 +1,6 @@
 # Atlas pipeline: the whole Earth
 
-The regional generator builds the Chicago plan in one frame (`tiles/v2`). The same generator
-builds the rest of the planet one **atlas page** at a time. The atlas
+The generator builds the planet one **atlas page** at a time. The atlas
 (`scripts/global_projection.py`, schema `earthcraft-atlas-v1`) splits the Earth into pages of
 about 16 km. Each page has its own transverse Mercator chart, with a sampled scale error under
 1.5 ppm. Only free, keyless open data is used.
@@ -56,7 +55,7 @@ keep the release recorded in their index receipt.
   sea at the right level, with no computation or storage here. Pages and tiles whose terrain
   samples all lie below −2 m are therefore not built at all: pages are recorded `sea`. The
   generated floor depth is a placeholder; measured beds exist only in built tiles.
-- Chicago (`tiles/v2`) keeps its own frame: offset −116 m in a y −64 to 959 dimension, with
+- Chicago (`tiles/v2`) was built before the atlas and is no longer built. It keeps its own frame: offset −116 m in a y −64 to 959 dimension, with
   Lake Michigan at y 60. It is not on this datum.
 
 ## Water in built tiles
@@ -210,4 +209,4 @@ resumes from its journal on the next attempt, as it does on the next hourly run.
 
 Only one runner should take pages at a time. The ledger has a single writer, and two runners
 would pick the same page. They would adopt each other's published tiles, which is safe but wastes
-work. Chicago (`tiles/v2`) runs independently on mb16.
+work. docs/HOSTS.md says who builds what.

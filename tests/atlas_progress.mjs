@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {address,summarize,pagesGeoJSON,extent,sentence,loadProgress,mergeLedgers} from '../dashboard/atlas-progress.mjs';
+import {address,pagesGeoJSON,tour,ago,loadProgress,mergeLedgers} from '../dashboard/atlas-progress.mjs';
 import {pageBounds} from '../dashboard/atlas.mjs';
 import {LEDGER,HUB,BASE_REPO,shardRepo} from '../dashboard/atlas-lookup.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
@@ -17,33 +17,20 @@ const ledger={pages:{
 assert.deepEqual(address('ec1/b0881/c1541'),{band:881,column:1541});
 assert.equal(address('ec1/b881/c1541'),null);
 
-const summary=summarize(ledger);
-assert.equal(summary.built,2);
-assert.equal(summary.building,1);
-assert.equal(summary.skipped,2);
-assert.equal(summary.tiles,1964);   // built pages only
-assert.equal(summary.current,1);
-assert.equal(summary.latest.id,'ec1/b0881/c1542');
-
 const pages=pagesGeoJSON(ledger);
 assert.deepEqual(pages.features.map(f=>[f.properties.id,f.properties.state]).sort(),
   [['ec1/b0620/c1927','building'],['ec1/b0881/c1541','built'],['ec1/b0881/c1542','basic']]);
 const b=pageBounds({band:881,column:1541}),ring=pages.features.find(f=>f.properties.id==='ec1/b0881/c1541').geometry.coordinates[0];
 assert.deepEqual(ring[0],[b.west,b.south]);
 assert.deepEqual(ring.at(-1),ring[0]);
-const [[w,s],[e,n]]=extent(pages);
-assert.ok(w<e&&s<n);
-assert.equal(extent({features:[]}),null);
-
+// The tour: newest first, pages still being built last.
+assert.deepEqual(tour(pages).map(p=>p.id),['ec1/b0881/c1542','ec1/b0881/c1541','ec1/b0620/c1927']);
 const now=Date.parse('2026-12-11T19:00:00Z');
-assert.equal(sentence(summary,now),'Whole Earth: 2 pages built (1,964 tiles), 1 with trees and colour, 1 page in progress. Last page finished 15 min ago.');
-assert.equal(sentence(summarize({pages:{}}),now),'Whole Earth: no atlas pages finished yet.');
-assert.match(sentence({...summary,latest:{id:'x',at:now-5*3600e3}},now),/5 h ago\.$/);
+assert.deepEqual([15,300,5000].map(m=>ago(now-m*60000,now)),['15 min ago','5 h ago','3 days ago']);
 
 // Reads the newest shard's ledger.
 const reader={json:async path=>{if(path!==LEDGER)return null;return {repo:shardRepo(2),data:ledger};}};
 const loaded=await loadProgress(reader);
-assert.equal(loaded.summary.built,2);
 assert.equal(loaded.pages.features.length,3);
 {
   // Breadth jobs' pages join the runner's: the runner wins unless its entry is out of date and breadth's is current.
@@ -58,6 +45,6 @@ assert.equal(loaded.pages.features.length,3);
   assert.equal(loaded.pages.features.find(f=>f.properties.id==='ec1/b0100/c0005').properties.state,'building');
 }
 const empty=await loadProgress({json:async()=>null});
-assert.equal(empty.summary.built,0);
+assert.deepEqual(empty.pages.features,[]);
 assert.ok(HUB&&BASE_REPO);
-console.log('Atlas progress summary, page outlines and panel line passed');
+console.log('Atlas progress summary, page outlines and tour passed');

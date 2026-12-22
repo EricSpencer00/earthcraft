@@ -3,15 +3,14 @@
 dashboard/layers.mjs holds the same values; tests/test_layers.py fails if they differ.
 Published paths never move, so a root keeps its version number for good.
 """
-CHICAGO = 'tiles/v2'           # Chicago: 512 m tiles <tx>_<tz> in the Chicago frame (configs/world-frame.json)
+CHICAGO = 'tiles/v2'           # Chicago: 512 m tiles <tx>_<tz> in the Chicago frame
 EARTH = 'tiles/atlas/v3/ec1'   # Earth: atlas pages bBBBB/cCCCC, tiles <tx>_<tz> in each page's frame
 EARTH_LEDGER = f'{EARTH}/ledger.json'
 EARTH_BREADTH = f'{EARTH}/breadth-ledger.json'  # pages GitHub's runners built ahead of the runner (atlas_page.py breadth)
 EARTH_V4 = 'tiles/atlas/v4/ec1'  # Earth batch archives bBBBB/cCCCC/part-NNNNN.zip + index.json (issue #157); readers try it first
-LAKE = 'lake/v1'               # Lake: Lake Michigan bathymetry, built in the browser
-LEGACY = 'tiles/v1'            # Legacy: frozen tar packages; read by the installer only
+LAKE = 'lake/v1'               # Lake Michigan bathymetry (an archive)
 
-NAMES = {CHICAGO: 'Chicago', EARTH: 'Earth', LAKE: 'Lake', LEGACY: 'Legacy'}
+NAMES = {CHICAGO: 'Chicago', EARTH: 'Earth', LAKE: 'Lake'}
 
 
 def commit_label(root, tiles):

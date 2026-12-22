@@ -20,7 +20,7 @@ try{
   const context=await browser.newContext();
   const tab=await context.newPage();
   tab.on('console',message=>console.log('[page]',message.text().slice(0,300)));
-  await tab.goto(`${origin}/contribute.html`);
+  await tab.goto(`${origin}/pipeline.html`);
   const started=Date.now();
   const result=await tab.evaluate(async ({page,tile})=>{
     const {buildTile}=await import(new URL('./contribute-tile.mjs',location.href).href);

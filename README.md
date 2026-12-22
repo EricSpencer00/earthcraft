@@ -92,35 +92,12 @@ the tile's `earthcraft.json`.
 
 ## Progress
 
-On 2026-10-25 the plan for the Chicago area is 95,399 tiles of 512 m × 512 m.
-About 46,000 are published and almost 2,900 have full detail (scans, trees,
-facades, ground cover). One spot server builds about 85 detailed tiles an hour
-for under $35 a month. The [pipeline page](https://ericspencer.us/earthcraft/pipeline.html)
-shows the live numbers.
+The [map](https://ericspencer.us/earthcraft/) shows every place built, live.
 
-## Contribute your compute
+## Help build
 
-Lend your computer to the map. One command builds tiles on your spare cores and adds each
-finished tile to the dataset as you go. You need macOS or Linux, git, 20 GB of free disk and a
-free Hugging Face account.
-
-```sh
-curl -fsSL https://ericspencer.us/earthcraft/contribute.sh | sh
-```
-
-The script keeps everything in `~/.earthcraft` (code, its own Python, working files), signs you
-in to Hugging Face the first time, and builds until you press Ctrl-C. Run it again to continue.
-
-- It uses half your CPUs (`--cores N` to choose) and builds the tiles next to the finished
-  area first, so the map grows as one piece.
-- Finished tiles upload in small batches, as commits on **your one pull request** on the
-  dataset. Stop any time; the next run adds to the same pull request until it holds 200 tiles.
-- A validator checks every file (valid regions, no player data, matching hashes, tiles in the
-  plan) and comments PASS or FAIL. The owner audits the renders and merges.
-
-Add options after `sh -s --`: `--tiles 20` builds twenty and stops; `--dry-run` shows which tiles
-you would build. The full
-guide is in [CONTRIBUTING.md](CONTRIBUTING.md#contribute-compute).
+Search the map for a place that is not built yet. Your browser can build it and add it to the world.
+To lend a whole computer, see [docs/HOSTS.md](docs/HOSTS.md).
 
 ## How it works
 
@@ -161,7 +138,6 @@ write token to upload.
 | `dashboard/` | The website (static files, no build step). Published by GitHub Pages. |
 | `tests/` | Offline Python tests and browser tests for the site. |
 | `configs/` | Seed cities, data sources, the site's city list, and the spare-host setup. |
-| `progress/earth.json` | Coverage snapshot the site's map reads. Rebuilt on deploy. |
 | `docs/readme/` | The pictures on this page. |
 | `runtime/traversal/saves/Earthcraft` | The one Minecraft save (not in git). |
 | `runs/` | Local control state and capped scratch (not in git). |

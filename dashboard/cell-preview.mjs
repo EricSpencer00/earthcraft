@@ -1,8 +1,7 @@
 // Small in-panel 3D view of a selected map cell. Loaded on demand (pulls in three.js).
-import {ChunkViewer,installControls,autoFloor,areaWindow,radiusWindow,windowCenter,windowChunks,windowBounds} from './chunk-viewer.mjs?v=part-2';
+import {ChunkViewer,installControls,autoFloor,areaWindow,radiusWindow,windowCenter,windowChunks,windowBounds} from './chunk-viewer.mjs?v=part-3';
 import {RegionClient,hfRegionBase,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk} from './chunk-mesh.mjs?v=blocks-2';
-import {LakeClient} from './lake.mjs?v=lake-1';
 
 const client=new RegionClient({base:hfRegionBase(),packs:VIEW_CACHES}),registry=new BlockRegistry();
 const viewers=new WeakMap();
@@ -20,7 +19,7 @@ export async function showCell(canvas,{x,z,radius=2,area=null,base=null,layout='
   viewer.clearChunks();viewer.requestRender();
   const win=area?areaWindow(area):radiusWindow([Math.floor(x/16),Math.floor(z/16)],radius),center=windowCenter(win),coords=windowChunks(win),world=new BlockWorld(registry);
   let loaded=0,errors=0,firstError=null;
-  const source=layout==='lake'?new LakeClient({base}):base?new RegionClient({base,layout,maxConcurrent:2,...(fetch?{fetch}:{})}):client;
+  const source=base?new RegionClient({base,layout,maxConcurrent:2,...(fetch?{fetch}:{})}):client;
   await source.loadChunks(coords,{signal,onChunk(r){if(r.chunk&&!signal.aborted){world.set(prepareChunk(r.chunk,registry));loaded++;}if(r.status==='error'){errors++;firstError??=r.error;}}});
   if(signal.aborted)return {status:'aborted'};
   if(!loaded){viewer.requestRender();if(errors)throw firstError||Error('Blocks could not be read.');return {status:'empty',chunks:0,faces:0};}
