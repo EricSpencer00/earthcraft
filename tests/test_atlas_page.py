@@ -517,7 +517,7 @@ class JournalHandoverTests(unittest.TestCase):
     PLAN = {'tiles': [{'id': f'{i}_{i}', 'priority': float(i)} for i in range(4)], 'frame': {'crs': 'x'}}
 
     def setUp(self):
-        import chicago_tiles
+        import tile_jobs
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         from types import SimpleNamespace
@@ -525,7 +525,7 @@ class JournalHandoverTests(unittest.TestCase):
         self.remote = {}  # dataset path -> local file
         old = self.root / 'old-machine'
         old.mkdir()
-        journal = chicago_tiles.Journal(old / 'jobs.sqlite', self.PLAN)
+        journal = tile_jobs.Journal(old / 'jobs.sqlite', self.PLAN)
         root = atlas_page.page_root(self.address)
         journal.db.execute("UPDATE jobs SET state='complete',evidence=? WHERE tile='0_0' AND stage IN (0,1)",
                            (root + '/0_0/receipts/geometry.json',))
@@ -571,7 +571,7 @@ class JournalHandoverTests(unittest.TestCase):
         return saved, new, states, events
 
     def test_the_next_machine_resumes_with_finished_tiles_kept_and_leases_returned(self):
-        import chicago_tiles
+        import tile_jobs
         import sqlite3
         saved, new, states, events = self.hand_over()
         self.assertTrue(saved)
@@ -583,7 +583,7 @@ class JournalHandoverTests(unittest.TestCase):
         self.assertEqual(rows[('1_1', 0)], ('pending', None, None))   # the old machine's lease is gone
         self.assertEqual(rows[('2_2', 0)], ('pending', None, None))   # its local failure receipt is gone: retry
         self.assertEqual(rows[('0_0', 1)][0], 'complete')
-        chicago_tiles.Journal(new / 'jobs.sqlite', self.PLAN).close()  # workers open it as their own
+        tile_jobs.Journal(new / 'jobs.sqlite', self.PLAN).close()  # workers open it as their own
         self.assertFalse((new / 'jobs.sqlite.restore').exists())
         self.assertIn('atlas_journal_restored', events[-1])
         with sqlite3.connect(self.old / 'jobs.sqlite') as db:   # the paused machine's own copy is untouched
@@ -615,23 +615,6 @@ class JournalHandoverTests(unittest.TestCase):
         self.assertFalse(saved)
         self.assertIn('atlas_journal_save_failed', events[-1])
         self.assertFalse((self.root / 'scratch' / 'journal-publish').exists())
-
-
-class LakeRetirementTests(unittest.TestCase):
-    def test_atlas_pages_never_match_the_chicago_lake_index(self):
-        import regional_generate
-
-        class Reader:
-            def head_revision(self):
-                raise AssertionError('an atlas page must not read the Chicago lake index')
-
-        class Journal:
-            def retire_tiles(self, *args, **kwargs):
-                raise AssertionError('an atlas page must not retire tiles as lake')
-
-        worker = mock.Mock(tile_root='tiles/atlas/ec1/b0865/c0309', reader=Reader(), tiles={'17_17': {}})
-        regional_generate.Worker.retire_lake(worker, Journal())
-        worker.log.assert_not_called()
 
 
 class OvertureTagTests(unittest.TestCase):

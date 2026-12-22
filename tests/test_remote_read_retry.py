@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chicago_tiles import Journal
+from tile_jobs import Journal
 import regional_generate
 from regional_fixtures import plan_for
 

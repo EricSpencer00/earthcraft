@@ -1,28 +1,14 @@
-"""Bounded Chicago boundary acquisition and restart-safe staged tile journal.
-
-Plans the municipal polygon, not a rectangular claim of completed city coverage.
-No world generation or photo registration is implied by a queued work item.
-"""
-import argparse
-from datetime import datetime, timezone
+"""The restart-safe journal of tile jobs a page is built from: stages, leases, evidence and shares."""
 import hashlib
 import json
 import math
 from pathlib import Path
-import shutil
 import sqlite3
 import time
-import urllib.parse
-import urllib.request
 import uuid
 
-from pyproj import Transformer, Proj
-from shapely.geometry import shape, box
-from shapely.ops import transform, unary_union
-from metric_frame import validate_frame
 
 ROOT=Path(__file__).resolve().parents[1]
-BOUNDARY='https://gisapps.cityofchicago.org/arcgis/rest/services/CachedMaps/AerialCache/MapServer/0'
 STAGES=('sources','geometry','appearance','game_verify')
 
 
@@ -52,83 +38,6 @@ def is_local_evidence(evidence):
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
-
-
-def fetch_boundary(output):
-    output=Path(output)
-    if output.exists():raise FileExistsError(output)
-    if shutil.disk_usage(output.parent).free<21*2**30:raise ValueError('Preserve internal free-space reserve')
-    query={'where':'1=1','outFields':'OBJECTID,NAME','outSR':4326,'f':'geojson',
-           'returnGeometry':'true','resultRecordCount':10}
-    url=BOUNDARY+'/query?'+urllib.parse.urlencode(query)
-    request=urllib.request.Request(url,headers={'User-Agent':'Earthcraft/0.1 local geographic reconstruction'})
-    with urllib.request.urlopen(request,timeout=30) as response:raw=response.read(4*2**20+1)
-    if len(raw)>4*2**20:raise ValueError('Boundary exceeds 4 MiB acquisition cap')
-    document=json.loads(raw)
-    if document.get('type')!='FeatureCollection' or not 1<=len(document['features'])<=10:
-        raise ValueError('Expected bounded municipal GeoJSON')
-    if document.get('exceededTransferLimit'):raise ValueError('Truncated boundary')
-    boundary_geometry(document)
-    output.mkdir()
-    (output/'boundary.geojson').write_bytes(raw)
-    (output/'source.json').write_text(json.dumps({'url':url,'provider':'City of Chicago',
-        'sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw),
-        'retrieved_utc':datetime.now(timezone.utc).isoformat(),'capture_date':None,
-        'rights':'City terms of use; local planning only, no redistribution',
-        'rights_url':'https://www.chicago.gov/city/en/narr/foia/data_disclaimer.html',
-        'rights_review':'Official boundary for private local planning; distribution terms not cleared'},indent=2))
-
-
-def boundary_geometry(document):
-    objects=[shape(f['geometry']) for f in document['features']]
-    if not objects or any(g.geom_type not in ('Polygon','MultiPolygon') or not g.is_valid or g.is_empty for g in objects):
-        raise ValueError('Valid nonempty polygonal boundary required')
-    return unary_union(objects)
-
-
-def tile_plan(document, frame, tile_size=256, halo=32, *, max_area_m2=1e9,
-              max_candidate_tiles=100_000):
-    validate_frame(frame)
-    if type(tile_size) is not int or not 16<=tile_size<=512 or tile_size%16:
-        raise ValueError('Tile size must be 16..512 m, chunk aligned')
-    if type(halo) is not int or not 0<=halo<=128:raise ValueError('Bounded context halo required')
-    geography=boundary_geometry(document)
-    project=Transformer.from_crs(4326,frame['crs'],always_xy=True)
-    city=transform(project.transform,geography)
-    if not 0 < max_area_m2 <= 4e10 or not 1 <= max_candidate_tiles <= 1_000_000:
-        raise ValueError('Regional planning limits exceed the bounded regional budget')
-    if not city.is_valid or not 0<city.area<=max_area_m2:
-        raise ValueError('City planning extent exceeds configured area budget')
-    left,bottom,right,top=city.bounds
-    origin_x,origin_z=frame['west'],frame['north']
-    x0=math.floor((left-origin_x)/tile_size);x1=math.ceil((right-origin_x)/tile_size)
-    z0=math.floor((origin_z-top)/tile_size);z1=math.ceil((origin_z-bottom)/tile_size)
-    if (x1-x0)*(z1-z0)>max_candidate_tiles:raise ValueError('Tile planning budget exceeded')
-    rows=[]
-    for tz in range(z0,z1):
-        for tx in range(x0,x1):
-            west=origin_x+tx*tile_size;north=origin_z-tz*tile_size
-            extent=box(west,north-tile_size,west+tile_size,north)
-            area=city.intersection(extent).area
-            if area<=0:continue
-            rows.append({'id':f'{tx}_{tz}','tx':tx,'tz':tz,'west':west,'north':north,
-                'size':tile_size,'city_area_m2':area,
-                'source_bounds':[west-halo,north-tile_size-halo,west+tile_size+halo,north+halo],
-                'world_offset_xz':[tx*tile_size,tz*tile_size],
-                'priority':(tx+.5)**2+(tz+.5)**2})
-    rows.sort(key=lambda r:(r['priority'],r['id']))
-    # Sample point scale at city-boundary coordinates; not a full survey guarantee.
-    coordinates=[]
-    for polygon in geography.geoms if geography.geom_type=='MultiPolygon' else [geography]:
-        coordinates.extend(list(polygon.exterior.coords)[::max(1,len(polygon.exterior.coords)//64)])
-    projection=Proj(frame['crs'])
-    scales=[projection.get_factors(lon,lat).meridional_scale for lon,lat in coordinates]
-    return {'schema_version':1,'scope':'Chicago municipal polygon; full intersecting tiles retain boundary context',
-        'frame':frame,'tile_size_m':tile_size,'source_halo_m':halo,'tiles':rows,
-        'city_area_m2':city.area,'tiled_area_m2':len(rows)*tile_size**2,
-        'scale_samples':len(scales),'max_sampled_local_scale_error_ppm':max(abs(s-1)*1e6 for s in scales),
-        'boundary_geometry_sha256':digest(document),'llm_used':False,
-        'geometry_tiles_generated':0,'appearance_tiles_verified':0,'playable_city':False}
 
 
 # Scheduling and evidence columns added to older journals, in the order they were introduced.
@@ -566,36 +475,3 @@ class Journal:
             return changed
         except Exception:
             self.db.execute('ROLLBACK');raise
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--boundary-source',type=Path,required=True)
-    parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--fetch-boundary',action='store_true')
-    args=parser.parse_args()
-    if args.fetch_boundary:fetch_boundary(args.boundary_source)
-    raw=(args.boundary_source/'boundary.geojson').read_bytes()
-    provenance=json.loads((args.boundary_source/'source.json').read_text())
-    if hashlib.sha256(raw).hexdigest()!=provenance['sha256']:raise ValueError('Changed frozen city boundary')
-    baseline=json.loads((ROOT/'worlds/Earthcraft-Water-Tower-Explorer-v4/earthcraft.json').read_text())
-    frame={'crs':baseline['source']['crs'],'west':baseline['source']['west'],
-           'north':baseline['source']['north'],'vertical_offset_m':baseline['vertical_offset_m'],
-           'dimension_min_y':-64,'dimension_height':1024,
-           'vertical_reference':'Inherited Water Tower metric frame; datum agreement must be verified for every new source'}
-    plan=tile_plan(json.loads(raw),frame);plan['boundary_source']=provenance
-    if args.output.exists():
-        if json.loads((args.output/'plan.json').read_text())!=plan:raise ValueError('Existing plan differs; preserve it')
-    else:
-        args.output.mkdir(parents=True)
-        (args.output/'plan.json').write_text(json.dumps(plan,indent=2))
-        (args.output/'frame.json').write_text(json.dumps(frame,indent=2))
-    journal=Journal(args.output/'jobs.sqlite',plan)
-    print(json.dumps({'tiles':len(plan['tiles']),'city_area_km2':plan['city_area_m2']/1e6,
-        'tiled_area_km2':plan['tiled_area_m2']/1e6,'stage_counts':journal.summary(),
-        'maximum_sampled_scale_error_ppm':plan['max_sampled_local_scale_error_ppm'],
-        'build_running':False,'note':'Persistent plan only; no source/painting worker dispatched'},indent=2))
-    journal.close()
-
-
-if __name__=='__main__':main()

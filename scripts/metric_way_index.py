@@ -12,7 +12,7 @@ import sqlite3
 
 import osmium
 from pyproj import CRS,Transformer
-from region_expansion import sha_memo
+from region_records import sha_memo
 
 
 def sha(path):

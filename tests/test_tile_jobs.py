@@ -1,4 +1,4 @@
-"""Synthetic city geometry and crash/restart tests; not geographic accuracy claims."""
+"""The tile job journal: leases, evidence, restarts and shares."""
 import copy
 import json
 from pathlib import Path
@@ -7,12 +7,9 @@ import tempfile
 import unittest
 
 import numpy as np
-from pyproj import Transformer
-from shapely.geometry import box, mapping
-from shapely.ops import transform
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from chicago_tiles import JOB_COLUMNS, Journal, _add_job_columns, tile_plan
+from tile_jobs import JOB_COLUMNS, Journal, _add_job_columns
 import sqlite3
 from metric_frame import tile_layout,validate_frame
 
@@ -22,26 +19,12 @@ FRAME={'crs':'EPSG:3857','west':0,'north':0,'vertical_offset_m':-100,
 
 
 def fixture_plan():
-    inverse=Transformer.from_crs(3857,4326,always_xy=True)
-    geometry=box(-30,-30,30,30).difference(box(-5,-5,5,5))
-    document={'type':'FeatureCollection','features':[{'type':'Feature','properties':{},
-        'geometry':mapping(transform(inverse.transform,geometry))}]}
-    return tile_plan(document,FRAME,tile_size=16,halo=8)
+    rows=[{'id':f'{tx}_{tz}','tx':tx,'tz':tz,'west':tx*16,'north':-tz*16,'size':16,'world_offset_xz':[tx*16,tz*16],
+           'priority':(tx+.5)**2+(tz+.5)**2} for tz in range(-2,2) for tx in range(-2,2)]
+    return {'schema_version':1,'frame':FRAME,'tile_size_m':16,'tiles':sorted(rows,key=lambda r:(r['priority'],r['id']))}
 
 
-class ChicagoTileTests(unittest.TestCase):
-    def test_polygon_area_grid_holes_and_replay(self):
-        a=fixture_plan();b=fixture_plan()
-        self.assertEqual(a,b)
-        self.assertEqual(len(a['tiles']),16)
-        self.assertAlmostEqual(a['city_area_m2'],3500,places=6)
-        self.assertAlmostEqual(sum(t['city_area_m2'] for t in a['tiles']),3500,places=6)
-        self.assertFalse(a['playable_city'])
-        self.assertEqual(a['appearance_tiles_verified'],0)
-        for t in a['tiles']:
-            self.assertEqual(t['world_offset_xz'],[t['tx']*16,t['tz']*16])
-            self.assertEqual(t['source_bounds'],[t['west']-8,t['north']-24,t['west']+24,t['north']+8])
-
+class TileJobTests(unittest.TestCase):
     def test_single_vertical_reference_and_alignment_validation(self):
         meta={'crs':FRAME['crs'],'size':16,'west':-32,'north':16}
         low=np.full((16,16),164.2);high=low+12

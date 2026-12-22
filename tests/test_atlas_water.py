@@ -304,9 +304,9 @@ class WaterBuildTests(AtlasWaterTests):
     def test_overture_footprints_build_building_cells_with_their_heights(self):
         # Issue #147: an atlas tile whose way index holds Overture buildings must build them.
         from metric_world import build
-        from municipal_generate import presentation_ways
+        from presentation_ways import presentation_ways
         from regional_generate import building_provenance
-        from region_expansion import sha
+        from region_records import sha
         from verify_metric_world import verify
         drawn, _, _, _ = self.run_apply()
         drawn += [way('tower', {'building': 'office', 'height': '40'}, square(6, 57, 20, 61)),

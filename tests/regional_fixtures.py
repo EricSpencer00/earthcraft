@@ -13,7 +13,7 @@ import nbtlib as n
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hf_store as hs  # noqa: E402
-from region_expansion import encode  # noqa: E402
+from region_records import encode  # noqa: E402
 from test_hf_store import FakeHub, REPO, make_ctx  # noqa: E402,F401
 
 FRAME = {'crs': 'fixture-crs', 'west': 0, 'north': 0, 'vertical_offset_m': 0, 'dimension_min_y': -64,
@@ -133,13 +133,16 @@ def fake_tile_pass(tile, root, cache_root, *, scan=True):
     return receipts, delivered, lq
 
 
+PAGE = 'tiles/atlas/v3/ec1/b0885/c0544'  # the page every fixture plan builds
+
+
 def plan_for(tiles):
     rows = []
     for index, tile in enumerate(tiles):
         rx, rz = map(int, tile.split('_'))
         rows.append({'id': tile, 'tx': rx, 'tz': rz, 'west': rx * 512, 'north': -rz * 512, 'size': 512,
                      'priority': float(index)})
-    return {'schema_version': 1, 'frame': FRAME, 'tiles': rows, 'city_area_m2': 1.0}
+    return {'schema_version': 1, 'frame': FRAME, 'tiles': rows, 'tile_prefix': PAGE}
 
 
 def write_templates(directory):

@@ -15,7 +15,7 @@ from regional_fixtures import (FRAME, FakeHub, REPO, chunk_record, fake_tile_pas
                                reader_for)
 import hf_install  # noqa: E402
 import hf_store as hs  # noqa: E402
-from region_expansion import encode, records  # noqa: E402
+from region_records import encode, records  # noqa: E402
 from region_pack import unpack  # noqa: E402
 import regional_tiles as rt  # noqa: E402
 

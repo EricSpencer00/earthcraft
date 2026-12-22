@@ -173,7 +173,7 @@ class GeneratorGuardTests(unittest.TestCase):
     def test_worker_refuses_to_start_below_the_floor_without_claiming(self):
         from regional_fixtures import FRAME, plan_for
         import regional_generate as rg
-        from chicago_tiles import Journal
+        from tile_jobs import Journal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             control = root / 'control'

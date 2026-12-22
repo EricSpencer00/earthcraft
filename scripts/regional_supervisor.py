@@ -29,9 +29,9 @@ import time
 
 import psutil
 
-from chicago_tiles import parse_shard, tile_shard
+from tile_jobs import parse_shard, tile_shard
 from hf_store import DiskGuardError, GiB, parse_size
-from region_expansion import atomic
+from region_records import atomic
 from regional_cache import Footprint
 
 ROOT = Path(__file__).resolve().parents[1]

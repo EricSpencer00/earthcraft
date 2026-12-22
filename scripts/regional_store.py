@@ -8,7 +8,7 @@ import gzip
 import hashlib
 from pathlib import Path
 
-from region_expansion import atomic
+from region_records import atomic
 
 
 def region_bytes(path):

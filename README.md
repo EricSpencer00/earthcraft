@@ -114,8 +114,8 @@ See [docs/PIPELINE.md](docs/PIPELINE.md).
 ## Play the world
 
 1. Install Minecraft Java Edition 1.21.10.
-2. Download the regions you want from `tiles/atlas/v3/ec1/` in the dataset, or let
-   `scripts/hf_install.py` place them in the one save. See [docs/DATASET.md](docs/DATASET.md).
+2. Download the tiles you want from the dataset: `tiles/atlas/v3/ec1/<page>/<tile>/region/`, or `tiles/v2/<tile>/region/`
+   for Chicago (`scripts/hf_install.py` puts Chicago's into the one save). See [docs/DATASET.md](docs/DATASET.md).
 
 A few regions load fast. The whole world is large, so start with the places you want to see.
 

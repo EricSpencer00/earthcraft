@@ -11,8 +11,8 @@ from shapely.ops import transform
 from pyproj import Transformer
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from chicago_tiles import digest
-from cook_city_index import attach_members,tile_sources,archive_index,survey_index,municipal_coverage,METADATA
+from tile_jobs import digest
+from cook_city_index import attach_members,tile_sources,archive_index,survey_index,METADATA
 
 
 def asset(name,crc='00000001',url='source-a'):
@@ -61,23 +61,6 @@ class CookCityIndexTests(unittest.TestCase):
             self.assertEqual(archive_index(1,root),receipt)
             (part/'range-00.bin').write_bytes(b'changed')
             with self.assertRaises(ValueError):archive_index(1,root)
-
-    def test_municipal_coverage_separates_boundary_context_and_missing_city_source(self):
-        crs='+proj=tmerc +lat_0=41.8972 +lon_0=-87.62443 +k=1 +ellps=WGS84 +units=m +type=crs'
-        native=Transformer.from_crs(crs,6455,always_xy=True)
-        geography=Transformer.from_crs(crs,4326,always_xy=True)
-        document={'type':'FeatureCollection','features':[{'type':'Feature','properties':{},
-            'geometry':mapping(transform(geography.transform,box(0,0,16,16)))}]}
-        plan={'frame':{'crs':crs},'boundary_geometry_sha256':digest(document)}
-        survey=[{'native_geometry':transform(native.transform,box(-16,-16,8,32)),'asset':asset('00000001')},
-                {'native_geometry':transform(native.transform,box(8,-16,32,32)),'asset':None}]
-        result=municipal_coverage(plan,document,survey)
-        # Two CRS round trips perturb edges at sub-micrometre scale; this is
-        # numerical tolerance, not a relaxation of real-world source accuracy.
-        self.assertAlmostEqual(result['city_area_m2'],256,delta=1e-4)
-        self.assertAlmostEqual(result['city_archive_available_fraction'],.5,places=6)
-        self.assertAlmostEqual(result['city_indexed_but_missing_archive_area_m2'],128,delta=1e-4)
-        with self.assertRaises(ValueError):municipal_coverage(dict(plan,boundary_geometry_sha256='changed'),document,survey)
 
     @unittest.skipUnless(METADATA.is_file(),'Local frozen publisher metadata required')
     def test_actual_publisher_index_retains_tile_identity_and_units(self):

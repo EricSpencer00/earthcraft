@@ -19,7 +19,7 @@ from scipy import ndimage
 
 import detail_points
 from detail_guard import WriteGuard
-from region_expansion import atomic, sha
+from region_records import atomic, sha
 
 SURFACE_CLASSES = (1, 2, 6, 9, 17)  # ground, building, water, bridge deck, unclassified; never vegetation 3/4/5
 GROUND_FILL_M = 50

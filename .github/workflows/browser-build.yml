@@ -149,7 +149,7 @@ jobs:
           PYTHONPATH=scripts python - <<'PY'
           import json, os, re
           import atlas_page, browser_build
-          from chicago_tiles import digest
+          from tile_jobs import digest
           hub = browser_build.HubReader()
           page, tile = os.environ.get('PAGE'), os.environ.get('TILE')
           if not (page and tile):

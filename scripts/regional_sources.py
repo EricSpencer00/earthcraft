@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import numpy as np
-from region_expansion import sha
+from region_records import sha
 
 
 def validate(root, tile):

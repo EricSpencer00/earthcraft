@@ -15,7 +15,7 @@ import nbtlib as n
 import numpy as np
 
 from building_layer import photo_protection
-from city_save_update import read_region
+from inspect_world import read_region
 from cook_city_cache import sha
 from ground_color import nearest_colors
 from material_router import texture_colors

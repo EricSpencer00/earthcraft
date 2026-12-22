@@ -1,5 +1,3 @@
-import io
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -9,12 +7,8 @@ import urllib.error
 from unittest.mock import patch
 
 import numpy as np
-from pyproj import Transformer
-from shapely.geometry import box, mapping
-from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from chicago_tiles import tile_plan
 from regional_scans import acquire, vertical_units, SURVEY_FOOT,frozen_get,frozen_file
 from regional_generate import supported_points
 
@@ -93,18 +87,6 @@ class RegionalScanTests(unittest.TestCase):
                 np.testing.assert_array_equal(arrays['valid'], [[True, False], [False, False]])
             self.assertEqual(record['valid_cells'], 1)
             self.assertFalse(record['raw_points_acquired'])
-
-    def test_region_budget_is_explicit_and_default_stays_bounded(self):
-        inverse = Transformer.from_crs(3857, 4326, always_xy=True)
-        document = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'properties': {},
-            'geometry': mapping(transform(inverse.transform, box(0, 0, 32000, 32000)))}]}
-        frame = {'crs': 'EPSG:3857', 'west': 0, 'north': 0, 'vertical_offset_m': -100,
-            'dimension_min_y': -64, 'dimension_height': 1024}
-        with self.assertRaises(ValueError):
-            tile_plan(document, frame, tile_size=512)
-        plan = tile_plan(document, frame, tile_size=512, max_area_m2=2e9)
-        self.assertGreater(plan['city_area_m2'], 1e9)
-        self.assertFalse(plan['playable_city'])
 
 
 if __name__ == '__main__':

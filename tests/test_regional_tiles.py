@@ -11,13 +11,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from regional_fixtures import (FRAME, FakeHub, REPO, fake_tile_pass, make_ctx, plan_for, reader_for, region,  # noqa: E402
+from regional_fixtures import (PAGE, FRAME, FakeHub, REPO, fake_tile_pass, make_ctx, plan_for, reader_for, region,  # noqa: E402
                                write_templates)
 import hf_store as hs  # noqa: E402
 import regional_cache  # noqa: E402
+import regional_tiles  # noqa: E402
 import regional_generate as rg  # noqa: E402
 import regional_tiles as rt  # noqa: E402
-from chicago_tiles import Journal  # noqa: E402
+from tile_jobs import Journal  # noqa: E402
 from hf_store import DiskGuardError  # noqa: E402
 from region_pack import unpack  # noqa: E402
 
@@ -124,6 +125,7 @@ class LifecycleTests(unittest.TestCase):
     """claim -> one pass -> package -> verified commit -> journal with dataset evidence -> scratch deleted."""
 
     def setUp(self):
+        self.addCleanup(regional_tiles.set_prefix, regional_tiles.PREFIX)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.control = self.root / 'control'
@@ -165,9 +167,9 @@ class LifecycleTests(unittest.TestCase):
         files = self.hub.repos[REPO]['files']
         for tile in ('0_0', '1_0'):
             rx = tile.split('_')[0]
-            self.assertIn(f'tiles/v2/{tile}/region/r.{rx}.0.mcp', files)
-            self.assertIn(f'tiles/v2/{tile}/lq/region/r.{rx}.0.mcp', files)
-            self.assertIn(f'tiles/v2/{tile}/tile.json', files)
+            self.assertIn(f'{PAGE}/{tile}/region/r.{rx}.0.mcp', files)
+            self.assertIn(f'{PAGE}/{tile}/lq/region/r.{rx}.0.mcp', files)
+            self.assertIn(f'{PAGE}/{tile}/tile.json', files)
         self.assertEqual(len(self.hub.commits), 1, 'two tiles share one commit')
         with sqlite3.connect(self.control / 'jobs.sqlite') as db:
             rows = db.execute('SELECT tile,stage,state,evidence,evidence_sha256,evidence_commit FROM jobs '
@@ -175,7 +177,7 @@ class LifecycleTests(unittest.TestCase):
         for tile, stage, state, evidence, digest, commit in rows:
             name = ('sources', 'geometry', 'appearance')[stage]
             self.assertEqual(state, 'complete')
-            self.assertEqual(evidence, f'tiles/v2/{tile}/receipts/{name}.json')
+            self.assertEqual(evidence, f'{PAGE}/{tile}/receipts/{name}.json')
             self.assertEqual(digest, hashlib.sha256(files[evidence]).hexdigest())
             self.assertEqual(commit, self.hub.commits[0]['oid'])
         gen = self.root / 'scratch' / 'gen'
@@ -184,7 +186,7 @@ class LifecycleTests(unittest.TestCase):
             if path.endswith('.json'):
                 text = data.decode()
                 self.assertFalse(any(marker in text for marker in LOCAL), path)
-        manifest = json.loads(files['tiles/v2/0_0/tile.json'])
+        manifest = json.loads(files[f'{PAGE}/0_0/tile.json'])
         self.assertEqual(manifest['generator']['revision'], 'test-rev')
         self.assertEqual(manifest['plan_sha256'], rg.digest(self.plan))
 
@@ -245,7 +247,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((states[0], states[1], states[2]), ('failed', 'pending', 'pending'))
         receipt = json.loads(next((self.control / 'failures').iterdir()).read_text())
         self.assertEqual(receipt['error_type'], 'CacheCapacityError')
-        self.assertIn('tiles/v2/1_0/tile.json', self.hub.repos[REPO]['files'])
+        self.assertIn(f'{PAGE}/1_0/tile.json', self.hub.repos[REPO]['files'])
 
 
 class JournalTileClaimTests(unittest.TestCase):
