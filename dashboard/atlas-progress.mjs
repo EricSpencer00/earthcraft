@@ -30,10 +30,11 @@ export function pagesGeoJSON(ledger){
   return {type:'FeatureCollection',features};
 }
 
-// Built and building pages, newest first, each with its centre: the map's "fly to" order.
-export function tour(collection){
+// Built and building pages, each with its centre: the map's "fly to" order. The page of the newest publication
+// (newestId, from pipeline.mjs newestPublication) comes first, then the rest newest first; pages being built come last.
+export function tour(collection,newestId=null){
   return collection.features.map(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return {...f.properties,center:[(w+e)/2,(s+n)/2]};})
-    .sort((a,b)=>(a.state==='building')-(b.state==='building')||b.at-a.at);
+    .sort((a,b)=>(a.state==='building')-(b.state==='building')||(b.id===newestId)-(a.id===newestId)||b.at-a.at);
 }
 
 // "12 min ago", "3 h ago", "2 days ago".
