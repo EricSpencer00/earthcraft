@@ -80,18 +80,42 @@ WAY_INDEX = 'overture-ways'
 TILE_FILES = ('tile.json', 'earthcraft.json', 'receipts/sources.json', 'receipts/geometry.json')
 
 
-def _get(url):
-    """Bytes at a public URL, or None for 401/404 (a missing file or a shard that does not exist)."""
+TRANSIENT = {408, 425, 429, 500, 502, 503, 504}
+
+
+def transient(error):
+    """True for a failure that waiting can cure: a busy or failing server, a dropped connection, a timeout."""
+    import http.client
+    import urllib.error
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT
+    return isinstance(error, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError))
+
+
+def _get(url, *, tries=None, sleep=None):
+    """Bytes at a public URL, or None for 401/404 (a missing file or a shard that does not exist).
+
+    Transient failures wait and try again, at least as long as Retry-After asks: about ten minutes in all on
+    a runner (the Hub's rate window is five), under a minute in a visitor's browser."""
+    import random
+    import time
     import urllib.error
     import urllib.request
-    try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'earthcraft-browser-build/1'})
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return response.read()
-    except urllib.error.HTTPError as error:
-        if error.code in (401, 404):
-            return None
-        raise
+    browser = sys.platform == 'emscripten'
+    tries, cap, sleep = tries or (4 if browser else 8), 15 if browser else 300, sleep or time.sleep
+    request = urllib.request.Request(url, headers={'User-Agent': 'earthcraft-browser-build/1'})
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return response.read()
+        except Exception as error:  # noqa: BLE001 - classified here
+            if isinstance(error, urllib.error.HTTPError) and error.code in (401, 404):
+                return None
+            if not transient(error) or attempt == tries - 1:
+                raise
+            asked = str((getattr(error, 'headers', None) or {}).get('Retry-After') or '')
+            wait = max(3 * 2 ** attempt, int(asked) if asked.isdigit() else 0)
+            sleep(min(cap, wait) + random.random() * 3)
 
 
 class HubReader:

@@ -10,6 +10,7 @@
   <key>EnvironmentVariables</key><dict><key>EARTHCRAFT_WORKERS</key><string>4</string><key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ExitTimeOut</key><integer>120</integer>
   <key>ThrottleInterval</key><integer>60</integer>
   <key>Nice</key><integer>10</integer>
   <key>LowPriorityIO</key><true/>

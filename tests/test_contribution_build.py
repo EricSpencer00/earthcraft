@@ -65,6 +65,51 @@ class ContributionBuildTest(unittest.TestCase):
         self.assertEqual(commits, [(ROOT, ['1_1', '3_3', '4_4'])])
         self.assertEqual((summary['built'], summary['skipped'], summary['failed']), (3, 2, 1))
 
+    def test_a_deadline_publishes_what_is_built_and_an_outage_costs_only_its_tile(self):
+        clock, commits = iter([0, 0, 0, 100]), []
+
+        class Hub:
+            def find(self, path):
+                if '/2_2/' in path:
+                    raise TimeoutError('hub')
+                return None, None
+        with tempfile.TemporaryDirectory() as work, \
+                mock.patch.object(cb.time, 'time', lambda: next(clock)), \
+                mock.patch.object(cb.browser_build, 'build_tile', lambda page, tile, *a, **k: FakePackage(tile)), \
+                mock.patch.object(cb.browser_build, 'export', lambda package, out: Path(out).mkdir(parents=True)):
+            summary = cb.build(PAGE, ['1_1', '2_2', '3_3', '4_4', '5_5'], work, repo='r', hub=Hub(), deadline=50,
+                               publish=lambda staging, *a, **k: commits.append(sorted(p.name for p in Path(staging).iterdir())),
+                               log=lambda *a, **k: None)
+        self.assertEqual(commits, [['1_1', '3_3']])
+        self.assertEqual([summary[k] for k in ('built', 'failed', 'transient', 'left')], [2, 1, 1, 2])
+
+
+class ReadRetryTest(unittest.TestCase):
+    def answers(self, *codes):
+        import io
+        import urllib.error
+        rest = list(codes)
+
+        def urlopen(request, timeout=None):
+            code = rest.pop(0)
+            if code != 200:
+                raise urllib.error.HTTPError(request.full_url, code, 'x', {'Retry-After': '42'} if code == 429 else {}, None)
+            return io.BytesIO(b'ok')
+        return mock.patch('urllib.request.urlopen', urlopen)
+
+    def test_a_busy_hub_is_waited_out(self):
+        waits = []
+        with self.answers(429, 503, 200):
+            self.assertEqual(cb.browser_build._get('https://h/x', sleep=waits.append), b'ok')
+        self.assertGreaterEqual(waits[0], 42)
+        self.assertLess(waits[1], 42)
+
+    def test_missing_is_none_and_a_real_error_is_not_retried(self):
+        with self.answers(404):
+            self.assertIsNone(cb.browser_build._get('https://h/x', sleep=self.fail))
+        with self.answers(400), self.assertRaises(Exception):
+            cb.browser_build._get('https://h/x', sleep=self.fail)
+
 
 if __name__ == '__main__':
     unittest.main()

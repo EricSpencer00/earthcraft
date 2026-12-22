@@ -36,6 +36,7 @@ inside the +/-29,999,984-block world border.
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+import itertools
 import json
 import math
 import os
@@ -46,6 +47,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 
 import numpy as np
 from pyproj import Transformer
@@ -65,7 +67,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ATLAS_ROOT = layers.EARTH   # v3: y 0 = sea level everywhere; v1 and v2 used per-page offsets
 LEDGER = layers.EARTH_LEDGER
 BREADTH_LEDGER = layers.EARTH_BREADTH
-BREADTH_CHUNK = 256  # tiles a commit: a full page is ~5 commits, well inside the Hub's commit rate
+BREADTH_CHUNK = 80  # tiles a publish: 400 files, exactly one Hub commit, and the most a killed job can lose
+BREADTH_RESERVE = 180  # seconds of a breadth budget kept for the last commit and the page record
+BREADTH_STUCK = 3  # passes in a row that built nothing on a page before breadth stops picking it
+FRONT_SILENCE = 3 * 3600  # no runner commit for this long: another machine takes the front
 BREADTH = 'breadth.json'  # beside plan.json: a page built by breadth jobs, ahead of the runner
 # A page that `prepare` found nothing to build on (sea or deferred). The ledger stays the runner's alone;
 # this file only tells the site's address search, which otherwise would ask for the page again.
@@ -559,6 +564,8 @@ def snapshot_journal(control, target):
         _reopen_for_resume(dst)
         dst.commit()
         dst.execute('VACUUM')
+    # Some SQLite builds (Homebrew's, pyenv's on a Mac) leave the source's shared-memory index beside the copy.
+    Path(f'{target}-shm').unlink(missing_ok=True)
     return target
 
 
@@ -839,8 +846,21 @@ def archive_page(args, log=print):
 # Run: pages until the time budget is spent
 
 
+def stop_session(child, grace):
+    """End a child that leads its own session: SIGTERM, then SIGKILL after `grace` seconds."""
+    if child.poll() is not None:
+        return
+    os.killpg(child.pid, signal.SIGTERM)
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+
+
 def run_generator(control, scratch, args, deadline, log=print, lane='lq', extra=()):
-    """The regional supervisor on one page until its lane finishes or the deadline passes."""
+    """The regional supervisor on one page until its lane finishes or the deadline passes. The supervisor has its own
+    session, so a SIGTERM to this process (atlas_host.sh, launchd, systemd) is passed on: no orphaned workers."""
     env = dict(os.environ, PYTHONPATH=str(ROOT / 'scripts'))
     env.setdefault('HF_TOKEN', 'proxy-injected')
     command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_supervisor.py'),
@@ -854,18 +874,18 @@ def run_generator(control, scratch, args, deadline, log=print, lane='lq', extra=
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / 'atlas-run.log').open('a') as out:
         child = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-        while child.poll() is None:
-            if time.time() >= deadline:
-                log(json.dumps({'event': 'atlas_budget_spent', 'action': 'stopping workers after their tile'}),
-                    flush=True)
-                os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(timeout=args.stop_grace)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
-                break
-            time.sleep(10)
+        previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            while child.poll() is None:
+                if time.time() >= deadline:
+                    log(json.dumps({'event': 'atlas_budget_spent', 'action': 'stopping workers after their tile'}),
+                        flush=True)
+                    stop_session(child, args.stop_grace)
+                    break
+                time.sleep(10)
+        finally:
+            stop_session(child, 45)  # atlas_host.sh kills what is left after 60 s
+            signal.signal(signal.SIGTERM, previous)
     return child.returncode
 
 
@@ -1082,65 +1102,140 @@ def full_tiles(args, log=print):
 
 
 def breadth_done(entry):
-    """A breadth record that needs no more work: sea, empty or deferred, or every tile built with the current layers."""
-    if entry.get('state') == 'complete':
+    """A breadth record that needs no more work: sea, empty or deferred, or every tile built with the current layers.
+    A page whose last passes built nothing and failed on its own tiles counts too, until a layer version changes."""
+    if entry.get('state') == 'complete' or entry.get('stuck', 0) >= BREADTH_STUCK:
         return not stale_parts(entry)
     return entry.get('state') in ('empty', 'sea', 'deferred')
 
 
+def parse_share(text):
+    """'i/N': the pages whose id hashes to i mod N, so builders that share nothing never pick the same page."""
+    index, count = (int(part) for part in str(text).split('/'))
+    if not 0 <= index < count:
+        raise ValueError('A share is i/N with 0 <= i < N')
+    return index, count
+
+
+def in_share(page, share):
+    return zlib.crc32(page.encode()) % share[1] == share[0]
+
+
 def breadth_pick(args, log=print):
-    """Pages for breadth jobs, in the runner's order: past its working front (--skip pages it has not finished),
-    neither done on its ledger nor built by an earlier breadth job. Prints a JSON list of page ids."""
+    """Pages for breadth jobs, in the runner's order: past its working front (--skip pages it has not finished), in
+    this builder's --share, neither done on the ledger nor built by an earlier breadth job. Pages an earlier job left
+    partly built come first, so every page gets finished. Prints a JSON list of page ids."""
     dataset = reader(args.repo)
     ledger = (read_json(dataset, LEDGER) or {}).get('pages', {})
-    built = {pid for pid, entry in (read_json(dataset, BREADTH_LEDGER) or {}).get('pages', {}).items() if breadth_done(entry)}
-    picked, front = [], 0
-    for address in page_order(load_seeds(args.seeds)):
-        if done(ledger.get(address.id, {})):
-            continue
-        front += 1
-        if front > args.skip and address.id not in built:
-            picked.append(address.id)
-            if len(picked) >= args.pages:
-                break
-    print(json.dumps(picked))
+    breadth = (read_json(dataset, BREADTH_LEDGER) or {}).get('pages', {})
+    order = (a.id for a in page_order(load_seeds(args.seeds)) if not done(ledger.get(a.id, {})))
+    front = set(itertools.islice(order, args.skip))
+    started = [pid for pid, entry in breadth.items() if entry.get('state') == 'partial' and pid not in front
+               and not breadth_done(entry) and not done(ledger.get(pid, {})) and in_share(pid, args.share)]
+    fresh = (pid for pid in order if pid not in breadth and in_share(pid, args.share))
+    stale = (pid for pid, entry in breadth.items() if entry.get('state') != 'partial' and not breadth_done(entry)
+             and pid not in front and not done(ledger.get(pid, {})) and in_share(pid, args.share))
+    print(json.dumps(list(itertools.islice(itertools.chain(sorted(started), stale, fresh), args.pages))))
+    return 0
+
+
+def front_silence(hub, now=None, limit=FRONT_SILENCE):
+    """Seconds since the atlas runner last published tiles, counted up to `limit`."""
+    now = time.time() if now is None else now
+    for number in range(50):
+        raw = hub.get(f'https://huggingface.co/api/datasets/{hub.repos[0]}/commits/main?limit=100&p={number}')
+        commits = json.loads(raw or b'[]')
+        for commit in commits:
+            age = now - datetime.fromisoformat(commit['date'].replace('Z', '+00:00')).timestamp()
+            if age >= limit:
+                return limit
+            if commit['title'].startswith(f'Generate {ATLAS_ROOT}/'):
+                return age
+        if not commits:
+            return limit
+    return 0  # too busy a shard to tell: leave the front alone
+
+
+def lane(args, log=print):
+    """'front' when nobody has built the front for FRONT_SILENCE, else 'past'. Unreadable history means 'past':
+    pages past the front are always safe to build."""
+    import browser_build
+    try:
+        print('front' if front_silence(browser_build.HubReader()) >= FRONT_SILENCE else 'past')
+    except Exception as error:  # noqa: BLE001 - any doubt has the same safe answer
+        print(f'lane: {error}', file=sys.stderr)
+        print('past')
     return 0
 
 
 def write_record(path, record):
-    """Write a breadth record, creating its folder first (the publish has already succeeded)."""
+    """Write a breadth record, creating its folder first."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, sort_keys=True))
 
 
+def patiently(fn, what, *, tries=3, wait=60, sleep=time.sleep, log=print):
+    """fn(), tried again after a growing wait: planning reads half a dozen public servers, and each has bad minutes."""
+    for attempt in range(tries):
+        try:
+            return fn()
+        except Exception as error:  # noqa: BLE001 - the last one is raised
+            if attempt == tries - 1:
+                raise
+            log(json.dumps({'event': 'atlas_retry', 'what': what, 'attempt': attempt + 1, 'error': str(error)[-300:]}),
+                flush=True)
+            sleep(wait * 3 ** attempt)
+
+
 def breadth_page(args, log=print):
     """Plan one page and build every tile with the visitors' generator (LQ), BREADTH_CHUNK tiles a commit, until the budget
-    is spent. Never replaces a full-quality tile. Publishes breadth.json beside the plan and writes it to --record."""
+    is spent. Never replaces a full-quality tile. Publishes breadth.json beside the plan and writes it to --record.
+
+    Tiles already published are skipped, so a page is finished over as many passes as it takes. A failed tile or commit
+    leaves the page 'partial' for the next pass; only a pass that achieved nothing exits nonzero."""
     import contribution_build
-    deadline = time.time() + args.budget_minutes * 60
+    deadline = time.time() + args.budget_minutes * 60 - BREADTH_RESERVE
     address = parse_page(args.page)
     dataset = reader(args.repo)
     work = Path(args.work).resolve()
     scratch = work / 'scratch'
-    plan, skip = prepare_page(address, work / 'control', work / 'terrain-sample-cache', dataset=dataset,
-                              repo=args.repo, scratch=scratch, python=sys.executable, log=log)
+    plan, skip = patiently(lambda: prepare_page(
+        address, work / 'control', work / 'terrain-sample-cache', dataset=dataset, repo=args.repo, scratch=scratch,
+        python=sys.executable, log=log), 'plan', log=log)
     record = {'page': address.id, 'updated_utc': utc_now(), **versions()}
+    counts = {'built': 0, 'skipped': 0, 'failed': 0}
     if skip is not None:
         record.update({key: value for key, value in skip.items() if key in ('state', 'reason')})
     else:
         ids = [tile['id'] for tile in plan['tiles']]
-        counts, reached = {'built': 0, 'skipped': 0, 'failed': 0}, 0
+        blameless = lost = 0
         for start in range(0, len(ids), BREADTH_CHUNK):
-            if time.time() >= deadline:
+            if time.time() >= deadline or lost >= 3:
                 break
             chunk = ids[start:start + BREADTH_CHUNK]
-            summary = contribution_build.build(address.id, chunk, work / 'contribution', repo=args.repo,
-                                               revision='breadth', log=log)
+            try:
+                summary = contribution_build.build(address.id, chunk, work / 'contribution', repo=args.repo,
+                                                   revision='breadth', log=log, deadline=deadline)
+                lost = 0
+            except Exception as error:  # noqa: BLE001 - one commit the Hub refused is not the page
+                lost += 1
+                summary = {'built': 0, 'skipped': 0, 'failed': len(chunk), 'transient': len(chunk)}
+                log(json.dumps({'event': 'atlas_breadth_commit_lost', 'page': address.id, 'tiles': len(chunk),
+                                'error': str(error)[-600:]}), flush=True)
             for key in counts:
                 counts[key] += summary[key]
-            reached = start + len(chunk)
-        finished = reached == len(ids) and not counts['failed']
-        record.update(state='complete' if finished else 'partial', tiles=len(ids), plan_sha256=plan_sha(plan), **counts)
+            blameless += summary.get('transient', 0)
+        finished = counts['built'] + counts['skipped'] == len(ids)
+        before = read_json(dataset, f'{page_root(address)}/{BREADTH}') or {}
+        stuck = before.get('stuck', 0) if not stale_parts(before) else 0
+        if counts['built'] or finished:
+            stuck = 0
+        elif counts['failed'] > blameless:
+            stuck += 1
+        record.update(state='complete' if finished else 'partial', tiles=len(ids), plan_sha256=plan_sha(plan),
+                      stuck=stuck, **counts)
+    if args.record:  # before publishing it, so the index still learns of the page if that fails
+        write_record(Path(args.record), record)
     staging = scratch / 'breadth-record'
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
@@ -1148,10 +1243,8 @@ def breadth_page(args, log=print):
         (staging / PAGE_SKIP).write_text(json.dumps({'page': address.id, **skip, 'updated_utc': utc_now()}, sort_keys=True))
     (staging / BREADTH).write_text(json.dumps(record, indent=1, sort_keys=True))
     publish(staging, page_root(address), repo=args.repo, scratch=scratch / 'hf', python=sys.executable)
-    if args.record:
-        write_record(Path(args.record), record)
     log(json.dumps({'event': 'atlas_breadth_page', **record}), flush=True)
-    return 0
+    return 1 if counts['failed'] and not counts['built'] + counts['skipped'] else 0
 
 
 def breadth_index(args, log=print):
@@ -1235,6 +1328,9 @@ def build_parser():
     pick = sub.add_parser('breadth-pick', help="pages for breadth jobs, past the runner's working front")
     pick.add_argument('--skip', type=int, default=30, help='unfinished pages left to the runner (default 30)')
     pick.add_argument('--pages', type=int, default=20)
+    pick.add_argument('--share', type=parse_share, default=(0, 1), metavar='i/N',
+                      help="this builder's share of the pages (docs/HOSTS.md lists who has which)")
+    sub.add_parser('lane', help="'front' if the atlas runner has gone silent, else 'past'")
     wide = sub.add_parser('breadth', help='plan one page and build all its tiles (LQ) off the runner')
     wide.add_argument('--page', required=True)
     wide.add_argument('--work', type=Path, default=ROOT / 'runs/scratch/atlas-breadth')
@@ -1316,6 +1412,8 @@ def main(argv=None):
         return archive_page(args)
     if args.command == 'breadth-pick':
         return breadth_pick(args)
+    if args.command == 'lane':
+        return lane(args)
     if args.command == 'breadth':
         return breadth_page(args)
     if args.command == 'breadth-index':
