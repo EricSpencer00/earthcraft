@@ -7,6 +7,7 @@ import {atlasReader,lookupTile,locateInFrame,describe,resolveUrl,FRAME} from './
 import {pageInverse,locate} from './atlas.mjs?v=atlas-7';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
 import {loadProgress,tour,ago} from './atlas-progress.mjs?v=progress-10';
+import {newestPublication} from './pipeline.mjs';
 import {builtLayer,readArea,mercatorX,mercatorY,TILE_PX} from './built-map.mjs?v=built-1';
 import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-8';
 
@@ -25,14 +26,14 @@ function setPanel(open,section=document.body.dataset.section||'cell'){
 }
 
 // What is built. The page ledger is read again every ten minutes; Chicago's tiles no longer change.
-let geoMap=null,layer=null,progress=null,chicago=null,progressTimer=0;
+let geoMap=null,layer=null,progress=null,newest=null,chicago=null,progressTimer=0;
 const PROGRESS_MS=10*60*1000,CHICAGO='chicago';
 fetch('./chicago.json?v=1').then(response=>response.ok?response.json():null).then(data=>data&&readArea(data))
   .then(area=>{chicago=area;layer?.setArea(area);if(progress)renderProgress();}).catch(error=>console.warn(error));
 async function refreshProgress(){
   clearTimeout(progressTimer);
   try{
-    progress=await loadProgress();
+    [progress,newest]=await Promise.all([loadProgress(),newestPublication().catch(()=>null)]);
     layer?.setPages(progress.pages.features);
     renderProgress();void drawLooseTiles();
     document.body.dataset.feed='ready';
@@ -45,14 +46,15 @@ async function refreshProgress(){
 let stops=[],stop=-1;
 const lngOf=x=>x*360-180,latOf=y=>Math.atan(Math.sinh(Math.PI*(1-2*y)))*180/Math.PI;
 function renderProgress(){
-  stops=tour(progress.pages).map(place=>({...place,zoom:11}));
+  // The page's id in the ledger (ec1/bBBBB/cCCCC) from its publication root (tiles/atlas/v3/ec1/bBBBB/cCCCC).
+  stops=tour(progress.pages,newest?newest.root.replace(/^tiles\/atlas\/v3\//,''):null).map(place=>({...place,zoom:11}));
   if(chicago){
     const [w,n,e,s]=chicago.bounds,place={id:CHICAGO,state:'built',tiles:chicago.tiles,at:chicago.time,center:[lngOf((w+e)/2),latOf((n+s)/2)],zoom:8.5};
     const next=stops.findIndex(other=>other.state==='building'||other.at<place.at);stops.splice(next<0?stops.length:next,0,place);
   }
   const built=stops.filter(place=>place.state!=='building'),tiles=built.reduce((sum,place)=>sum+place.tiles,0),building=stops.length-built.length;
   $('progress-count').textContent=`${number(built.length)} place${built.length===1?'':'s'} built`;
-  $('progress-line').textContent=[`${number(tiles)} tiles`,building?`${number(building)} building now`:'',built.length?`newest ${ago(Math.max(...built.map(place=>place.at)))}`:''].filter(Boolean).join(' · ');
+  $('progress-line').textContent=[`${number(tiles)} tiles`,building?`${number(building)} building now`:'',newest?`newest ${ago(newest.at)}`:''].filter(Boolean).join(' · ');
   for(const id of ['tour-go','tour-prev','tour-next'])$(id).disabled=!stops.length;
 }
 // Tiles on pages the runner's ledger does not list yet (built by visitors, like downtown Detroit's), drawn tile by

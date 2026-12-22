@@ -25,6 +25,9 @@ assert.deepEqual(ring[0],[b.west,b.south]);
 assert.deepEqual(ring.at(-1),ring[0]);
 // The tour: newest first, pages still being built last.
 assert.deepEqual(tour(pages).map(p=>p.id),['ec1/b0881/c1542','ec1/b0881/c1541','ec1/b0620/c1927']);
+// The page of the newest publication flies first, even when an older page is newer in the ledger; a page being built stays last.
+assert.deepEqual(tour(pages,'ec1/b0881/c1541').map(p=>p.id),['ec1/b0881/c1541','ec1/b0881/c1542','ec1/b0620/c1927']);
+assert.deepEqual(tour(pages,'ec1/b0620/c1927').map(p=>p.id),['ec1/b0881/c1542','ec1/b0881/c1541','ec1/b0620/c1927']);
 const now=Date.parse('2026-12-11T19:00:00Z');
 assert.deepEqual([15,300,5000].map(m=>ago(now-m*60000,now)),['15 min ago','5 h ago','3 days ago']);
 

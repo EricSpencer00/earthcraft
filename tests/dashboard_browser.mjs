@@ -41,6 +41,8 @@ await context.route('https://huggingface.co/**',route=>{
   if(path.endsWith('/ec1/ledger.json'))return json(LEDGER);
   if(path.includes('/paths-info/'))return json(new URLSearchParams(request.postData()).getAll('paths').filter(p=>p.startsWith('tiles/v2/')).map(path=>({type:'file',path})));
   if(path.endsWith('.mcp'))return route.fulfill({status:206,body:emptyPacked,headers:{'Access-Control-Allow-Origin':'*','Content-Range':'bytes 0-16399/16400','Content-Type':'application/octet-stream'}});
+  // The newest publication is New York's page, built 3 h ago: the map's "newest" is this one commit.
+  if(path.endsWith('/commits/main'))return json([{id:'a'.repeat(40),date:new Date(Date.now()-3*3600e3).toISOString(),title:`Generate tiles/atlas/v3/${id(NEW_YORK)}: 1 tile(s) 1_2: batch 1`}]);
   if(path.includes('/api/')&&path.includes('/tree/'))return json([]);
   return json({},404);
 });

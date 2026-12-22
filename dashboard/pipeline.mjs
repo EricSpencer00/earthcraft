@@ -32,6 +32,12 @@ export function publications(value){
   }).sort((a,b)=>b.at-a.at);
 }
 
+// The newest publication in the newest shard: the one meaning of "newest" the site uses. Null when none is found.
+export async function newestPublication(reader=atlasReader()){
+  const [repo]=await reader.repos();
+  return publications(await json(feedUrl(repo)))[0]||null;
+}
+
 // Publishing or stalled, from the publication feed alone: tiles in the last hour and the newest batch.
 export function pace(batches,now=Date.now(),whole=false){
   if(!batches.length)return {state:'unknown',label:'No publications',hour:0,complete:false};
@@ -135,7 +141,8 @@ export function installPipeline(doc=document){
       history(batches);progress(batches,ledger?.data,feed.length<100);
       if(!batches.length)throw Error('No recent tile publication was found in this feed.');
       const latest=batches[0],tile=latest.tiles[0];
-      text('publication-state',`Latest batch: ${latest.count} tile${latest.count===1?'':'s'}, published ${ageLabel(latest.at)}.`);
+      const total=ledger?atlasTiles(ledger.data).tiles:null;
+      text('publication-state',`Newest publication: ${latest.count} tile${latest.count===1?'':'s'}, ${ageLabel(latest.at)}.${total===null?'':` ${count(total)} tiles published in all.`}`);
       if(shown!==latest.revision){
         const folder=`${latest.root}/${tile}`;
         const manifest=await json(`${root(repo)}/resolve/${latest.revision}/${folder}/tile.json`,512*1024);
@@ -147,7 +154,7 @@ export function installPipeline(doc=document){
         text('published-tiles',ledger?count(atlas.tiles):'Unavailable');
         text('published-basis',`Tiles in ${count(atlas.pages)} finished pages.`);
         text('tile-id',tile);text('tile-published',dateLabel(latest.at));
-        text('tile-description',`An excerpt from tile ${tile} of page ${folder.split('/').slice(3,6).join('/')} in the latest published batch. Each tile covers 512 × 512 m; this view shows its centre.`);
+        text('tile-description',`An excerpt from tile ${tile} of page ${folder.split('/').slice(3,6).join('/')} in the newest publication. Each tile covers 512 × 512 m; this view shows its centre.`);
         text('tile-quality',({LQ:'Base terrain','scan-roof':'LiDAR roofs','scan-points-and-roof':'LiDAR points & roofs','classified-scan-points':'Classified LiDAR points'})[manifest.quality]||'Not recorded');
         const seconds=manifest.generator?.seconds;text('tile-duration',Number.isFinite(seconds)?`${(seconds/60).toFixed(1)} min`:'Not recorded');
         link('tile-open',current.href);link('tile-manifest',`${root(repo)}/blob/${latest.revision}/${folder}/tile.json`);link('tile-commit',`${root(repo)}/commit/${latest.revision}`);
