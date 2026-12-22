@@ -75,6 +75,12 @@ def build_index(source,destination,crs,reserve_bytes=0,max_bytes=4*2**30,bbox=No
     return receipt
 
 
+def same_crs(crs,wkt):
+    """Whether crs is the frame written as `wkt`. Published frames are that very text; PROJ is asked only about others
+    (its to_wkt now and then crashes Pyodide 314: 'null function or function signature mismatch')."""
+    return crs==wkt or CRS.from_user_input(crs).to_wkt()==wkt
+
+
 class MetricWayIndex:
     """Read-only, verified view of one frozen index.
 
@@ -104,7 +110,7 @@ class MetricWayIndex:
                 self.source_stat=signature(self.source)
             else:
                 self.source,self.source_stat=None,None
-            if self.meta['crs']!=CRS.from_user_input(crs).to_wkt():raise ValueError('OSM index uses another coordinate frame')
+            if not same_crs(crs,self.meta['crs']):raise ValueError('OSM index uses another coordinate frame')
             self.index_stat=signature(self.path)
         except Exception:self.db.close();raise
 
@@ -121,7 +127,7 @@ class MetricWayIndex:
             if source is None or Path(source).resolve()!=self.source:raise ValueError('OSM query source/frame mismatch')
         elif source is not None and str(source)!=self.meta['source']:
             raise ValueError('OSM query source/frame mismatch')
-        if CRS.from_user_input(crs).to_wkt()!=self.meta['crs']:raise ValueError('OSM query source/frame mismatch')
+        if not same_crs(crs,self.meta['crs']):raise ValueError('OSM query source/frame mismatch')
         if (self.source_present and signature(self.source)!=self.source_stat) or signature(self.path)!=self.index_stat:
             raise ValueError('Frozen OSM index/source changed during run')
         east,south=west+size,north-size

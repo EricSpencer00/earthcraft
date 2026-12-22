@@ -8,7 +8,7 @@ import {atlasReader,lookupTile,describe,resolveUrl} from './atlas-lookup.mjs?v=l
 import {pageInverse,locate} from './atlas.mjs?v=atlas-6';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
 import {loadProgress,extent,tour,ago} from './atlas-progress.mjs?v=progress-9';
-import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-7';
+import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-8';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));

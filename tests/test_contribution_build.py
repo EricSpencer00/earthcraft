@@ -104,6 +104,14 @@ class ReadRetryTest(unittest.TestCase):
         self.assertGreaterEqual(waits[0], 42)
         self.assertLess(waits[1], 42)
 
+    def test_a_full_disk_is_the_machines_fault_not_the_tiles(self):
+        import regional_cache
+        with self.assertRaises(ValueError) as caught:
+            regional_cache.require_free('/', 2**80, 'Preserve free space')
+        self.assertTrue(cb.browser_build.transient(caught.exception))
+        self.assertTrue(cb.browser_build.transient(OSError(28, 'No space left on device')))
+        self.assertFalse(cb.browser_build.transient(ValueError('Arrays are not equal')))
+
     def test_missing_is_none_and_a_real_error_is_not_retried(self):
         with self.answers(404):
             self.assertIsNone(cb.browser_build._get('https://h/x', sleep=self.fail))

@@ -5,7 +5,8 @@
 //
 // Messages in:  {page, tile, revision}
 // Messages out: {type:'progress', text}, {type:'stage', name, meta, bytes} (the tile taking shape: ground, buildings,
-// trees, chunks; browser_build.watcher), {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message}
+// trees, chunks; browser_build.watcher), {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message, crashed}
+// (crashed: Python itself died; this worker is finished and a new one can build the tile)
 export const PYODIDE_VERSION='314.0.8';
 export const PYODIDE_URL=`https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
 export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','scipy','micropip'];
@@ -91,6 +92,6 @@ json.dumps({'names': sorted(files), 'bytes': package.bytes, **browser_build.chun
     py.runPython("del files, package; shutil.rmtree('/work', ignore_errors=True)");
     post({type:'done',files,summary},Object.values(files).map(bytes=>bytes.buffer));
   }catch(error){
-    post({type:'error',message:String(error?.message||error).split('\n').filter(Boolean).at(-1)?.slice(0,400)||'The build failed.'});
+    post({type:'error',crashed:Boolean(error?.pyodide_fatal_error),message:String(error?.message||error).split('\n').filter(Boolean).at(-1)?.slice(0,400)||'The build failed.'});
   }
 };

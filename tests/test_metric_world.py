@@ -8,6 +8,7 @@ import nbtlib as n
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+import metric_world
 from metric_world import check_output_capacity, packed, region_write, select_spawn_cell, paint_building
 from verify_metric_world import mapped_building_cells, point_provenance_matches, preview_spawn_safe
 from inspect_world import chunks
@@ -26,6 +27,12 @@ class MetricWorldTests(unittest.TestCase):
         paint_building(volume, ground, 192, {'low': 190, 'high': 210, 'block': 9}, mask, mask)
         self.assertTrue((volume[8] == 2).all())
         self.assertTrue((volume[9:19] == 9).all())
+
+    def test_leaves_below_a_cliff_chunk_are_dropped_not_wrapped_to_its_top(self):
+        trees = np.array([[1, 730, 2, 9], [1, 736, 2, 9], [3, 760, 4, 9]])
+        self.assertEqual(metric_world.trees_from(trees, 736)[:, 1].tolist(), [736, 760])
+        self.assertIsNone(metric_world.trees_from(trees[:1], 736))
+        self.assertIsNone(metric_world.trees_from(None, 736))
 
     def test_capacity_check_uses_destination_volume(self):
         with tempfile.TemporaryDirectory() as directory:

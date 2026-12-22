@@ -379,6 +379,17 @@ def supplemental_buildings(shapes, meta, buildings, elevation, offset):
     return result
 
 
+def trees_from(trees, bottom):
+    """A chunk's tree cells (x, y, z, block) at or above its lowest block, or None.
+
+    A crown reaching over a cliff has leaves below the next chunk's lowest block, inside the hill. As volume indexes
+    they are negative and would land at the top of the chunk."""
+    if trees is None:
+        return None
+    trees = trees[trees[:, 1] >= bottom]
+    return trees if len(trees) else None
+
+
 def build(source, destination, surface_source=None, point_source=None, world_frame=None, canopy=True):
     source = Path(source)
     destination = Path(destination)
@@ -809,6 +820,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             chunk_bottom = max(min_y, math.floor(int(floor.min())/16)*16)
             chunk_top = math.ceil((max(int(column_top.max()), int(local_trees[:,1].max()) if local_trees is not None else -2**31)+1)/16)*16
             chunk_height = max(16, chunk_top-chunk_bottom)
+            local_trees = trees_from(local_trees, chunk_bottom)
             if chunk_top > min_y+world_height:
                 raise ValueError('Chunk surface exceeds declared world height')
             tallest_chunk_height = max(tallest_chunk_height,chunk_top-min_y)
