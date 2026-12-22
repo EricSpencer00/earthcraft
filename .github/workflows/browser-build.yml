@@ -208,14 +208,7 @@ jobs:
         if: steps.pick.outputs.tile != ''
         run: |
           mkdir -p out
-          PYTHONPATH=scripts python - <<'PY'
-          import hashlib
-          from pathlib import Path
-          import contribute, contributions
-          jar = Path('jar/client.jar')
-          contribute.download_client_jar(jar)
-          assert hashlib.sha1(jar.read_bytes()).hexdigest() == contributions.CLIENT_SHA1
-          PY
+          PYTHONPATH=scripts python -c "import client_jar, pathlib; client_jar.ensure(pathlib.Path('jar/client.jar'))"
           EARTHCRAFT_CLIENT_JAR=jar/client.jar PYTHONPATH=scripts python scripts/browser_build.py palette --out out/palette.json
           cat out/palette.json; echo
           # The site ships this palette (dashboard/py/texture-palette.json); it must match the jar's.

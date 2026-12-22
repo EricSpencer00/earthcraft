@@ -14,7 +14,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const assets=process.argv[2]?resolve(process.argv[2]):resolve(root,'dashboard');
 // New York detailed and newest, Madrid basic (built before the current layers), London being built.
 const NEW_YORK=[-74.006,40.7128],MADRID=[-3.7038,40.4168],LONDON=[-.1276,51.5072],id=at=>locate(...at).id;
-const LEDGER={pages:{[id(NEW_YORK)]:{state:'complete',tiles:1000,updated_utc:new Date(Date.now()-5*60e3).toISOString(),...VERSIONS},
+const LEDGER={pages:{[id(NEW_YORK)]:{state:'complete',tiles:1000,updated_utc:new Date(Date.now()-3*3600e3).toISOString(),...VERSIONS},
   [id(MADRID)]:{state:'complete',tiles:900,updated_utc:'2026-12-10T00:00:00Z'},[id(LONDON)]:{state:'active',tiles:800}}};
 const chicago=JSON.parse(await readFile(resolve(assets,'chicago.json')));
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.woff2':'font/woff2','.json':'application/json'};
@@ -109,7 +109,7 @@ try{
   // One layer, one look: Chicago and a page are the same flat tint; the rest of the map has no marks of its own.
   await ready();
   const tiles=chicago.tiles+1900;
-  await expect(page.locator('#progress-line')).toHaveText(`${tiles.toLocaleString('en-US')} tiles · 1 building now · newest 5 min ago`);
+  await expect(page.locator('#progress-line')).toHaveText(`${tiles.toLocaleString('en-US')} tiles · 1 building now · newest 3 h ago`);
   for(const zoom of [6,11]){
     const colours={};
     for(const [name,at] of Object.entries({chicago:[-87.75,41.87],newYork:middleOf(NEW_YORK),madrid:middleOf(MADRID)})){await look(at,zoom);colours[name]=await colourAt(at);}
@@ -132,7 +132,7 @@ try{
   await page.getByRole('button',{name:'Close details'}).click();await expect(page.locator('#details-panel')).toBeHidden();
   // The tour starts at the newest place and names Chicago in its turn.
   await page.locator('#tour-go').click();await expect(page.locator('#tour-go')).toHaveText('1 of 4');
-  await expect(page.locator('#tour-note')).toContainText('1,000 tiles · 5 min ago',{timeout:20000});
+  await expect(page.locator('#tour-note')).toContainText('1,000 tiles · 3 h ago',{timeout:20000});
   console.log('One layer for every place, clicks, details and tour passed');
 
   for(const [name,width,height] of [['desktop',1440,1000],['tablet',768,1024],['phone',390,844],['small-phone',320,720]]){
