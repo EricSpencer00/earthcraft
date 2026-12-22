@@ -1,15 +1,15 @@
 // Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
-import {locateAll} from './atlas.mjs?v=atlas-6';
-import {frameForward} from './frame.mjs';
-import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-3';
+import {locateAll} from './atlas.mjs?v=atlas-7';
+import {frameForward} from './frame.mjs?v=frame-3';
+import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-4';
 import {staleParts,lacking,isFull,lidarAt} from './atlas-versions.mjs?v=versions-2';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
 const MAX_SHARDS=64,JSON_LIMIT=32*2**20;
-// The Chicago metric world (configs/world-frame.json) publishes 512 m tiles at tiles/v2/<tx>_<tz>,
-// with block X = tx*512 and block Z = tz*512 at the tile's corner. Search checks these first.
+// Chicago was built before the grid, in one frame of its own: 512 m tiles at tiles/v2/<tx>_<tz>, with block
+// X = tx*512 and Z = tz*512 at the tile's corner. A built tile there answers before the grid's.
 export const FRAME={lat_0:41.8972,lon_0:-87.62443,k:1,west:-32,north:33},FRAME_ROOT=CHICAGO,FRAME_TILE_M=512;
 const FRAME_REACH_M=150000;   // the frame holds to a few centimetres across the published tiles (about 130 km)
 const frameTo=frameForward(FRAME);
@@ -139,7 +139,6 @@ export function viewerHref(repo,located,{view='iso'}={}){
 // (page done, tile failed) | planned (page planned on request, tile not built) | sea | deferred (reason)
 // | unplanned (page not reached yet, or planned before the current layers). Current means atlas-versions.mjs.
 export async function lookupTile(lon,lat,reader=atlasReader()){
-  // The Chicago metric tiles are the same ground the Chicago buttons show, so a published frame tile wins.
   const frame=locateInFrame(lon,lat);
   if(frame){
     const repo=await reader.tileRepo(`${frame.root}/${frame.tile.id}`);

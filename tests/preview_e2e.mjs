@@ -10,11 +10,11 @@ import {createRangeServer,CSP} from './range_server.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const site=resolve(process.argv[2]||resolve(root,'site'));
-// Each place is searched as "lat, lon"; the preview draws the whole square the map outlines: a 256 m cell or a 512 m tile.
+// Each place is searched as "lat, lon"; the preview draws the whole square the map outlines: a 512 m tile.
 const PLACES=[
-  {name:'Chicago cell (256 m, tiles/v2)',query:'41.8789, -87.6359',size:256},
-  {name:'whole-Earth tile near sea level',query:'-34.79501, -58.46424',size:512},
-  {name:'whole-Earth tile 6 m from its west edge',query:'-34.79496, -58.46697',size:512},
+  {name:'Chicago',query:'41.8789, -87.6359',size:512},
+  {name:'tile near sea level',query:'-34.79501, -58.46424',size:512},
+  {name:'tile 6 m from its west edge',query:'-34.79496, -58.46697',size:512},
   {name:'high-ground tile (sea level at Y -2048)',query:'-1.44692, 36.79249',size:512,below:-64},
 ];
 
@@ -51,5 +51,5 @@ try{
     assert.ok(look<.9,`${place.name}: preview is not an empty sky (${(look*100).toFixed(0)}% sky)`);
   }
   assert.deepEqual(problems,[]);
-  console.log(`Map 3D previews drew real blocks for ${PLACES.length} places: Chicago cell, whole-Earth tiles at sea level, at a tile edge and on high ground.`);
+  console.log(`Map 3D previews drew real blocks for ${PLACES.length} places: Chicago, at sea level, at a tile edge and on high ground.`);
 }finally{await browser.close();server.close();}

@@ -74,7 +74,7 @@ file per region. Each line lists block edits for one chunk. See
 
 ## Coverage
 
-Chicago covers part of Chicagoland; Earth grows outward page by page. A tile
+Pages grow outward from cities on every continent. Chicago's tiles are complete and no longer change. A tile
 that is not listed has not been generated yet; it is not empty land.
 
 ## Rules

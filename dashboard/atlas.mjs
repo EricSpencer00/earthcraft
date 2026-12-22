@@ -1,4 +1,4 @@
-import {EARTH} from './layers.mjs?v=layers-3';
+import {EARTH} from './layers.mjs?v=layers-4';
 // Whole-Earth atlas addressing in the browser: WGS84 -> atlas page -> 512 m tile, the same answer as
 // scripts/global_projection.py (address_for, page_generation_envelope, page_coordinates) and
 // scripts/atlas_page.py (page_root, TILE_M). tests/atlas.mjs checks it against pyproj fixtures.

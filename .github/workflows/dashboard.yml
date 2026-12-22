@@ -24,7 +24,7 @@ on:
       - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
-      - progress/earth.json
+      - tests/built_map.mjs
   pull_request:
     paths:
       - dashboard/**
@@ -48,7 +48,7 @@ on:
       - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
-      - progress/earth.json
+      - tests/built_map.mjs
   workflow_dispatch:
 
 permissions:
@@ -74,6 +74,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Check the atlas and capture each layout
         run: |
+          node tests/built_map.mjs
           node tests/anvil.mjs
           node tests/atlas.mjs
           node tests/geocode.mjs
@@ -83,8 +84,6 @@ jobs:
           node tests/gateway.mjs
           node tests/contribute_tile.mjs
           node tests/frame.mjs
-          node tests/lake.mjs
-          node tests/fresh-tiles.mjs
           node tests/view_cache.mjs
           node tests/dashboard_browser.mjs
           node tests/blocks_browser.mjs

@@ -1,6 +1,5 @@
 // Structural checks on one atlas tile upload. Pure functions: no network, no secrets.
-// The validator (scripts/validate_contributions.py) rebuilds the tile and compares chunks;
-// these checks only keep malformed, oversized or misplaced uploads off the dataset.
+// A runner rebuilds the tile from public data; these checks only keep malformed, oversized or misplaced uploads off the dataset.
 import {ATLAS_ROOT,BAND_COUNT,columnsInBand} from '../../dashboard/atlas.mjs';
 
 export const TILE_SCHEMA='earthcraft.generated-tile.v2';

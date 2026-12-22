@@ -14,7 +14,7 @@ in the build queue. The README and docs/SITE.md define this existing scope.
 ## Personality
 
 Measured, geographic, plain-spoken. The map and actual generated blocks carry
-the experience. Coverage is partial Chicagoland at one metre per block.
+the experience. Coverage grows outward from cities on every continent, at one metre per block.
 
 ## Principles
 
