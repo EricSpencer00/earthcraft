@@ -84,11 +84,15 @@ TRANSIENT = {408, 425, 429, 500, 502, 503, 504}
 
 
 def transient(error):
-    """True for a failure that waiting can cure: a busy or failing server, a dropped connection, a timeout."""
+    """True for a failure that is not the tile's own: a busy or failing server, a dropped connection, a timeout, or
+    this machine's full disk."""
+    import errno
     import http.client
     import urllib.error
     if isinstance(error, urllib.error.HTTPError):
         return error.code in TRANSIENT
+    if type(error).__name__ in ('NoSpace', 'DiskGuardError', 'CacheCapacityError') or getattr(error, 'errno', None) == errno.ENOSPC:
+        return True
     return isinstance(error, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError))
 
 

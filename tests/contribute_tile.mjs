@@ -1,6 +1,6 @@
 // dashboard/contribute-tile.mjs: which search results offer a build, and the two gateway calls.
 import assert from 'node:assert/strict';
-import {buildable,requestPlan,requestBuild,localSource,isSimple} from '../dashboard/contribute-tile.mjs';
+import {buildTile,buildable,requestPlan,requestBuild,localSource,isSimple} from '../dashboard/contribute-tile.mjs';
 import {RegionClient} from '../dashboard/anvil.mjs';
 import {readFileSync} from 'node:fs';
 
@@ -34,4 +34,20 @@ const client=new RegionClient(source),loaded=[];
 await client.loadChunks([[1,1],[2,2],[3,3],[9,9]],{onChunk(r){loaded.push(r.cx+','+r.status);}});
 assert.deepEqual(loaded.sort(),['1,ok','2,ok','3,ok','9,absent']);
 assert.equal(isSimple(files),true);assert.equal(isSimple({'region/r.0.0.mcp':new Uint8Array(800*1024)}),false);
+
+// Python dying in one worker costs a restart; a second death, or a failure of the tile itself, is reported.
+{
+  let made=0,stopped=0;const answers=[];  // one queue: a live worker is kept for the next tile
+  const run=async(...next)=>{
+    answers.push(...next);made=stopped=0;const said=[];
+    const makeWorker=()=>{made++;return {terminate(){stopped++;},postMessage(){const data=answers.shift();queueMicrotask(()=>this.onmessage({data}));}};};
+    const result=await buildTile({page:'p',tile:'1_1'},text=>said.push(text),makeWorker).catch(error=>error.message);
+    return {result:result.type||result,made,stopped,said:said.length};
+  };
+  const crash={type:'error',message:'null function',crashed:true};
+  assert.deepEqual(await run({type:'done'}),{result:'done',made:1,stopped:0,said:0});
+  assert.deepEqual(await run(crash,crash),{result:'null function',made:1,stopped:2,said:1});
+  assert.deepEqual(await run(crash,{type:'done'}),{result:'done',made:2,stopped:1,said:1});
+  assert.deepEqual(await run({type:'error',message:'No such tile'}),{result:'No such tile',made:0,stopped:0,said:0});
+}
 console.log('contribute tile passed');

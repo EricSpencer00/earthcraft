@@ -624,6 +624,10 @@ def touch(path):
         _ACTIVE.touch(path)
 
 
+class NoSpace(ValueError):
+    """This machine's disk is too full to build: never the tile's fault."""
+
+
 def require_free(path, legacy_reserve, message):
     """Free-space check before a bulk write outside the cache (sources, worlds, imagery).
 
@@ -635,7 +639,7 @@ def require_free(path, legacy_reserve, message):
         _ACTIVE.footprint.check(0, message)
         return
     if shutil.disk_usage(existing_ancestor(path)).free < legacy_reserve:
-        raise ValueError(message)
+        raise NoSpace(message)
 
 
 def describe(path):
