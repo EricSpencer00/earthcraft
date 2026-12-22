@@ -1,9 +1,13 @@
 """Atlas pages: addressing, placement, page order, planning and Overture tag mapping (offline)."""
 import json
+import os
 from pathlib import Path
 import sys
 import sqlite3
+import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -282,7 +286,7 @@ class BreadthTests(unittest.TestCase):
                 return {p: 1 for p in paths if p in files}
         return Dataset()
 
-    def pick(self, ledger, breadth, skip, pages=3):
+    def pick(self, ledger, breadth, skip, pages=3, share=(0, 1)):
         order = [atlas_page.parse_page(f'ec1/b0100/c{i:04d}') for i in range(10)]
         out = []
         with mock.patch.object(atlas_page, 'reader', return_value=self.dataset(
@@ -290,7 +294,7 @@ class BreadthTests(unittest.TestCase):
                 mock.patch.object(atlas_page, 'page_order', return_value=iter(order)), \
                 mock.patch.object(atlas_page, 'load_seeds', return_value=[]), \
                 mock.patch('builtins.print', side_effect=out.append):
-            atlas_page.breadth_pick(mock.Mock(repo='r', seeds=None, skip=skip, pages=pages))
+            atlas_page.breadth_pick(mock.Mock(repo='r', seeds=None, skip=skip, pages=pages, share=share))
         return json.loads(out[0])
 
     def test_pick_leaves_the_runner_its_front_and_skips_pages_built_in_breadth(self):
@@ -298,7 +302,81 @@ class BreadthTests(unittest.TestCase):
         ledger = {'ec1/b0100/c0000': current, 'ec1/b0100/c0001': {'state': 'complete'}}  # c0001 is stale: unfinished
         breadth = {'ec1/b0100/c0004': current, 'ec1/b0100/c0005': {'state': 'partial', **atlas_page.versions()}}
         self.assertEqual(self.pick(ledger, breadth, skip=2),
-                         ['ec1/b0100/c0003', 'ec1/b0100/c0005', 'ec1/b0100/c0006'])
+                         ['ec1/b0100/c0005', 'ec1/b0100/c0003', 'ec1/b0100/c0006'], 'the page left half built comes first')
+
+    def test_builders_with_different_shares_never_pick_the_same_page(self):
+        partial = {f'ec1/b0100/c{i:04d}': {'state': 'partial', **atlas_page.versions()} for i in range(2, 5)}
+        picks = [self.pick({}, partial, skip=1, pages=10, share=atlas_page.parse_share(s)) for s in ('0/2', '1/4', '3/4')]
+        everything = [page for pick in picks for page in pick]
+        self.assertEqual(sorted(everything), [f'ec1/b0100/c{i:04d}' for i in range(1, 10)])
+        for bad in ('2/2', '-1/2', '1'):
+            with self.assertRaises(ValueError):
+                atlas_page.parse_share(bad)
+
+    def test_a_page_that_never_builds_stops_blocking_the_rest(self):
+        stuck = {'state': 'partial', 'stuck': atlas_page.BREADTH_STUCK, **atlas_page.versions()}
+        self.assertNotIn('ec1/b0100/c0002', self.pick({}, {'ec1/b0100/c0002': stuck}, skip=0))
+        self.assertIn('ec1/b0100/c0002', self.pick({}, {'ec1/b0100/c0002': {**stuck, 'terrain': 'older'}}, skip=0))
+
+    def run_page(self, build, tiles=400, before=None, minutes=60):
+        plan = {'tiles': [{'id': f'{i}_0'} for i in range(tiles)]}
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, True)
+        args = mock.Mock(page='ec1/b0100/c0003', repo='r', work=work, budget_minutes=minutes, record=work / 'r.json')
+        path = f"{atlas_page.page_root(atlas_page.parse_page(args.page))}/{atlas_page.BREADTH}"
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset({path: before} if before else {})), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
+                mock.patch('contribution_build.build', build), mock.patch.object(atlas_page, 'publish'):
+            code = atlas_page.breadth_page(args, log=lambda *a, **k: None)
+        return code, json.loads(args.record.read_text())
+
+    def test_one_lost_commit_leaves_a_partial_page_not_a_dead_job(self):
+        calls = []
+
+        def build(page, tiles, work, **kwargs):
+            calls.append(tiles)
+            if len(calls) == 2:
+                raise RuntimeError('hf_store push-files failed: 429')
+            return {'built': len(tiles), 'skipped': 0, 'failed': 0}
+        code, record = self.run_page(build)
+        self.assertEqual((code, len(calls)), (0, 5))
+        self.assertEqual((record['state'], record['built'], record['failed'], record['stuck']), ('partial', 320, 80, 0))
+
+    def test_an_outage_is_not_held_against_the_page_but_its_own_failures_are(self):
+        outage = lambda page, tiles, work, **k: {'built': 0, 'skipped': 0, 'failed': len(tiles), 'transient': len(tiles)}
+        code, record = self.run_page(outage, before={'stuck': 1, **atlas_page.versions()})
+        self.assertEqual((code, record['stuck']), (1, 1))
+        broken = lambda page, tiles, work, **k: {'built': 0, 'skipped': 0, 'failed': len(tiles), 'transient': 0}
+        code, record = self.run_page(broken, before={'stuck': 1, **atlas_page.versions()})
+        self.assertEqual((code, record['stuck']), (1, 2))
+
+    def test_a_spent_budget_still_records_the_page(self):
+        code, record = self.run_page(lambda *a, **k: self.fail('no time to build'), minutes=1)
+        self.assertEqual((code, record['state'], record['built']), (0, 'partial', 0))
+
+    def test_planning_survives_two_bad_minutes(self):
+        tries, waits = [], []
+
+        def flaky():
+            tries.append(1)
+            if len(tries) < 3:
+                raise OSError('source down')
+            return 'plan'
+        self.assertEqual(atlas_page.patiently(flaky, 'plan', sleep=waits.append, log=lambda *a, **k: None), 'plan')
+        self.assertEqual(waits, [60, 180])
+
+    def test_the_front_is_taken_over_only_after_real_silence(self):
+        now = 1_800_000_000
+
+        def hub(*commits):
+            rows = [{'title': t, 'date': atlas_page.datetime.fromtimestamp(now - age, atlas_page.timezone.utc).isoformat()}
+                    for age, t in commits]
+            return mock.Mock(repos=['r'], get=lambda url: json.dumps(rows if url.endswith('p=0') else []).encode())
+        runner, other = f'Generate {atlas_page.ATLAS_ROOT}/b0001/c0001: 24 tile(s) 1_1', 'Archive tiles/atlas/v3/x'
+        limit = atlas_page.FRONT_SILENCE
+        self.assertEqual(atlas_page.front_silence(hub((60, other), (1500, runner)), now), 1500)
+        self.assertEqual(atlas_page.front_silence(hub((60, other), (limit + 5, runner)), now), limit)
+        self.assertEqual(atlas_page.front_silence(hub((60, other)), now), limit)
 
     def test_a_page_is_built_in_chunks_and_recorded(self):
         plan = {'tiles': [{'id': f'{i}_0'} for i in range(atlas_page.BREADTH_CHUNK + 5)]}
@@ -309,7 +387,7 @@ class BreadthTests(unittest.TestCase):
         def build(page, tiles, work, **kwargs):
             calls.append(len(tiles))
             return {'built': len(tiles) - 1, 'skipped': 1, 'failed': 0}
-        with mock.patch.object(atlas_page, 'reader'), \
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset({})), \
                 mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
                 mock.patch('contribution_build.build', build), \
                 mock.patch.object(atlas_page, 'publish', lambda staging, *a, **k: published.extend(
@@ -320,6 +398,29 @@ class BreadthTests(unittest.TestCase):
         self.assertEqual((record['state'], record['built'], record['skipped']), ('complete', len(plan['tiles']) - 2, 2))
         self.assertEqual(atlas_page.stale_parts(record), [])
         self.assertEqual(published, [atlas_page.BREADTH])
+
+
+class StopTests(unittest.TestCase):
+    def test_a_terminated_run_takes_its_supervisor_session_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'scripts').mkdir()
+            (root / 'scripts/regional_supervisor.py').write_text(
+                f"import os, time\nopen({str(root / 'pid')!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n")
+            code = (f"import sys, pathlib, unittest.mock as m; sys.path.insert(0, {str(atlas_page.ROOT / 'scripts')!r})\n"
+                    f"import atlas_page as a; a.ROOT = pathlib.Path({tmp!r})\n"
+                    f"args = m.Mock(workers=1, cache_cap='1', footprint_cap='1', min_free='1', tile_cap='1', batch_tiles=1,"
+                    f" hf_python=None)\na.run_generator({tmp!r}, {tmp!r}, args, 9e9)\n")
+            process = subprocess.Popen([sys.executable, '-c', code])
+            self.addCleanup(process.kill)
+            for _ in range(300):
+                if (root / 'pid').exists() and (root / 'pid').read_text():
+                    break
+                time.sleep(.1)
+            process.terminate()
+            self.assertEqual(process.wait(timeout=30), 143)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / 'pid').read_text()), 0)
 
 
 class RunCapsTests(unittest.TestCase):

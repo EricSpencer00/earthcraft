@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,7 +35,10 @@ def parse_tiles(text):
     return tiles
 
 
-def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=print, publish=atlas_page.publish):
+def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=print, publish=atlas_page.publish,
+          deadline=None):
+    """Build and publish `tiles` as one commit. Past `deadline` (time.time()) no further tile starts; what is built
+    is still published, and the summary counts the rest as left."""
     address = atlas_page.parse_page(page)
     root = atlas_page.page_root(address)
     hub = hub or browser_build.HubReader()
@@ -42,9 +46,18 @@ def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=pri
     staging, cache = work / 'staging', work / 'cache'
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
-    built, skipped, failed = [], [], []
+    built, skipped, failed, waiting = [], [], [], 0
     for tile in tiles:
-        published = hub.find(f'{root}/{tile}/tile.json')[1]
+        if deadline is not None and time.time() >= deadline:
+            break
+        try:
+            published = hub.find(f'{root}/{tile}/tile.json')[1]
+        except Exception as error:  # the Hub outlasted the reader's own retries: leave this tile for the next pass
+            failed.append(tile)
+            waiting += browser_build.transient(error)
+            log(json.dumps({'event': 'contribution_tile_failed', 'page': page, 'tile': tile, 'error': str(error)[:300]}),
+                flush=True)
+            continue
         manifest = json.loads(published) if published is not None else None
         # A current tile is done; a full-quality one (LiDAR, NAIP) is never replaced by this LQ build.
         if manifest is not None and (not atlas_page.stale_parts(manifest.get('layers') or {})
@@ -58,6 +71,7 @@ def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=pri
             built.append(tile)
         except Exception as error:  # one tile's failure must not hold back the rest of the set
             failed.append(tile)
+            waiting += browser_build.transient(error)
             log(json.dumps({'event': 'contribution_tile_failed', 'page': page, 'tile': tile, 'error': str(error)[:300]}),
                 flush=True)
         shutil.rmtree(work / 'build' / tile, ignore_errors=True)
@@ -65,7 +79,8 @@ def build(page, tiles, work, *, repo, revision='contribution', hub=None, log=pri
         publish(staging, root, repo=repo, scratch=work / 'hf', python=sys.executable)
     shutil.rmtree(work, ignore_errors=True)
     summary = {'event': 'contribution_published', 'page': page, 'built': len(built), 'skipped': len(skipped),
-               'failed': len(failed)}
+               'failed': len(failed), 'transient': waiting,
+               'left': len(tiles) - len(built) - len(skipped) - len(failed)}
     log(json.dumps(summary), flush=True)
     return summary
 
