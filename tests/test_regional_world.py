@@ -13,7 +13,7 @@ from pyproj import Transformer
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from metric_chart import chart
 from metric_world import ROOT,build
-from region_expansion import sha
+from region_records import sha
 from verify_metric_world import verify
 
 

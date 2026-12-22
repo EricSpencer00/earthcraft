@@ -19,7 +19,7 @@ from pyproj import Transformer
 
 from point_geometry import voxelize
 from regional_scans import frozen_get, frozen_file
-from region_expansion import atomic, sha
+from region_records import atomic, sha
 import regional_cache
 
 _CHECKED_INDEXES = {}

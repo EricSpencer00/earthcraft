@@ -17,7 +17,7 @@ from shapely.geometry import box,shape,mapping
 from shapely.ops import transform
 from shapely import from_wkb,to_wkb
 
-from region_expansion import atomic,sha
+from region_records import atomic,sha
 
 RELEASE='2026-09-23.1'
 SOURCE='s3://overturemaps-us-west-2/release/'+RELEASE+'/theme=buildings/type=building/*'

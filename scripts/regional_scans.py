@@ -18,7 +18,7 @@ import numpy as np
 import rasterio
 from pyproj import CRS
 
-from region_expansion import atomic, sha
+from region_records import atomic, sha
 import keepalive
 import regional_cache
 

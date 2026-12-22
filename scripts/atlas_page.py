@@ -596,7 +596,7 @@ def restore_journal(address, control, plan, *, dataset, log=print):
     The copy must be intact and must belong to this exact plan; anything else is discarded and the
     workers fall back to re-verifying published tiles. Its completed stages carry Hub-verified
     evidence, so they need no second check."""
-    from chicago_tiles import digest
+    from tile_jobs import digest
     target = Path(control) / 'jobs.sqlite'
     if target.exists():
         return None

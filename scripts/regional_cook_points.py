@@ -10,7 +10,7 @@ from shapely.strtree import STRtree
 
 from cook_city_cache import acquire
 from lidar_spatial_index import SpatialPointIndex
-from region_expansion import atomic,sha
+from region_records import atomic,sha
 
 _TREES={}
 

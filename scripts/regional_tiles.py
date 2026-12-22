@@ -177,7 +177,7 @@ def bounded_decompress(raw, mode, bound):
 def audit_region(raw, rx, rz):
     """Generator-only content: 1024 chunks, known fields, no entities, players or block entities."""
     import nbtlib
-    from region_expansion import records
+    from region_records import records
     chunks = records(raw)
     if len(chunks) != 1024:
         raise ValueError('A complete 1024-chunk 512 m generated region is required')

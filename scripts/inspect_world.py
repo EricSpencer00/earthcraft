@@ -1,6 +1,7 @@
 """Read Arnis worlds with nbtlib; inspect bounds and extract a compact playtest copy."""
 import argparse, io, json, shutil, zlib
 from pathlib import Path
+import re
 import nbtlib
 
 
@@ -48,6 +49,18 @@ def compact_region(source, destination, size):
         retained += 1
     destination.write_bytes(header+payload)
     return retained
+
+
+def read_region(path):
+    if not path.exists():return {}
+    match=re.fullmatch(r'r\.(-?\d+)\.(-?\d+)\.mca',path.name)
+    if not match:raise ValueError('Invalid native region name')
+    region=tuple(map(int,match.groups()));result={}
+    for _,tag,_ in chunks(path):
+        key=(int(tag['xPos']),int(tag['zPos']))
+        if (key[0]//32,key[1]//32)!=region or key in result:raise ValueError('Misplaced or duplicate native chunk')
+        result[key]=tag
+    return result
 
 
 def main():

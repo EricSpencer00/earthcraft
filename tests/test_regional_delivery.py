@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from metric_world import packed
 from regional_install import geometry_signature,quality_merge,baseline_is_extrusion,install,encode,records
-from region_expansion import sha
+from region_records import sha
 from regional_store import materialized,region_bytes,region_hashes
 
 

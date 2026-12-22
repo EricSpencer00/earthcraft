@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def digest(value):
-    """chicago_tiles.digest: the sha256 the runner records as plan_sha256."""
+    """tile_jobs.digest: the sha256 the runner records as plan_sha256."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
@@ -159,7 +159,7 @@ class HubReader:
 
 
 def _stub_osmium():
-    """municipal_generate and metric_way_index import osmium at module level for the OSM extract
+    """metric_way_index imports osmium at module level for the OSM extract
     path, which atlas pages never take. Pyodide has no osmium build, so give them an empty module."""
     try:
         import osmium  # noqa: F401

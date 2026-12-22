@@ -20,7 +20,7 @@ from functools import lru_cache
 import nbtlib
 import numpy as np
 
-from region_expansion import atomic, records, encode, sha
+from region_records import atomic, records, encode, sha
 from regional_store import region_bytes
 
 

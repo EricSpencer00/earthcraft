@@ -21,7 +21,7 @@ from http_zip_range import RangeReader
 from lidar_spatial_index import SpatialPointIndex
 from regional_arcgrid import publisher_reference
 from regional_scans import frozen_get,SURVEY_FOOT
-from region_expansion import atomic,sha
+from region_records import atomic,sha
 from zip_member_window import ZipMemberWindow
 
 BASE='https://clearinghouse.isgs.illinois.edu/distribute/district1/will/2021/'

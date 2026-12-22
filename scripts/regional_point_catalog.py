@@ -19,7 +19,7 @@ from pyproj import Transformer
 
 from ept_buildings import overlaps
 from regional_scans import frozen_get
-from region_expansion import atomic
+from region_records import atomic
 
 
 BUCKET = 'https://usgs-lidar-public.s3.amazonaws.com/'

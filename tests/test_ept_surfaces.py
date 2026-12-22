@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import detail_points
 from ept_surfaces import fill, rasters
-from chicago_tiles import Journal
+from tile_jobs import Journal
 import regional_generate
 from regional_fixtures import plan_for
 
@@ -114,12 +114,12 @@ class SharedNodeCacheTests(unittest.TestCase):
 
 class ShaMemoTests(unittest.TestCase):
     def test_hash_is_remembered_by_identity_and_redone_after_a_change(self):
-        from region_expansion import sha, sha_memo
+        from region_records import sha, sha_memo
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'index.sqlite';path.write_bytes(b'one')
             first = sha_memo(path)
             self.assertEqual(first, sha(path))
-            with patch('region_expansion.sha', side_effect=AssertionError('re-hashed')):
+            with patch('region_records.sha', side_effect=AssertionError('re-hashed')):
                 self.assertEqual(sha_memo(path), first)  # remembered
             path.write_bytes(b'two!')
             self.assertEqual(sha_memo(path), sha(path))  # identity changed: hashed again

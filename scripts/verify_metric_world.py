@@ -120,7 +120,7 @@ def verify(world):
     for region in (world/'region').glob('r.*.*.mca'):
         baseline_tags={}
         if building_baseline is not None:
-            from city_save_update import read_region
+            from inspect_world import read_region
             baseline_tags=read_region(building_baseline/'region'/region.name)
         for _,tag,_ in chunks(region):
             cx,cz=int(tag['xPos'])-ox//16,int(tag['zPos'])-oz//16

@@ -9,7 +9,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from aws_terrain import write_rasters
 from regional_sources import validate
-from region_expansion import sha
+from region_records import sha
 
 
 class RegionalSourceTests(unittest.TestCase):

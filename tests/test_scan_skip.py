@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from chicago_tiles import Journal  # noqa: E402
+from tile_jobs import Journal  # noqa: E402
 import regional_generate as rg  # noqa: E402
 
 PLAN = {'tiles': [{'id': f'{x}_0', 'priority': float(x), 'west': x * 512, 'north': 512, 'size': 512}

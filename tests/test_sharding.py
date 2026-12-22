@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from chicago_tiles import Journal, parse_shard, tile_shard
+from tile_jobs import Journal, parse_shard, tile_shard
 from regional_supervisor import pending_work
 
 

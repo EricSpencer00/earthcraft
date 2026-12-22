@@ -32,7 +32,7 @@ from shapely.ops import transform
 from http_zip_range import RangeReader
 import source_http
 from regional_scans import frozen_get, SURVEY_FOOT
-from region_expansion import atomic, sha
+from region_records import atomic, sha
 import regional_cache
 
 BASE='https://clearinghouse.isgs.illinois.edu/distribute/'

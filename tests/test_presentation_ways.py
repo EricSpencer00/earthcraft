@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from municipal_generate import presentation_ways
+from presentation_ways import presentation_ways
 
 
 class MunicipalPresentationTests(unittest.TestCase):

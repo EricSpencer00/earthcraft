@@ -3,14 +3,12 @@
 Only ZIP directory ranges are fetched. Neither indexed coverage nor an available
 member proves that its points or facade photographs have been acquired.
 """
-import argparse
 from datetime import datetime, timezone
 import hashlib
 import io
 import json
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -20,7 +18,7 @@ from shapely.geometry import shape,box,mapping
 from shapely.ops import transform,unary_union
 from shapely.strtree import STRtree
 
-from chicago_tiles import digest,boundary_geometry
+from tile_jobs import digest
 from http_zip_range import RangeReader
 from metric_frame import validate_frame
 
@@ -169,50 +167,3 @@ def tile_sources(plan,survey):
         'missing_relevant_archive_members':sorted(survey[i]['id'] for i in used if survey[i]['asset'] is None),
         'coverage_role':'Publisher tile polygons only; not point completeness or physical surface visibility',
         'source_data_downloaded':False,'llm_used':False,'playable_city':False}
-
-
-def municipal_coverage(plan,document,survey):
-    if digest(document)!=plan['boundary_geometry_sha256']:raise ValueError('Municipal boundary changed')
-    city=transform(Transformer.from_crs(4326,plan['frame']['crs'],always_xy=True).transform,boundary_geometry(document))
-    project=Transformer.from_crs(6455,plan['frame']['crs'],always_xy=True)
-    indexed=[];available=[]
-    for tile in survey:
-        geometry=transform(project.transform,tile['native_geometry'].segmentize(100))
-        if not geometry.intersects(city):continue
-        part=geometry.intersection(city);indexed.append(part)
-        if tile['asset'] is not None:available.append(part)
-    area=city.area;index_area=unary_union(indexed).area;available_area=unary_union(available).area
-    return {'city_area_m2':area,'city_indexed_fraction':index_area/area,
-        'city_archive_available_fraction':available_area/area,'city_unindexed_area_m2':max(0,area-index_area),
-        'city_indexed_but_missing_archive_area_m2':max(0,index_area-available_area),
-        'scope':'Municipal polygon only; availability is not acquired point coverage or accuracy'}
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--plan',type=Path,required=True)
-    parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--archive-cache',type=Path,help='Reuse checksum-verified ZIP directories without fetching them again')
-    parser.add_argument('--boundary',type=Path,default=ROOT/'runs/chicago-adaptation-boundary/boundary.geojson')
-    args=parser.parse_args()
-    if shutil.disk_usage(args.output.parent).free<21*2**30:raise ValueError('Preserve internal free space')
-    args.output.mkdir(exist_ok=True)
-    if (args.output/'city-sources.json').exists():raise FileExistsError('Completed index already exists; preserve it')
-    survey,provenance=survey_index(METADATA);archives=[];network_bytes=0
-    cache=args.archive_cache or args.output
-    for part in range(1,6):
-        existed=(cache/f'cook-las{part}'/'index.json').is_file()
-        indexed=archive_index(part,cache);archives.append(indexed)
-        if not existed:network_bytes+=indexed['metadata_bytes_transferred']
-        print(f"Cook archive {part}: {len(indexed['members'])} original LAS files indexed; no point payloads downloaded",flush=True)
-    plan=json.loads(args.plan.read_text());survey=attach_members(survey,archives)
-    report=tile_sources(plan,survey)
-    report['municipal_coverage']=municipal_coverage(plan,json.loads(args.boundary.read_text()),survey)
-    report['publisher']=provenance
-    report['original_index_transfer_bytes']=sum(a['metadata_bytes_transferred'] for a in archives)
-    report['network_bytes_this_run']=network_bytes
-    (args.output/'city-sources.json').write_text(json.dumps(report,indent=2))
-    print(json.dumps({k:v for k,v in report.items() if k not in ('jobs','assets','publisher')},indent=2))
-
-
-if __name__=='__main__':main()

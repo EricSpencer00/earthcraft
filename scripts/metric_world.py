@@ -579,7 +579,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         if (surface_source is None or regional_scan.get('schema') != 'earthcraft-regional-scan-surface-crop-v1'
                 or json.loads((surface_source/'probe.json').read_text()) != regional_scan):
             raise ValueError('Explicit regional scan receipt does not match supplied roof observations')
-        from region_expansion import sha
+        from region_records import sha
         if sha(surface_source/'metric-surfaces.npz') != regional_scan['surfaces_sha256']:
             raise ValueError('Regional scan observation arrays changed')
     if classified_scan is not None:

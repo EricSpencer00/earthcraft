@@ -21,7 +21,6 @@ into the save.
   regional_generate.py --control runs/regional/control --frame FRAME [--lane base|scans|quality]
       [--tiles ID,...] [--limit N] [--footprints] [--hf-python PATH]
   regional_generate.py --control ... --frame ... --status
-  regional_generate.py --control ... --frame ... --seed-control     (archived plan, journal, catalogs)
   regional_generate.py --control ... --frame ... --prepare          (fresh catalog discovery, small)
   regional_generate.py --control ... --frame ... --index-coverage [--index-dir DIR]
 """
@@ -48,16 +47,16 @@ from pyproj import Transformer
 from shapely.geometry import box, shape
 from shapely.ops import transform
 
-from chicago_tiles import Journal, STAGES, digest, parse_shard, tile_plan
+from tile_jobs import Journal, STAGES, digest, parse_shard
 import hf_store
 from hf_store import DatasetReader, DiskGuardError, GiB, MiB, StoreClient, human, parse_size
 from metric_way_index import MetricWayIndex
 from metric_world import build
-from municipal_generate import presentation_ways
-from region_expansion import atomic, sha, sha_memo
+from presentation_ways import presentation_ways
+from region_records import atomic, sha, sha_memo
 import regional_cache
 from regional_cache import CacheCapacityError, Footprint, SourceCache
-from regional_scans import acquire, discover, frozen_get
+from regional_scans import acquire, discover
 from regional_sources import validate as validate_sources
 from regional_store import region_hashes
 from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, redact_local_paths, region_name, tile_prefix
@@ -74,20 +73,14 @@ STATUS_INTERVAL = 900  # the status file carries the published-tile bitmap the m
 READ_RETRIES = 6  # deferrals of one tile for remote raster read errors before it fails
 CONTROL_ALLOWANCE = 512 * MiB
 FOOTPRINT_TTL = 10.0  # seconds check() reuses a walk of gen/control; the 5 s watch still walks every sample
-LAKE_INDEX = f'{layers.LAKE}/index.json'
 EMPTY_PAD = 16  # metres: a building just over the tile edge still sends the tile to the scans
 SPARSE_BUILDINGS = 0  # mapped footprints at or below which a tile skips the scan (LQ shells + trees)
 SPARSE_ROOF_CELLS = 0  # ...and at most this many 1 m cells of LiDAR building returns: any building is measured
 WAY_INDEXES = ('illinois-ways', 'indiana-ways', 'wisconsin-ways')  # first wins where state extracts overlap
 FOOTPRINT_INDEX = 'regional-footprints'
 INDEX_PREFIX = 'sources/indexes'
-# Control state of the retired external-drive worker, archived byte-identical on the Hub. It seeds a
-# new control directory (plan, journal, catalogs) and holds the index receipts until sources/indexes/
-# carries them itself.
+# Where an index's receipt is, for indexes published before sources/indexes/ carried their own.
 LEGACY_CONTROL = 'archive/mini-worker-20260929/runs/chicagoland-scans-20260929'
-SEED_FILES = ('plan.json', 'jobs.sqlite', 'scans/catalog.json', 'point-surveys/catalog.json', 'cook2022/catalog.json',
-              'will2021/catalog.json', 'metro.geojson', 'metro.geojson.receipt.json', 'kenosha.geojson',
-              'kenosha.geojson.receipt.json')
 COVERAGE_SCHEMA = 'earthcraft.way-index-coverage.v1'
 ROUTE_VERSION = 3  # bump when the dispatch route changes; workers re-rank pending tiles once
 # 3: also clears the locality ranks that tiles reopened by reopen_stage carried back from before v2
@@ -119,36 +112,6 @@ def supported_points(pieces,grid,surfaces):
     rows=np.floor(grid['north']-xyz[:,1]).astype(int);cols=np.floor(xyz[:,0]-grid['west']).astype(int)
     supported=surfaces['valid'][rows,cols]&(xyz[:,2]<=surfaces['dsm'][rows,cols]+2)
     return xyz[supported],int((~supported).sum())
-
-
-def prepare_scope(control, frame):
-    queries = [('metro', 'CBSA/MapServer/3', "GEOID='16980'"),
-               ('kenosha', 'State_County/MapServer/1', "GEOID='55059'")]
-    features = []
-    for name, service, where in queries:
-        url = 'https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/'+service+'/query?'
-        url += urllib.parse.urlencode({'where': where, 'outFields': '*', 'outSR': 4326,
-            'returnGeometry': 'true', 'f': 'geojson'})
-        doc = json.loads(frozen_get(url, control/(name+'.geojson'), limit=16*2**20))
-        if len(doc.get('features', [])) != 1 or doc.get('exceededTransferLimit'):
-            raise ValueError('Expected one complete official regional boundary')
-        features += doc['features']
-    document = {'type': 'FeatureCollection', 'features': features}
-    plan = tile_plan(document, frame, tile_size=512, max_area_m2=4e10, max_candidate_tiles=1_000_000)
-    plan.update(scope='Current Census Chicago-Naperville-Elgin metro plus Kenosha County, Wisconsin',
-        quality_policy='LQ base, then newest usable measured scans; preserve prior higher quality and edits',
-        installed=False)
-    # Elmhurst is the first scan target after the user identified its fallback.
-    project = Transformer.from_crs(4326, frame['crs'], always_xy=True)
-    ex, ey = project.transform(-87.9403, 41.8995)
-    for tile in plan['tiles']:
-        tile['priority'] = (tile['west']+256-ex)**2+(tile['north']-256-ey)**2
-    plan['tiles'].sort(key=lambda tile: (tile['priority'], tile['id']))
-    existing = control/'plan.json'
-    if existing.exists() and json.loads(existing.read_text()) != plan:
-        raise ValueError('Regional scope changed; keep the frozen prior run')
-    atomic(existing, json.dumps(plan).encode())
-    return plan
 
 
 def select_ways(readers, tile, frame):
@@ -1177,10 +1140,11 @@ class Worker:
             if self.plan['frame'] != self.frame:
                 raise ValueError('Regional frozen frame changed')
         else:
-            self.plan = prepare_scope(self.control, self.frame)
-        # An atlas page plan (scripts/atlas_page.py) names its own tile root and per-page indexes;
-        # the Chicago plan names neither and keeps tiles/v2 and the regional state indexes.
-        self.tile_root = set_tile_root(self.plan.get('tile_prefix', layers.CHICAGO))
+            raise FileNotFoundError(f'{plan_path}: atlas_page.py plans the page first')
+        # The page plan (scripts/atlas_page.py) names its own tile root and indexes. Nothing else is built.
+        if not str(self.plan.get('tile_prefix', '')).startswith(f'{layers.EARTH}/'):
+            raise ValueError('The plan is not an atlas page')
+        self.tile_root = set_tile_root(self.plan['tile_prefix'])
         indexes = self.plan.get('indexes') or {}
         self.way_indexes = tuple(indexes.get('ways', WAY_INDEXES))
         self.footprint_index = indexes.get('footprints', FOOTPRINT_INDEX)
@@ -1196,25 +1160,6 @@ class Worker:
                 'point_catalog': json.loads(points.read_text()) if points.exists() else None,
                 'cook_catalog': self.control / 'cook2022' / 'catalog.json',
                 'will_catalog': self.control / 'will2021' / 'catalog.json'}
-
-    def retire_lake(self, journal):
-        """Open-water plan tiles are published as lake/v1 (built from bathymetry): never lease them."""
-        if getattr(self, 'tile_root', layers.CHICAGO) != layers.CHICAGO:
-            # lake/v1 lists Lake Michigan tiles by id in the Chicago frame. An atlas page reuses the
-            # same 'tx_tz' ids in its own frame, so matching them would retire unrelated tiles.
-            return
-        try:
-            commit = self.reader.head_revision()
-            expected = self.reader.info([LAKE_INDEX], commit).get(LAKE_INDEX)
-            if expected is None:
-                return
-            raw = self.reader.read(LAKE_INDEX, limit=32 * MiB, revision=commit, expected=expected)
-            tiles = [tile for tile in json.loads(raw)['tiles'] if tile in self.tiles]
-        except Exception as error:  # noqa: BLE001 - the queue still works without it, just slower
-            self.log(event='lake_index_unavailable', reason=str(error)[:300])
-            return
-        retired = journal.retire_tiles(tiles, LAKE_INDEX, hashlib.sha256(raw).hexdigest(), commit)
-        self.log(event='lake_tiles_retired', tiles=retired, lake_plan_tiles=len(tiles), commit=commit)
 
     def reopen_empty_scans(self, journal):
         """Appearance stages retired as 'no buildings' (before trees) become pending for the sparse path."""
@@ -1484,7 +1429,6 @@ class Worker:
                 reopened = journal.reopen_unpublished()
                 if reopened:
                     self.log(event='unpublished_tiles_reopened', tiles=reopened)
-                self.retire_lake(journal)
                 if a.footprints and not a.trees:
                     self.retire_empty_scans(journal, indexes)
                 elif a.trees:  # an empty tile still has trees: it takes the sparse path (LQ + trees)
@@ -1682,39 +1626,12 @@ def status(args):
     return 0
 
 
-def seed_control(args):
-    """Start a control directory from the archived worker state (plan, journal, catalogs; ~75 MB).
-
-    Existing files are never overwritten. The archived journal's completed
-    stages point at receipts that died with the external drive; claim_tile()
-    accepts them as legacy and the one-pass worker regenerates every input.
-    """
-    control = args.control.resolve()
-    reader = DatasetReader(args.repo)
-    paths = [f'{LEGACY_CONTROL}/{name}' for name in SEED_FILES]
-    info = reader.info(paths)
-    footprint = Footprint({'control': control}, CONTROL_ALLOWANCE, args.min_free, volume=control.parent)
-    copied = []
-    for name, path in zip(SEED_FILES, paths):
-        target = control / name
-        if target.exists() or path not in info:
-            continue
-        footprint.check(info[path].size, f'seed {name}')
-        reader.download(path, target, expected=info[path])
-        copied.append(name)
-    frame = json.loads(args.frame.read_text())
-    if (control / 'plan.json').exists() and json.loads((control / 'plan.json').read_text())['frame'] != frame:
-        raise ValueError('The archived plan uses another frame')
-    print(json.dumps({'event': 'control_seeded', 'copied': copied, 'source': LEGACY_CONTROL}), flush=True)
-    return 0
-
-
 def prepare(args):
     """Discover the scan, point-survey and original-LAS catalogs into control (small files only)."""
     control = args.control.resolve()
     control.mkdir(parents=True, exist_ok=True)
     frame = json.loads(args.frame.read_text())
-    plan = json.loads((control / 'plan.json').read_text()) if (control / 'plan.json').exists() else prepare_scope(control, frame)
+    plan = json.loads((control / 'plan.json').read_text())
     discover(control / 'scans')
     from regional_arcgrid import prepare as prepare_grid_archives
     prepare_grid_archives(control)
@@ -1786,7 +1703,6 @@ def build_parser():
     mode.add_argument('--prepare', action='store_true')
     mode.add_argument('--index-coverage', action='store_true')
     mode.add_argument('--clear-cache', action='store_true')
-    mode.add_argument('--seed-control', action='store_true', help='copy the archived plan/journal/catalogs once')
     mode.add_argument('--requeue-failed', action='store_true',
                       help='return failed sources/geometry/appearance stages (of --tiles, or all) to the queue')
     mode.add_argument('--reopen-appearance', action='store_true',
@@ -1815,8 +1731,6 @@ def main(argv=None):
         return 0
     if args.prepare:
         return prepare(args)
-    if args.seed_control:
-        return seed_control(args)
     if args.requeue_failed:
         control = args.control.resolve()
         journal = Journal(control / 'jobs.sqlite', json.loads((control / 'plan.json').read_text()))
