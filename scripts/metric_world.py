@@ -56,14 +56,9 @@ observe = None
 def _observe(stage, **values):
     if observe is not None:
         observe(stage, **values)
-# Sloped roofs from roof:shape (issue #158). Off unless EARTHCRAFT_ROOF_SHAPES=1: turning it on changes
-# finished pages' look, so the switch goes on together with the page model version bump.
-ROOF_SHAPES_ENV = 'EARTHCRAFT_ROOF_SHAPES'
+# Sloped roofs from roof:shape (issue #158, step 1). On by default since TERRAIN_VERSION moved to filled-v2,
+# which rebuilds the finished pages whose buildings carry a sloped roof:shape.
 DEFAULT_ROOF_HEIGHT_M = 3.0  # a sloped roof:shape without roof:height: about one storey
-
-
-def roof_shapes_enabled():
-    return os.environ.get(ROOF_SHAPES_ENV) == '1'
 
 
 # Wall material by building class (issue #158 step 1): every footprint without building:material was
@@ -494,7 +489,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                           'mapped':'building:material' in tags,
                           'height':height,'ground_assumption':'median sampled terrain over footprint'})
         # Sloped roofs only on plain extruded shells; scanned surfaces and points keep their own tops.
-        if surface_source is None and point_source is None and roof_shapes_enabled():
+        if surface_source is None and point_source is None:
             shaped = shaped_roof(mask, tags, bottom, min_height, height, low, high)
             if shaped is not None:
                 buildings[-1].update(roof_y=shaped[0], roof_floor=shaped[1], roof_shape=tags['roof:shape'])

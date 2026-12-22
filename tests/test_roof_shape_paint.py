@@ -1,11 +1,9 @@
-import os
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
 import metric_world
-from metric_world import ROOF_SHAPES_ENV, paint_building, roof_shapes_enabled, shaped_roof
+from metric_world import paint_building, shaped_roof
 
 
 def footprint():
@@ -30,12 +28,6 @@ def tops(volume, bottom=96):
 
 class RoofShapePaintTests(unittest.TestCase):
     building = {'low': 101, 'high': 112, 'block': 9, 'roof_block': 10}
-
-    def test_switch_is_off_by_default(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(roof_shapes_enabled())
-        with patch.dict(os.environ, {ROOF_SHAPES_ENV: '1'}):
-            self.assertTrue(roof_shapes_enabled())
 
     def test_flat_paint_is_unchanged_without_a_roof(self):
         # The pre-change body of paint_building, inlined: walls low..high, cap at high.
