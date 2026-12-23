@@ -44,7 +44,7 @@ class GridTests(unittest.TestCase):
 
     def test_two_metres_across_a_page_edge_is_two_blocks_in_all_four_directions(self):
         for name, place in CITIES.items():
-            page, scale = grid.address_for(*place), grid.scale_at(*place)
+            page, scale = grid.address_for(*place), grid.page_manifest(grid.address_for(*place))['projection']['blocks_per_metre']
             x, z = (page.x + 0.5) * grid.PAGE_M, (page.z + 0.5) * grid.PAGE_M
             for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 edge = x + dx * grid.PAGE_M / 2, z + dz * grid.PAGE_M / 2

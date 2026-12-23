@@ -10,10 +10,8 @@ lobe there is no edge of any kind, so places adjacent on Earth are adjacent bloc
 
 dashboard/atlas.mjs holds the same grid for the browser; tests/fixtures/atlas/points.json pins both.
 """
-import argparse
 from dataclasses import dataclass
 from functools import lru_cache
-import json
 import math
 
 import numpy as np
@@ -180,11 +178,6 @@ def place_at(x, z):
     return np.asarray(lon), np.asarray(lat), same & in_lobe(lobe, lon, lat)
 
 
-def scale_at(lon, lat):
-    """Blocks per metre at a place (the charts are conformal: the same in every direction)."""
-    return pyproj.Proj(lobe_crs(lobe_of(lon, lat))).get_factors(lon, lat).meridional_scale
-
-
 @dataclass(frozen=True, order=True)
 class PageAddress:
     x: int
@@ -250,17 +243,3 @@ def page_manifest(address):
                                bounds['center_longitude'], bounds['center_latitude']).meridional_scale, 9)},
             'generation': {'tile_size_m': TILE_M, 'envelope': page_generation_envelope(address),
                            'axes': 'east +X, south +Z, elevation +Y'}}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--point', nargs=2, type=float, metavar=('LON', 'LAT'), required=True)
-    lon, lat = parser.parse_args().point
-    x, z = block_at(lon, lat)
-    print(json.dumps({'block': [math.floor(x), math.floor(z)], 'tile': [math.floor(x / TILE_M), math.floor(z / TILE_M)],
-                      'lobe': lobe_of(lon, lat), 'blocks_per_metre': scale_at(lon, lat),
-                      **page_manifest(address_for(lon, lat))}, indent=2))
-
-
-if __name__ == '__main__':
-    main()

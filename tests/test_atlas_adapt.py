@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 import zlib
 
 import nbtlib as n
@@ -182,6 +184,21 @@ class AdaptTests(unittest.TestCase):
         self.assertEqual(sorted(manifest['stages']), ['geometry', 'sources'])
         self.assertEqual(manifest['plan_sha256'], atlas_adapt.digest(plan))   # so the generator adopts it
         self.assertEqual(regional_tiles.audit_region(region, tx, tz), 1024)
+
+    def test_run_lists_the_pages_of_both_ledgers(self):
+        ledgers = {name: {'pages': {f'ec1/{page.root.split("ec1/")[1]}': {'state': 'complete'}}}
+                   for name, page in zip(('ledger', 'breadth-ledger'), self.archive.pages)}
+        plans = {root: plan for root, plan, _ in self.archive.plans}
+
+        def read_json(dataset, path):
+            folder, name = path.rsplit('/', 1)
+            return plans.get(folder) if name == 'plan.json' else \
+                ledgers.get(name[:-5]) if folder == 'tiles/atlas/v3/ec1' else None
+        seen = []
+        with mock.patch.object(atlas_page, 'read_json', read_json):
+            atlas_adapt.run(SimpleNamespace(command='pages', page=None, repo='r'), dataset=object(), log=seen.append)
+        reached = set().union(*(atlas_adapt.reached_pages(page) for page in self.archive.pages))
+        self.assertEqual(sorted(seen), sorted(address.id for address in reached))
 
 
 if __name__ == '__main__':

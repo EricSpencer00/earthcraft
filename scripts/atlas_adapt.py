@@ -370,7 +370,10 @@ def adapt_page(address, sources, plan, out, log=print):
 
 def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.plan_page, log=print):
     dataset = dataset or atlas_page.reader(args.repo)
-    archive = atlas_page.read_json(dataset, f'{layers.EARTH_PAGES}/ledger.json') or {'pages': {}}
+    archive = {'pages': {}}
+    for name in ('breadth-ledger', 'ledger'):
+        found = atlas_page.read_json(dataset, f'{layers.EARTH_PAGES}/{name}.json') or {}
+        archive['pages'].update(found.get('pages', {}))
     ledger = atlas_page.read_json(dataset, layers.EARTH_LEDGER) or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}}
     pages = published_pages(dataset, archive)
     wanted = sorted(set().union(*(reached_pages(page) for page in pages)) if pages else set())
@@ -382,7 +385,7 @@ def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.
         wanted = [atlas_page.parse_page(page) for page in args.page]
     work = Path(args.work).resolve()
     for address in wanted:
-        if ledger['pages'].get(address.id, {}).get('adapted'):
+        if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
             continue
         near = [page for page in pages if address in reached_pages(page)]
         sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20))
@@ -397,7 +400,8 @@ def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.
             publish(out, atlas_page.page_root(address), repo=args.repo, scratch=work / 'hf', python=sys.executable)
             shutil.rmtree(out)
             # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
-            entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done)}
+            # No first_built_utc: moved ground is not new ground to monitor.py.
+            entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
         atlas_page.record_page(ledger, address, skip or entry)
         staging = work / 'ledger'
         staging.mkdir(parents=True, exist_ok=True)

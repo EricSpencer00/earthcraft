@@ -19,15 +19,17 @@ Last full check: 2026-12-23.
 
 | Actual | Issue |
 | --- | --- |
-| True inside a page. Across a page edge two metres become 2,054 blocks (east) or 9,026 (north), because each page has its own projection. | [#286](https://github.com/EricSpencer00/earthcraft/issues/286) |
+| The one grid holds a metre at 0.97 to 1.05 blocks in most cities, 1.14 in Singapore and up to 1.5 in the Arctic. No flat grid of a round Earth keeps it at 1 everywhere. | none |
+| The two banks of the Suez and Panama canals are far apart in the save: the grid is cut there. | none |
+| Pages across 180° longitude (Chukotka, Wrangel, part of Fiji) and ground beyond 85° latitude are not built. | none |
 | Ground above 1,830 m needs a raised layer. `atlas_layers.py`, which writes the layers for Minecraft, is never run. | none |
-| Nothing installs a page into the save. `hf_install.py` handles Chicago only, and `level.dat`, which makes the ocean, is not published. | none |
+| Nothing installs a page into the save. `hf_install.py` handles Chicago only, and `level.dat`, which makes the ocean, is not published. | [#286](https://github.com/EricSpencer00/earthcraft/issues/286) |
 
 ## 3. One language and one dataset; a shard is only where the one dataset continues
 
 | Actual | Issue |
 | --- | --- |
-| Tile numbers restart on every page: `13_10` exists in every city. | [#285](https://github.com/EricSpencer00/earthcraft/issues/285) |
+| Every published tile stands in the old per-page frames (`tiles/atlas/v3/ec1`) until `scripts/atlas_adapt.py run` has moved it into the grid. | [#285](https://github.com/EricSpencer00/earthcraft/issues/285) |
 | Every reader looks for a file in shard 3, then 2, then the first. No index says where a tile is. | [#157](https://github.com/EricSpencer00/earthcraft/issues/157) |
 | Two page ledgers, `ledger.json` and `breadth-ledger.json`, with 95 pages in both. The map merges them. | [#289](https://github.com/EricSpencer00/earthcraft/issues/289) |
 | 6 of 331 pages marked complete miss one tile: b0433/c1269, b0451/c0833, b0737/c1629, b0883/c0548, b0884/c0549, b0958/c0761. | [#289](https://github.com/EricSpencer00/earthcraft/issues/289) |
