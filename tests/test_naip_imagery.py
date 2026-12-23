@@ -118,6 +118,16 @@ class StacFallbackTests(CogCropTests):
             attrs, href = naip_imagery.stac_choose(meta, [0, 0, 1, 1], preferred_year=2022)
         self.assertEqual((attrs['stac_item'], attrs['Year'], attrs['resolution_value']), ('b', 2021, 0.6))  # 0.3 m is over budget
 
+    def test_epsg_reads_both_stac_spellings(self):
+        self.assertEqual(naip_imagery.item_epsg({'proj:epsg': 26916}), 26916)
+        self.assertEqual(naip_imagery.item_epsg({'proj:code': 'EPSG:26918'}), 26918)
+
+    def test_a_survey_without_a_year_takes_the_newest_capture(self):
+        meta = {'crs': 'EPSG:26916', 'west': 400000, 'north': 4600000, 'size': 512}
+        with self.items(('a', 0.6, '2019-08-09T00:00:00Z'), ('b', 0.6, '2021-09-08T00:00:00Z')):
+            attrs, _ = naip_imagery.stac_choose(meta, [0, 0, 1, 1], preferred_year=None)
+        self.assertEqual(attrs['stac_item'], 'b')
+
     def test_grid_crop_snaps_to_the_cog_grid(self):
         out = Path(self.dir.name) / 'grid.tif'
         left, top, pixel, width, height, asset = naip_imagery.cog_grid_crop(str(self.cog), 26916, [1005.0, 1010.0], [1985.0, 1990.0], out)

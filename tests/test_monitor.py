@@ -157,5 +157,21 @@ class TestMonitorReport(unittest.TestCase):
         self.assertEqual(len(report.get_failures()), 1)
 
 
+
+class NewGroundTests(unittest.TestCase):
+    def check(self, pages):
+        from datetime import datetime, timezone
+        report = monitor.MonitorReport()
+        with patch.object(monitor, 'dataset_repos', return_value=['r']), \
+                patch.object(monitor, 'fetch_json', return_value={'pages': pages}):
+            monitor.check_new_ground(report, datetime(2026, 12, 25, 12, tzinfo=timezone.utc))
+        return report.checks['New ground']
+
+    def test_rebuilding_old_pages_is_not_progress(self):
+        self.assertFalse(self.check({'a': {'updated_utc': '2026-12-25T11:00:00+00:00', 'first_built_utc': None}})[0])
+        self.assertFalse(self.check({'a': {'first_built_utc': '2026-12-24T11:00:00+00:00'}})[0])
+        self.assertTrue(self.check({'a': {'first_built_utc': '2026-12-25T11:00:00+00:00'}})[0])
+
+
 if __name__ == "__main__":
     unittest.main()

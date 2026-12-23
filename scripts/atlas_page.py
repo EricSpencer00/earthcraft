@@ -250,16 +250,22 @@ def layer_save_dir(layer):
     return '.' if layer == 0 else f'dimensions/earthcraft/layer_{layer}'
 
 
-def next_pages(ledger, seeds, count=1):
-    pages = ledger.get('pages', {})
-    found = []
+def work_order(ledger, seeds, breadth=None):
+    """Every page left to build: started pages, then ground nobody has built, then finished pages of an older version.
+    A version bump used to restart the whole world at the first seed, and new ground stopped (2026-12-16 to 12-23)."""
+    pages, elsewhere = ledger.get('pages', {}), (breadth or {}).get('pages', {})
+    started = [parse_page(pid) for pid, entry in pages.items() if entry.get('state') == 'active']
+    yield from started
     for address in page_order(seeds):
-        if done(pages.get(address.id, {})):
-            continue
-        found.append(address)
-        if len(found) >= count:
-            break
-    return found
+        entry = pages.get(address.id, {})
+        if (address not in started and entry.get('state') != 'complete' and not done(entry)
+                and elsewhere.get(address.id, {}).get('state') not in DONE_STATES):
+            yield address
+    yield from (parse_page(pid) for pid, entry in pages.items() if entry.get('state') == 'complete' and not done(entry))
+
+
+def next_pages(ledger, seeds, count=1, breadth=None):
+    return list(itertools.islice(work_order(ledger, seeds, breadth), count))
 
 
 # --------------------------------------------------------------------------
@@ -410,8 +416,17 @@ def publish(paths_root, dest, *, repo, scratch, python=sys.executable, min_free=
     return result.stdout
 
 
+def with_first_built(entry, before):
+    """The entry with first_built_utc: when the page was first finished. A rebuild keeps it, so monitor.py can tell
+    new ground from rebuilt ground. Pages finished before 2026-12-23 carry None."""
+    if 'first_built_utc' in before or before.get('state') == 'complete':
+        return {**entry, 'first_built_utc': before.get('first_built_utc')}
+    return {**entry, 'first_built_utc': utc_now()} if entry.get('state') == 'complete' else dict(entry)
+
+
 def record_page(ledger, address, entry):
-    ledger.setdefault('pages', {})[address.id] = {**entry, 'updated_utc': utc_now()}
+    pages = ledger.setdefault('pages', {})
+    pages[address.id] = {**with_first_built(entry, pages.get(address.id, {})), 'updated_utc': utc_now()}
     ledger['schema'], ledger['updated_utc'] = LEDGER_SCHEMA, utc_now()
 
 
@@ -898,12 +913,13 @@ def run(args, log=print):
     scratch = work / 'scratch'
     cache = work / 'terrain-sample-cache'
     ledger = read_json(dataset, LEDGER) or {'schema': LEDGER_SCHEMA, 'pages': {}}
+    breadth = read_json(dataset, BREADTH_LEDGER)
     python = args.hf_python or sys.executable
     layout = atlas_layout()  # v3 unless EARTHCRAFT_ATLAS_LAYOUT=v4; a bad value stops the run before any page
     pages_seen = 0
     progress = {}  # page id -> open-stage counts after the last round that paused on it
     while time.time() < deadline - args.min_page_minutes * 60 and pages_seen < args.max_pages:
-        address = next_pages(ledger, seeds, 1)[0]
+        address = next_pages(ledger, seeds, 1, breadth)[0]
         pages_seen += 1
         control = work / 'pages' / address.id.replace('/', '-')
         seed = next(((lon, lat) for _, lon, lat in seeds if atlas.address_for(lon, lat) == address), None)
@@ -919,6 +935,8 @@ def run(args, log=print):
         detailed = (read_json(dataset, f'{page_root(address)}/{DETAIL}') or {}).get('state') in ('active', 'complete')
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles'])})
         restore_journal(address, control, plan, dataset=dataset, log=log)
+        if detailed:  # without the survey catalog every tile comes out basic and is still recorded as detail
+            survey_hook(plan, control, address, log)
         code = (run_generator(control, scratch, args, deadline, log=log, lane='base', extra=DETAIL_EXTRA)
                 if detailed else run_generator(control, scratch, args, deadline, log=log))
         states = open_stages(control)
@@ -1128,14 +1146,14 @@ def breadth_pick(args, log=print):
     dataset = reader(args.repo)
     ledger = (read_json(dataset, LEDGER) or {}).get('pages', {})
     breadth = (read_json(dataset, BREADTH_LEDGER) or {}).get('pages', {})
-    order = (a.id for a in page_order(load_seeds(args.seeds)) if not done(ledger.get(a.id, {})))
+    order = (a.id for a in work_order({'pages': ledger}, load_seeds(args.seeds)))
     front = set(itertools.islice(order, args.skip))
     started = [pid for pid, entry in breadth.items() if entry.get('state') == 'partial' and pid not in front
                and not breadth_done(entry) and not done(ledger.get(pid, {})) and in_share(pid, args.share)]
     fresh = (pid for pid in order if pid not in breadth and in_share(pid, args.share))
     stale = (pid for pid, entry in breadth.items() if entry.get('state') != 'partial' and not breadth_done(entry)
              and pid not in front and not done(ledger.get(pid, {})) and in_share(pid, args.share))
-    print(json.dumps(list(itertools.islice(itertools.chain(sorted(started), stale, fresh), args.pages))))
+    print(json.dumps(list(itertools.islice(itertools.chain(sorted(started), fresh, stale), args.pages))))
     return 0
 
 
@@ -1255,7 +1273,9 @@ def breadth_index(args, log=print):
     for path in sorted(Path(args.records).rglob('*.json')):
         record = json.loads(path.read_text())
         parse_page(record['page'])
-        ledger.setdefault('pages', {})[record['page']] = {k: v for k, v in record.items() if k != 'page'}
+        pages = ledger.setdefault('pages', {})
+        pages[record['page']] = with_first_built({k: v for k, v in record.items() if k != 'page'},
+                                                 pages.get(record['page'], {}))
         added += 1
     if added:
         ledger['updated_utc'] = utc_now()
@@ -1385,8 +1405,9 @@ def main(argv=None):
                           'envelope': manifest['generation']['envelope']}, indent=1))
         return 0
     if args.command == 'next':
-        ledger = read_json(reader(args.repo), LEDGER) or {'pages': {}}
-        for address in next_pages(ledger, load_seeds(args.seeds), args.count):
+        dataset = reader(args.repo)
+        ledger = read_json(dataset, LEDGER) or {'pages': {}}
+        for address in next_pages(ledger, load_seeds(args.seeds), args.count, read_json(dataset, BREADTH_LEDGER)):
             print(address.id)
         return 0
     if args.command == 'plan':

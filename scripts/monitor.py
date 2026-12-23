@@ -165,6 +165,26 @@ def check_pipeline_freshness(report: MonitorReport) -> None:
         return
 
 
+def check_new_ground(report: MonitorReport, now: Optional[datetime] = None) -> None:
+    """Check that a place nobody had built was finished in the last 24 hours. Rebuilding old pages does not count."""
+    newest, read = "", 0
+    for name in ("ledger", "breadth-ledger"):
+        for repo in dataset_repos():  # newest shard first: its copy is the current one
+            data = fetch_json(f"https://huggingface.co/datasets/{repo}/resolve/main/{layers.EARTH}/{name}.json")
+            if data:
+                read += 1
+                newest = max([newest, *(e.get("first_built_utc") or "" for e in data.get("pages", {}).values())])
+                break
+    if not read:
+        report.add_check("New ground", False, "Cannot read the page ledgers")
+        return
+    if not newest:
+        report.add_check("New ground", False, "No new place since first_built_utc was added on 2026-12-23")
+        return
+    hours = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(newest)).total_seconds() / 3600
+    report.add_check("New ground", hours <= 24, f"Newest new place finished {hours:.0f} hours ago")
+
+
 def check_hf_integrity(report: MonitorReport) -> None:
     """Check HuggingFace tile integrity by sampling the newest tile."""
     repo, newest, error = newest_tile_commit()
@@ -449,6 +469,7 @@ def main():
 
     # Run checks
     check_pipeline_freshness(report)
+    check_new_ground(report)
     check_hf_integrity(report)
 
     token = os.environ.get("GITHUB_TOKEN", "")
