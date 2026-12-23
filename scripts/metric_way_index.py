@@ -5,13 +5,10 @@ source coordinates, tags, closure and file order are preserved exactly.
 """
 import hashlib
 import json
-import math
 from pathlib import Path, PurePosixPath
-import shutil
 import sqlite3
 
-import osmium
-from pyproj import CRS,Transformer
+from pyproj import CRS
 from region_records import sha_memo
 
 
@@ -22,57 +19,6 @@ def sha(path):
 def signature(path):
     stat=Path(path).stat()
     return {'size':stat.st_size,'mtime_ns':stat.st_mtime_ns}
-
-
-def build_index(source,destination,crs,reserve_bytes=0,max_bytes=4*2**30,bbox=None):
-    """Index every way of an OSM PBF in one metric CRS.
-
-    bbox=(west,south,east,north) in WGS84 keeps only ways with at least one node inside it, so an
-    atlas page indexes its own window of a large extract; None keeps every way (the regional indexes).
-    """
-    source,destination=Path(source),Path(destination)
-    if bbox is not None:
-        west,south,east,north=(float(v) for v in bbox)
-        if not (-180<=west<east<=180 and -90<=south<north<=90):raise ValueError('Index window must be WGS84 west,south,east,north')
-    partial=destination.with_suffix('.sqlite.building')
-    if destination.exists() or partial.exists():raise FileExistsError('Preserve existing OSM index or interrupted build')
-    destination.parent.mkdir(parents=True,exist_ok=True)
-    if shutil.disk_usage(destination.parent).free<reserve_bytes+max_bytes:raise ValueError('OSM index storage reserve reached')
-    before=signature(source);source_hash=sha(source);crs=CRS.from_user_input(crs).to_wkt()
-    projection=Transformer.from_crs(4326,crs,always_xy=True)
-    db=sqlite3.connect(partial)
-    try:
-        db.execute('PRAGMA journal_mode=OFF') # Disposable build; published DB is immutable.
-        db.execute('PRAGMA max_page_count='+str(max_bytes//4096))
-        db.execute('CREATE TABLE metadata (value TEXT NOT NULL)')
-        db.execute('CREATE TABLE ways (seq INTEGER PRIMARY KEY,minx REAL,maxx REAL,miny REAL,maxy REAL,payload TEXT)')
-        db.execute('CREATE VIRTUAL TABLE bounds USING rtree(seq,minx,maxx,miny,maxy)')
-        class Index(osmium.SimpleHandler):
-            count=0
-            def way(self,w):
-                coords=[(node.lon,node.lat) for node in w.nodes if node.location.valid()]
-                if not coords:return
-                if bbox is not None and not any(west<=lon<=east and south<=lat<=north for lon,lat in coords):return
-                x,y=projection.transform(*zip(*coords));bounds=(min(x),max(x),min(y),max(y))
-                if not all(math.isfinite(v) for v in bounds):raise ValueError('Non-finite OSM coordinate')
-                self.count+=1
-                payload={'id':w.id,'tags':dict(w.tags),'coordinates':coords,'closed':w.nodes[0].ref==w.nodes[-1].ref}
-                db.execute('INSERT INTO ways VALUES (?,?,?,?,?,?)',(self.count,*bounds,json.dumps(payload)))
-                db.execute('INSERT INTO bounds VALUES (?,?,?,?,?)',(self.count,*bounds))
-                if self.count%200000==0:print(f'Indexed {self.count:,} unchanged OSM ways',flush=True)
-        handler=Index();handler.apply_file(str(source),locations=True,idx='flex_mem')
-        if signature(source)!=before or sha(source)!=source_hash:raise ValueError('OSM source changed while indexing')
-        metadata={'version':1,'source':str(source.resolve()),'source_sha256':source_hash,
-            'source_stat':before,'crs':crs,'ways':handler.count,'inference_used':False,'source_order_preserved':True}
-        if bbox is not None:metadata['window_wgs84']=[west,south,east,north]
-        db.execute('INSERT INTO metadata VALUES (?)',(json.dumps(metadata),));db.commit()
-        if db.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise ValueError('Invalid OSM index')
-        if db.execute("SELECT rtreecheck('bounds')").fetchone()[0]!='ok':raise ValueError('Invalid OSM spatial index')
-    finally:db.close()
-    partial.rename(destination)
-    receipt={'index_sha256':sha(destination),'metadata':metadata}
-    destination.with_suffix('.json').write_text(json.dumps(receipt,indent=2))
-    return receipt
 
 
 def same_crs(crs,wkt):

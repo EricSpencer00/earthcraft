@@ -1,6 +1,6 @@
 # Street detail
 
-Detail passes add trees, streets, cleaner buildings and water on top of the
+Detail passes add trees and facades on top of the
 generated world. Each pass writes a **layer**: a list of block edits, each with
 its source. Layers are applied to **copies** of region files, never to the open
 save. A layer can be undone, because every edit records what it replaced.
@@ -9,7 +9,6 @@ The generator runs these passes on every full-quality tile:
 
 | Script | Layer | What it does |
 | --- | --- | --- |
-| `detail_buildings.py` | `buildings` | Closes thin or holey building shells from LiDAR. Keeps placement and height. |
 | `detail_trees.py` | `trees` | Places trees from the LiDAR canopy height model. |
 | `regional_facades.py` | `facades` | Recolours outer walls only. Never adds or removes blocks. |
 

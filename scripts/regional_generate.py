@@ -1,9 +1,9 @@
-"""One-pass Chicagoland tile generator that writes straight to Hugging Face.
+"""The tile generator: builds the tiles of one atlas page plan and writes them straight to Hugging Face.
 
 One tile is one unit of work. Inside runs/scratch/gen/<tile>/ (capped per
 tile) it builds the tile's sources, its LQ geometry and, where a measured scan
-covers it, the appearance upgrade, in one pass. The result is packaged as
-tiles/v2/<tile>/ (see regional_tiles), several tiles share one verified Hugging
+covers it, the appearance upgrade, in one pass. The result is packaged under
+the page's tile root (see regional_tiles), several tiles share one verified Hugging
 Face commit made by hf_store, the journal records each stage's dataset receipt
 path, SHA-256 and commit, and the scratch directory is deleted. Every source
 cache is one capped LRU root and every byte written counts against one
@@ -13,15 +13,11 @@ the worker pauses or refuses to start, it does not crash. No external drive.
 Lanes: 'base' takes tiles never generated and runs every stage in one pass;
 'scans' takes tiles whose geometry is complete and adds the measured
 appearance, regenerating the LQ geometry in the same pass as the upgrade
-baseline (and as the delivered world when no measured scan improves it; many
-such tiles were generated on the retired drive but never installed).
-Generated tiles are never reported as installed; hf_install.py installs them
-into the save.
+baseline (and as the delivered world when no measured scan improves it).
 
   regional_generate.py --control runs/regional/control --frame FRAME [--lane base|scans|quality]
       [--tiles ID,...] [--limit N] [--footprints] [--hf-python PATH]
   regional_generate.py --control ... --frame ... --status
-  regional_generate.py --control ... --frame ... --prepare          (fresh catalog discovery, small)
   regional_generate.py --control ... --frame ... --index-coverage [--index-dir DIR]
 """
 import argparse
@@ -44,8 +40,6 @@ import urllib.error
 
 import numpy as np
 from pyproj import Transformer
-from shapely.geometry import box, shape
-from shapely.ops import transform
 
 from tile_jobs import Journal, STAGES, digest, parse_shard
 import hf_store
@@ -56,7 +50,6 @@ from presentation_ways import presentation_ways
 from region_records import atomic, sha, sha_memo
 import regional_cache
 from regional_cache import CacheCapacityError, Footprint, SourceCache
-from regional_scans import acquire, discover
 from regional_sources import validate as validate_sources
 from regional_store import region_hashes
 from regional_tiles import TILE_ID, TILE_SCHEMA, package_tile, receipt_bytes, redact_local_paths, region_name, tile_prefix
@@ -82,9 +75,6 @@ INDEX_PREFIX = 'sources/indexes'
 # Where an index's receipt is, for indexes published before sources/indexes/ carried their own.
 LEGACY_CONTROL = 'archive/mini-worker-20260929/runs/chicagoland-scans-20260929'
 COVERAGE_SCHEMA = 'earthcraft.way-index-coverage.v1'
-ROUTE_VERSION = 3  # bump when the dispatch route changes; workers re-rank pending tiles once
-# 3: also clears the locality ranks that tiles reopened by reopen_stage carried back from before v2
-_SCAN_COVERAGES = {}
 
 
 def remote_read_failed(error):
@@ -203,183 +193,10 @@ def make_source(tile, frame, root, readers, cache, footprint_index=None, water=N
     return source
 
 
-def select_pair(tile, frame, catalog):
-    extent = box(tile['west'], tile['north']-tile['size'], tile['west']+tile['size'], tile['north'])
-    candidates = []
-    key=(id(catalog),frame['crs'])
-    if key not in _SCAN_COVERAGES:
-        _SCAN_COVERAGES[key]=[]
-        for pair in catalog['sources']:
-            layer = pair['dtm']; reference = layer['spatial_reference']
-            crs = reference.get('wkt') or reference.get('latestWkid', reference.get('wkid'))
-            projection = Transformer.from_crs(crs, frame['crs'], always_xy=True)
-            native = layer['extent']
-            coverage = transform(projection.transform, box(native['xmin'], native['ymin'],
-                native['xmax'], native['ymax']).segmentize(1000))
-            if pair.get('boundary'):
-                ownership=Transformer.from_crs(4326,frame['crs'],always_xy=True)
-                coverage=coverage.intersection(transform(ownership.transform,shape(pair['boundary'])))
-            _SCAN_COVERAGES[key].append((pair,coverage))
-    for pair,coverage in _SCAN_COVERAGES[key]:
-        layer = pair['dtm']; reference = layer['spatial_reference']
-        area = extent.intersection(coverage).area
-        if area > 0:
-            candidates.append((area, pair['year'], -layer['native_pixel_size'], pair['county'], pair))
-    return max(candidates, key=lambda entry: entry[:4])[-1] if candidates else None
-
-
-def tile_grid(tile, frame):
-    return {'crs': frame['crs'], 'west': tile['west'], 'north': tile['north'], 'size': tile['size']}
-
-
-def grid_need(tile, frame, catalog):
-    """{cache path: bytes admitted} of every original ArcGrid member the tile reads (empty when none)."""
-    pair, members = grid_members(tile, frame, catalog)
-    if not members:
-        return {}
-    return {Path(pair[kind]['cache']) / name: pair[kind]['members'][name]['bytes'] + 2**20
-            for kind in members for name in members[kind]}
-
-
-def grid_members(tile, frame, catalog):
-    """(pair, {'dtm': [...], 'dsm': [...]}) when the tile's scan pair is an original ArcGrid archive, else (pair, None)."""
-    pair = select_pair(tile, frame, catalog)
-    if pair is None:
-        return None, None
-    from regional_arcgrid import wanted_members
-    members = {}
-    for kind in ('dtm', 'dsm'):
-        layer = pair.get(kind) or {}
-        if layer.get('kind') != 'original-arcgrid-zip':
-            return pair, None
-        members[kind] = wanted_members(layer, tile_grid(tile, frame))
-    return pair, members
-
-
-def locality_route(plan, frame, catalog, tile_ids):
-    """Dispatch order that keeps tiles sharing source files together.
-
-    An original county ArcGrid member is a full-width strip (Will: 31 km x
-    0.9 km, ~1.2 GB inflated), so every tile reading the same members runs
-    back to back while those members sit in the cache; groups follow each
-    other north to south so consecutive groups share a strip. ArcGrid tiles
-    go first because they gain from neighbours working the same strip; every
-    other tile follows in row-major order (north to south, west to east).
-    """
-    position = {tile['id']: index for index, tile in
-                enumerate(sorted(plan['tiles'], key=lambda tile: (-tile['north'], tile['west'])))}
-    tiles = {tile['id']: tile for tile in plan['tiles']}
-    groups, rest = {}, []
-    for tile_id in tile_ids:
-        pair, members = grid_members(tiles[tile_id], frame, catalog)
-        if members:
-            groups.setdefault((pair['county'], tuple(members['dtm']), tuple(members['dsm'])), []).append(tile_id)
-        else:
-            rest.append(tile_id)
-    route = []
-    for key in sorted(groups, key=lambda key: (key[0], min(position[tile] for tile in groups[key]))):
-        route += sorted(groups[key], key=position.__getitem__)
-    return route + sorted(rest, key=position.__getitem__), len(groups)
-
-
-def apply_locality_route(control, plan, frame, catalog, log=print, scan_surfaces='ept'):
-    """Rank pending tiles once per plan and scheduler version (idempotent).
-
-    With EPT scan surfaces (the default) no tile shares a county strip, so the
-    route is the plan's own priority, nearest the origin first: every route rank
-    is cleared. County surfaces keep locality_route() so strip readers stay together.
-    """
-    control = Path(control)
-    marker = control / 'route-locality.json'
-    plan_sha = digest(plan)
-    if marker.exists():
-        record = json.loads(marker.read_text())
-        if record.get('plan_sha256') == plan_sha and record.get('version') == ROUTE_VERSION:
-            return record
-    journal = Journal(control / 'jobs.sqlite', plan)
-    try:
-        started = time.monotonic()
-        if scan_surfaces == 'ept':
-            route, groups = [], 0
-            changed = journal.db.execute("UPDATE jobs SET route_rank=NULL,route_label=NULL "
-                                         "WHERE state='pending' AND route_rank IS NOT NULL").rowcount
-            journal.db.commit()
-        else:
-            pending = [row[0] for row in journal.db.execute(
-                "SELECT tile FROM jobs WHERE stage=0 AND state='pending' ORDER BY tile")]
-            route, groups = locality_route(plan, frame, catalog, pending)
-            changed = journal.prioritize_tiles(route, 'locality-v%d' % ROUTE_VERSION,
-                                               stages=('sources', 'geometry', 'appearance')) if route else 0
-    finally:
-        journal.close()
-    record = {'plan_sha256': plan_sha, 'version': ROUTE_VERSION, 'route': 'plan priority' if scan_surfaces == 'ept'
-              else 'arcgrid locality', 'tiles': len(route), 'arcgrid_groups': groups,
-              'rows_ranked': changed, 'seconds': round(time.monotonic() - started, 1), 'created_utc': utc_now()}
-    atomic(marker, json.dumps(record).encode())
-    log(json.dumps({'event': 'locality_route', **record}))
-    return record
-
-
-class Prefetcher:
-    """Fetch the ArcGrid members of the next queued tiles while this tile computes.
-
-    Runs in one background thread per worker. Members land in the shared LRU
-    cache under their per-member lock, so a worker that needs a member being
-    prefetched waits for it instead of downloading it again.
-    """
-
-    def __init__(self, worker, ctx, depth=6, limit=2):
-        self.worker, self.ctx, self.depth, self.limit = worker, ctx, depth, limit
-        self.thread, self.stop = None, threading.Event()
-
-    def kick(self, journal, current):
-        if self.thread is not None and self.thread.is_alive():
-            return
-        now = time.time()
-        upcoming = [row[0] for row in journal.db.execute(
-            "SELECT tile FROM jobs WHERE stage=0 AND state='pending' AND COALESCE(not_before,0)<=? AND tile!=? "
-            "ORDER BY CASE WHEN route_rank IS NULL THEN 1 ELSE 0 END, route_rank, priority, tile LIMIT ?",
-            (now, current, self.depth))]
-        if upcoming:
-            self.thread = threading.Thread(target=self.run, args=(upcoming,), name='grid-prefetch', daemon=True)
-            self.thread.start()
-
-    def run(self, upcoming):
-        from regional_arcgrid import prefetch
-        fetched = 0
-        for tile_id in upcoming:
-            tile = self.worker.tiles.get(tile_id)
-            if tile is None or self.stop.is_set() or fetched >= self.limit:
-                break
-            try:
-                pair, members = grid_members(tile, self.ctx['frame'], self.ctx['catalog'])
-                if not members:
-                    continue
-                cache = self.worker.cache
-                largest = max(pair[kind]['members'][name]['bytes'] for kind in members for name in members[kind])
-                if cache.used(fresh=True) + largest > 0.8 * cache.cap:
-                    break  # never crowd running tiles out of the cache for a guess about the next one
-                for kind in ('dtm', 'dsm'):
-                    names = prefetch(pair[kind], tile_grid(tile, self.ctx['frame']), limit=self.limit - fetched,
-                                     stop=self.stop)
-                    fetched += len(names)
-                    if names:
-                        self.worker.log(event='grid_prefetched', tile=tile_id, kind=kind, members=names)
-            except Exception as error:  # noqa: BLE001 - prefetch is an optimisation; the tile fetches what it needs
-                self.worker.log(event='grid_prefetch_failed', tile=tile_id, reason=str(error)[:200])
-                break
-
-    def close(self):
-        self.stop.set()
-
-
-def scan_tile(tile, frame, root, pair, point_catalog=None, point_cache=None, cook_catalog=None, will_catalog=None,
-              footprint_index=None, phase=None, county_pair=None):
+def scan_tile(tile, frame, root, pair, point_catalog=None, point_cache=None, footprint_index=None, phase=None):
     """Measured appearance for one tile whose sources and LQ geometry are in root.
 
-    pair: a county raster pair, or an 'ept' pair (ept_surfaces) whose DTM/DSM and
-    building points all come from one USGS 3DEP survey; county_pair is the
-    fallback when that survey's ground disagrees with the LQ terrain.
+    pair: an 'ept' pair (ept_surfaces) whose DTM/DSM and building points all come from one USGS 3DEP survey.
     footprint_index: the Overture footprint sqlite used to associate
     unclassified returns with mapped buildings (None leaves it out).
     """
@@ -390,14 +207,13 @@ def scan_tile(tile, frame, root, pair, point_catalog=None, point_cache=None, coo
             phase.lap('point_only')
             if result is not None:return result
         return {'tile': tile['id'], 'stage': 'appearance', 'result': 'pass',
-            'scan_status': 'No usable paired county scan; retain LQ', 'quality': 'LQ', 'installed': False}
+            'scan_status': 'No LiDAR survey for this tile; basic kept', 'quality': 'LQ', 'installed': False}
     source = root/'sources'
     imagery = root/'naip-imagery'
     naip = threading.Thread(target=prefetch_naip, args=(source, imagery, pair['year']), name='naip-prefetch', daemon=True)
     naip.start()  # four slow service requests; they overlap surfaces, points and the build
     try:
-        return measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_catalog, will_catalog,
-                             footprint_index, phase, county_pair, naip)
+        return measured_scan(tile, frame, root, pair, point_catalog, point_cache, footprint_index, phase, naip)
     finally:
         naip.join()  # never leave it writing into a tile scratch that is about to be removed
 
@@ -414,8 +230,7 @@ def keep_water(rasters, elevation):
     return np.where(wet, rasters['elevation'], elevation).astype(np.float32), {'water_surface': surface}
 
 
-def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_catalog, will_catalog,
-                  footprint_index, phase, county_pair, naip):
+def measured_scan(tile, frame, root, pair, point_catalog, point_cache, footprint_index, phase, naip):
     """scan_tile's measured pass (surfaces, points, build, roof colour) once a pair is chosen."""
     source = root/'sources'
     scan_source = root/'scan-sources'
@@ -425,17 +240,8 @@ def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_cata
     if not (scan_source/'sources.json').exists():
         with np.load(source/'rasters.npz') as rasters:
             grid = json.loads((source/'sources.json').read_text())
-            if pair.get('kind') == 'ept':
-                import ept_surfaces
-                try:
-                    elevation, record = ept_surfaces.acquire(pair, grid, surfaces, rasters['elevation'], point_cache, frame)
-                except ValueError:
-                    if county_pair is None:
-                        raise
-                    shutil.rmtree(surfaces)
-                    pair = county_pair
-            if pair.get('kind') != 'ept':
-                elevation, record = acquire(pair, grid, surfaces, rasters['elevation'])
+            import ept_surfaces
+            elevation, record = ept_surfaces.acquire(pair, grid, surfaces, rasters['elevation'], point_cache, frame)
             cover = rasters['cover'].copy()
             elevation, water = keep_water(rasters, elevation)
         shutil.copytree(source, scan_source, ignore=shutil.ignore_patterns('._*'))
@@ -463,31 +269,8 @@ def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_cata
             from scan_envelope import context as association_context
             context=association_context(scan_source,grid,arrays)
             pieces=[]; accepted=[]
-            originals=[]
-            if pair['county']=='Cook' and cook_catalog and Path(cook_catalog).exists():
-                from regional_cook_points import crop as cook_crop
-                def associated_cook(catalog,grid,destination,cache):
-                    return cook_crop(catalog,grid,destination,cache,surface_context=context)
-                originals.append(('Cook-original-2022',cook_catalog,associated_cook,'cook2022-cache'))
-            if pair['county']=='Will' and will_catalog and Path(will_catalog).exists():
-                from regional_will_points import crop as will_crop
-                def associated_will(catalog,grid,destination,cache):
-                    return will_crop(catalog,grid,destination,cache,surface_context=context)
-                originals.append(('Will-original-2021',will_catalog,associated_will,'will2021-cache'))
-            for project,original_catalog,original_crop,original_cache in originals:
-                point_root=root/'point-crops'/project
-                try:
-                    if (point_root/'manifest.json').exists():
-                        record=json.loads((point_root/'manifest.json').read_text())
-                        if sha(point_root/'points.npz')!=record['points_sha256']:raise ValueError('Frozen original county crop changed')
-                    else:record=original_crop(original_catalog,grid,point_root,point_cache.parent/original_cache)
-                    with np.load(point_root/'points.npz') as observed_points:pieces.append(observed_points['xyz'].copy())
-                    accepted.append(record);attempts.append({'project':record['project'],'result':'acquired','building_points':record['building_points']})
-                except (ValueError,urllib.error.URLError,TimeoutError) as error:
-                    attempts.append({'project':project,'result':'unavailable','reason':str(error)})
-            surveys=candidates(tile,frame,point_catalog)
-            if pair.get('kind')=='ept':  # same survey as the surfaces: one epoch, nodes already cached
-                surveys=[survey for survey in surveys if survey['project']==pair['project']]
+            # Same survey as the surfaces: one epoch, nodes already cached.
+            surveys=[survey for survey in candidates(tile,frame,point_catalog) if survey['project']==pair['project']]
             for survey in surveys:
                 point_root=root/'point-crops'/survey['project']
                 try:
@@ -495,7 +278,7 @@ def measured_scan(tile, frame, root, pair, point_catalog, point_cache, cook_cata
                         record=json.loads((point_root/'manifest.json').read_text())
                         if sha(point_root/'points.npz')!=record['points_sha256']:
                             raise ValueError('Original full-density crop changed')
-                    elif pair.get('kind')=='ept' and survey['project']==pair['project'] and (surfaces/'ept-points').exists():
+                    elif (surfaces/'ept-points').exists():
                         import ept_surfaces  # the surfaces' own crop: no second download or decode of every node
                         record=ept_surfaces.building_points(surfaces/'ept-points',grid,point_root,arrays['dtm'],arrays['valid'],
                                                             surface_context=context)
@@ -844,7 +627,7 @@ def generate_tile(tile, job, root, ctx, phase=None):
     footprints = (json.loads((root / 'sources' / 'sources.json').read_text()).get('lq_footprint_receipt') or {}).get('count')
     survey = lidar_roofs = None
     lidar_trees = False
-    if 'appearance' in job['stages'] and (ctx.get('scan_surfaces', 'ept') == 'ept' or ctx.get('trees')):
+    if 'appearance' in job['stages']:
         import ept_surfaces
         (root / 'scan-surfaces').mkdir(exist_ok=True)
         survey, crop = ept_surfaces.select(tile, frame, ctx.get('point_catalog'), root / 'scan-surfaces',
@@ -887,15 +670,10 @@ def generate_tile(tile, job, root, ctx, phase=None):
         phase.lap('scan_select')
     elif 'appearance' in job['stages']:
         try:
-            county = select_pair(tile, frame, ctx['catalog'])
-            pair = county
-            if ctx.get('scan_surfaces', 'ept') == 'ept':
-                pair = survey or county
-            footprint = ctx['indexes'].footprints() if ctx['footprints'] and pair is not None else None
+            footprint = ctx['indexes'].footprints() if ctx['footprints'] and survey is not None else None
             phase.lap('scan_select')
-            receipt = scan_tile(tile, frame, root, pair, ctx['point_catalog'], ctx['cache_root'] / 'ept',
-                                ctx['cook_catalog'], ctx['will_catalog'], footprint_index=footprint, phase=phase,
-                                county_pair=county if pair is not county else None)
+            receipt = scan_tile(tile, frame, root, survey, ctx['point_catalog'], ctx['cache_root'] / 'ept',
+                                footprint_index=footprint, phase=phase)
             receipts['appearance'] = receipt
             if receipt.get('world'):
                 delivered, lq = Path(receipt['world']), world
@@ -1091,7 +869,6 @@ class Worker:
         self.exit_code = 0
         self.events = []
         self.tile_peaks = {}
-        self.prefetcher = None
 
     # -- logging
     def log(self, **event):
@@ -1153,13 +930,8 @@ class Worker:
         self.revision = a.source_revision or os.environ.get('EARTHCRAFT_SOURCE_REVISION') or hf_store.git_revision(ROOT)
 
     def catalogs(self):
-        from regional_arcgrid import localize
-        scans = self.control / 'scans' / 'catalog.json'
         points = self.control / 'point-surveys' / 'catalog.json'
-        return {'catalog': localize(json.loads(scans.read_text()), self.cache_root) if scans.exists() else {'sources': []},
-                'point_catalog': json.loads(points.read_text()) if points.exists() else None,
-                'cook_catalog': self.control / 'cook2022' / 'catalog.json',
-                'will_catalog': self.control / 'will2021' / 'catalog.json'}
+        return {'point_catalog': json.loads(points.read_text()) if points.exists() else None}
 
     def reopen_empty_scans(self, journal):
         """Appearance stages retired as 'no buildings' (before trees) become pending for the sparse path."""
@@ -1286,19 +1058,6 @@ class Worker:
         self.log(event='tile_adopted', tile=job['tile'], stages=job['stages'], commit=commit)
         return True
 
-    def reserve_grid(self, job, need, poll=5.0):
-        """Wait (holding no pins) until the tile's whole ArcGrid member set is reserved; False when stopping."""
-        units = self.cache.enqueue(need)
-        logged = False
-        while not self.cache.try_grant(what=f"tile {job['tile']}"):
-            if self.stopping:
-                return False
-            if not logged:
-                self.log(event='tile_waiting_cache', tile=job['tile'], units=len(units), bytes=sum(units.values()))
-                logged = True
-            time.sleep(poll)
-        return True
-
     def process(self, journal, keeper, batch, job, ctx):
         tile = self.tiles[job['tile']]
         root = self.gen / tile['id']
@@ -1309,24 +1068,12 @@ class Worker:
                     return 'adopted'
             except Exception as error:  # noqa: BLE001 - adoption is an optimisation; generate instead
                 self.log(event='adopt_check_failed', tile=tile['id'], reason=str(error)[:200])
-            try:  # only the scan upgrade (appearance) reads ArcGrid; an LQ pass reserves nothing
-                need = (grid_need(tile, ctx['frame'], ctx.get('catalog') or {'sources': []})
-                        if 'appearance' in job['stages'] else {})
-            except Exception as error:  # noqa: BLE001 - the tile itself reports a bad grid; just do not reserve
-                need = {}
-                self.log(event='grid_need_failed', tile=tile['id'], reason=str(error)[:200])
-            if need and not self.reserve_grid(job, need):
-                self.release(journal, keeper, job, root, CacheCapacityError('stopping while waiting for cache'),
-                             'tile_paused_cache')
-                return 'paused'
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True)
             self.cache.begin_tile()
             self.footprint.peak_detail.pop('tile', None)
             self.log(event='tile_start', tile=tile['id'], lane=job['lane'], stages=job['stages'])
-            if self.prefetcher is not None and 'appearance' in job['stages']:
-                self.prefetcher.kick(journal, tile['id'])
             phase = Phases()
             with self.footprint.watch(interval=self.args.watch_seconds, extra={'tile': (root, self.args.tile_cap)}):
                 receipts, failures, delivered, lq = generate_tile(tile, job, root, ctx, phase)
@@ -1436,14 +1183,11 @@ class Worker:
                 self.sweep(journal)
                 ctx = {'frame': self.frame, 'cache_root': self.cache_root, 'indexes': indexes,
                        'footprints': a.footprints, 'trees': a.trees, 'facades': a.facades, 'street_photos': a.street_photos, 'ground': a.ground,
-                       'scan_surfaces': a.scan_surfaces,
                        'sparse_buildings': a.sparse_buildings, 'reader': self.reader,
                        'water': self.plan.get('water'), 'cover': self.plan.get('cover'),
                        'canopy': self.plan.get('canopy'), 'colour': self.plan.get('colour'), 'control': self.control,
                        'terrain_source': self.plan.get('terrain_source'),
                        **self.catalogs()}
-                if a.prefetch and a.scan_surfaces == 'county':  # ArcGrid strips: nothing to prefetch for EPT
-                    self.prefetcher = Prefetcher(self, ctx)
                 processed = consecutive = deferred_run = 0
                 outcomes = {}
                 while not self.stopping and processed < a.limit:
@@ -1480,8 +1224,6 @@ class Worker:
                         batch.flush()
                     except Exception as error:  # noqa: BLE001 - leases expire; the next run adopts or redoes
                         self.log(event='final_flush_failed', reason=str(error)[:300])
-                if self.prefetcher is not None:
-                    self.prefetcher.close()
                 keeper.close()
                 indexes.close()
                 journal_summary = journal.summary()
@@ -1499,8 +1241,7 @@ class Worker:
 def claim_next(journal, owner, lane, *, tiles=None, shard=None):
     """Lease the next tile. Lane 'auto' is base-first: LQ (sources + geometry)
     for every tile of the plan, then the scan upgrades (appearance) once no LQ
-    work is left. A measured LQ tile takes seconds; a scan upgrade takes
-    15-60 minutes and pins gigabytes of ArcGrid cache (docs/PERFORMANCE.md)."""
+    work is left. A measured LQ tile takes seconds; a scan upgrade about a minute."""
     lanes = ('lq', 'scans') if lane == 'auto' else (lane,)
     for name in lanes:
         job = journal.claim_tile(owner, name, tiles=tiles, lease_seconds=3600, shard=shard)
@@ -1626,26 +1367,6 @@ def status(args):
     return 0
 
 
-def prepare(args):
-    """Discover the scan, point-survey and original-LAS catalogs into control (small files only)."""
-    control = args.control.resolve()
-    control.mkdir(parents=True, exist_ok=True)
-    frame = json.loads(args.frame.read_text())
-    plan = json.loads((control / 'plan.json').read_text())
-    discover(control / 'scans')
-    from regional_arcgrid import prepare as prepare_grid_archives
-    prepare_grid_archives(control)
-    from regional_cook_points import prepare as prepare_original_cook
-    prepare_original_cook(control)
-    from regional_will_points import prepare as prepare_original_will
-    prepare_original_will(control)
-    from regional_point_catalog import discover as discover_points
-    discover_points(plan, control / 'point-surveys')
-    Journal(control / 'jobs.sqlite', plan).close()
-    print(json.dumps({'tiles': len(plan['tiles']), 'area_km2': plan['city_area_m2'] / 1e6}), flush=True)
-    return 0
-
-
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--control', type=Path, default=ROOT / 'runs/regional/control')
@@ -1688,19 +1409,12 @@ def build_parser():
     parser.add_argument('--ground', action='store_true', help='keyless ground cover in every delivered tile')
     parser.add_argument('--sparse-buildings', type=int, default=SPARSE_BUILDINGS,
                         help='tiles with at most this many mapped footprints skip the scan (default %(default)s)')
-    parser.add_argument('--scan-surfaces', choices=('ept', 'county'), default='ept',
-                        help='scan DTM/DSM from the newest USGS EPT survey (default) or county rasters')
     parser.add_argument('--nice', type=int, default=10, help='raise niceness by this much (default 10)')
     parser.add_argument('--no-wait', action='store_true', help='exit instead of pausing when the guard refuses')
     parser.add_argument('--no-adopt', action='store_true')
     parser.add_argument('--verbose', action='store_true')
-    parser.add_argument('--no-prefetch', dest='prefetch', action='store_false',
-                        help='do not fetch the next tiles\' ArcGrid members in the background')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--route-locality', action='store_true',
-                      help='rank pending tiles so tiles sharing source files run together (idempotent)')
     mode.add_argument('--status', action='store_true')
-    mode.add_argument('--prepare', action='store_true')
     mode.add_argument('--index-coverage', action='store_true')
     mode.add_argument('--clear-cache', action='store_true')
     mode.add_argument('--requeue-failed', action='store_true',
@@ -1721,16 +1435,6 @@ def main(argv=None):
         os.nice(args.nice)
     if args.status:
         return status(args)
-    if args.route_locality:
-        from regional_arcgrid import localize
-        control = args.control.resolve()
-        plan = json.loads((control / 'plan.json').read_text())
-        scans = control / 'scans' / 'catalog.json'
-        catalog = localize(json.loads(scans.read_text()), args.scratch.resolve() / 'cache') if scans.exists() else {'sources': []}
-        apply_locality_route(control, plan, plan['frame'], catalog, scan_surfaces=args.scan_surfaces)
-        return 0
-    if args.prepare:
-        return prepare(args)
     if args.requeue_failed:
         control = args.control.resolve()
         journal = Journal(control / 'jobs.sqlite', json.loads((control / 'plan.json').read_text()))

@@ -89,13 +89,6 @@ def texture_colors():
     return {block: colour for block, colour in _palette().items() if block in appearance}
 
 
-def swatch_colors():
-    """texture_colors() followed by SWATCH_BLOCKS, from the same palette: building_layer's wall swatches."""
-    colours = _palette()
-    _require(colours, SWATCH_BLOCKS)
-    return {**texture_colors(), **{block: colours[block] for block in SWATCH_BLOCKS}}
-
-
 def facade_colours():
     """{'minecraft:<block>': mean colour} for street_photos.FACADE_BLOCKS, in that order."""
     from street_photos import FACADE_BLOCKS
@@ -167,11 +160,6 @@ def choose_with_evidence(tags, surface, palette):
                    'reason': 'no supported explicit material or colour tag',
                    'material_key': material_key, 'material_value': material,
                    'colour_key': colour_key, 'colour_value': color})
-
-
-def choose(tags, surface, palette):
-    """Compatibility wrapper for callers that need only a palette block."""
-    return choose_with_evidence(tags, surface, palette)[0]
 
 
 def route(source, meta, elevation, offset, block_ids, ways=None):

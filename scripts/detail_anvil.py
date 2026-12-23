@@ -332,9 +332,3 @@ class ChunkVolume:
                 maps[key] = pack(tops[names[key]].reshape(256), bits)
 
 
-def region_of_block(x, z):
-    return x >> 9, z >> 9
-
-
-def chunk_of_block(x, z):
-    return x >> 4, z >> 4

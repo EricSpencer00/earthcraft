@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
-from regional_scans import acquire, vertical_units, SURVEY_FOOT,frozen_get,frozen_file
+from regional_scans import frozen_get, frozen_file
 from regional_generate import supported_points
 
 
@@ -66,28 +66,6 @@ class RegionalScanTests(unittest.TestCase):
                 self.assertEqual(frozen_get('https://publisher.example/scan',path),b'original survey')
             self.assertTrue(path.with_name('original.laz.receipt.json').exists())
             self.assertEqual(frozen_get('https://publisher.example/scan',path),b'original survey')
-
-    def test_horizontal_feet_do_not_imply_vertical_feet(self):
-        with self.assertRaises(ValueError):
-            vertical_units({'extent': {'spatialReference': {'wkid': 6455}}})
-        factor, _ = vertical_units({'extent': {'spatialReference': {'wkid': 6455, 'latestVcsWkid': 6360}}})
-        self.assertEqual(factor, SURVEY_FOOT)
-
-    def test_scan_gaps_and_spikes_keep_explicit_fallback(self):
-        grid = {'crs': 'EPSG:3857', 'west': 0, 'north': 0, 'size': 2}
-        pair = {'county': 'fixture', 'year': 2022, 'dtm': {}, 'dsm': {}}
-        ground = np.array([[200, np.nan], [200, 200]], np.float32)
-        surface = np.array([[210, np.nan], [3000, 190]], np.float32)
-        def fake(layer, grid, path):
-            path.write_bytes(b'observed');return ground if path.name == 'dtm.tif' else surface
-        with tempfile.TemporaryDirectory() as directory, patch('regional_scans.sample_surface', fake):
-            elevation, record = acquire(pair, grid, Path(directory), np.full((2, 2), 195))
-            np.testing.assert_array_equal(elevation, [[200, 195], [195, 195]])
-            with np.load(Path(directory)/'metric-surfaces.npz') as arrays:
-                np.testing.assert_array_equal(arrays['valid'], [[True, False], [False, False]])
-            self.assertEqual(record['valid_cells'], 1)
-            self.assertFalse(record['raw_points_acquired'])
-
 
 if __name__ == '__main__':
     unittest.main()

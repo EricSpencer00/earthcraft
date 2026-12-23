@@ -34,8 +34,8 @@ Rendered output was the same (identical chunk and block counts).
 
 - Public storage is free but "Best-effort" for free accounts; beyond a few gigabytes, use it "responsibly by
   uploading content that offers genuine value to other users"
-  ([storage limits](https://huggingface.co/docs/hub/storage-limits)). A ~42 GB public world with a dataset card
-  fits that, but HF may ask for a PRO plan if it grows a lot.
+  ([storage limits](https://huggingface.co/docs/hub/storage-limits)). The dataset is 486 GB across three shards
+  (2026-12-23), so HF may ask for a PRO plan.
 - Folders must stay under 10k files ("cannot exceed 10k files per folder"); the `world/region/<bx>/` buckets
   already do this. Recommended under 100k files per repo — keep an eye on it as the world grows.
 - `/resolve/` URLs are the "Resolvers" bucket, with the highest limits: 3,000 per 5 minutes per IP for anonymous
@@ -81,6 +81,4 @@ Rendered output was the same (identical chunk and block counts).
 - Before: the map page credited OSM, but the block viewer only linked to `NOTICE`, and nothing said "ODbL".
 - Required change (done): "Map data © OpenStreetMap contributors, available under the ODbL" on both pages,
   and an ODbL note in `NOTICE` for the world data and the cache.
-- Follow-up (HF, outside this repo): the dataset card says `license: other`. State that the world data is under
-  the ODbL 1.0 because it includes OSM data, with OSM attribution and the Minecraft disclaimer. USGS 3DEP lidar
-  is public domain, and crediting it is courtesy.
+- The main dataset card says ODbL. The cards of shards 2 and 3 still say `license: other` (#284).

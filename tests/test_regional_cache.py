@@ -142,17 +142,6 @@ class SourceCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(DiskGuardError, 'Free-space floor'):
             self.cache.admit(self.root / 'terrain' / 'x.png', 1)
 
-    def test_hooks_use_the_cache_inside_it_and_legacy_reserves_elsewhere(self):
-        rc.activate(self.cache)
-        outside = Path(self.tmp.name) / 'elsewhere' / 'file.bin'
-        with self.assertRaisesRegex(ValueError, 'reserve'):
-            rc.admit(outside, 1, legacy_reserve=1 << 62, legacy_message='reserve')
-        rc.admit(outside, 1, legacy_reserve=0)
-        put(self.root / 'terrain' / 'a.png', 90 * KiB, 10)
-        rc.admit(self.root / 'terrain' / 'b.png', 20 * KiB)
-        self.assertFalse((self.root / 'terrain' / 'a.png').exists())
-        self.assertEqual(rc.describe(self.root / 'terrain' / 'b.png'), 'cache:terrain/b.png')
-
     def test_eviction_respects_another_live_workers_pin(self):
         put(self.root / 'terrain' / 'shared.png', 80 * KiB, 10)
         other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])

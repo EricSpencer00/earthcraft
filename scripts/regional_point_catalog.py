@@ -171,16 +171,3 @@ COVERAGE_SCHEMA = 'earthcraft-point-survey-coverage-v1'
 LANES = ('lidar', 'overture')
 
 
-def upgrade_lanes(control):
-    """Per-tile upgrade lane read back from `control`/point-surveys/coverage.json: {tile id: 'lidar' | 'overture'}.
-
-    A missing, unreadable or foreign file gives {}, so every tile keeps its LQ build. An unknown lane is dropped."""
-    try:
-        report = json.loads((Path(control)/'point-surveys'/'coverage.json').read_text())
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(report, dict) or report.get('schema') != COVERAGE_SCHEMA:
-        return {}
-    tiles = report.get('tiles') if isinstance(report.get('tiles'), dict) else {}
-    return {tile_id: entry['lane'] for tile_id, entry in tiles.items()
-            if isinstance(entry, dict) and entry.get('lane') in LANES}

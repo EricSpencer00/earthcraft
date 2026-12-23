@@ -1,5 +1,3 @@
-import gzip
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -15,7 +13,6 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from metric_world import packed
 from regional_install import geometry_signature,quality_merge,baseline_is_extrusion,install,encode,records
 from region_records import sha
-from regional_store import materialized,region_bytes,region_hashes
 
 
 def chunk(palette,values,version=1,entity=False,biome='minecraft:plains'):
@@ -77,16 +74,5 @@ class RegionalDeliveryTests(unittest.TestCase):
         self.assertTrue(baseline_is_extrusion(prior))
         self.assertFalse(baseline_is_extrusion(dict(prior,point_geometry_source={'verified':True})))
         self.assertFalse(baseline_is_extrusion(dict(prior,lidar_surface_source={'verified':True})))
-
-    def test_legacy_gzip_regions_stay_readable_and_materialize_temporarily(self):
-        with tempfile.TemporaryDirectory() as directory:
-            world=Path(directory);(world/'region').mkdir();p=world/'region/r.0.0.mca'
-            raw=bytes(8192)+b'observed chunk'+bytes(20000)
-            p.with_suffix('.mca.gz').write_bytes(gzip.compress(raw,compresslevel=1,mtime=0))
-            self.assertEqual(region_bytes(p),raw)
-            self.assertEqual(region_hashes(world),{'r.0.0.mca':hashlib.sha256(raw).hexdigest()})
-            with materialized(world):self.assertEqual(p.read_bytes(),raw)
-            self.assertFalse(p.exists())
-
 
 if __name__=='__main__':unittest.main()

@@ -12,9 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import detail_points
 from ept_surfaces import fill, rasters
-from tile_jobs import Journal
-import regional_generate
-from regional_fixtures import plan_for
 
 GRID = {'west': 1000.0, 'north': 2000.0, 'size': 32, 'crs': 'EPSG:26916'}
 
@@ -124,26 +121,6 @@ class ShaMemoTests(unittest.TestCase):
             path.write_bytes(b'two!')
             self.assertEqual(sha_memo(path), sha(path))  # identity changed: hashed again
             self.assertNotEqual(sha_memo(path), first)
-
-
-class PriorityRouteTests(unittest.TestCase):
-    def test_ept_route_clears_locality_ranks_so_plan_priority_decides(self):
-        plan = plan_for(['0_0', '1_0', '2_0'])
-        with tempfile.TemporaryDirectory() as folder:
-            control = Path(folder)
-            journal = Journal(control / 'jobs.sqlite', plan)
-            journal.prioritize_tiles(['2_0', '1_0'], 'locality-v1', stages=('sources', 'geometry', 'appearance'))
-            journal.close()
-            record = regional_generate.apply_locality_route(control, plan, plan['frame'], {}, log=lambda *_: None)
-            self.assertEqual(record['route'], 'plan priority')
-            journal = Journal(control / 'jobs.sqlite', plan)
-            ranked = journal.db.execute('SELECT COUNT(*) FROM jobs WHERE route_rank IS NOT NULL').fetchone()[0]
-            first = journal.claim('sources', 'worker', now=1)
-            journal.close()
-            marker = json.loads((control / 'route-locality.json').read_text())
-        self.assertEqual(ranked, 0)
-        self.assertEqual(first['tile'], '0_0')  # highest plan priority (nearest the origin)
-        self.assertEqual((marker['version'], marker['route']), (regional_generate.ROUTE_VERSION, 'plan priority'))
 
 
 if __name__ == '__main__':
