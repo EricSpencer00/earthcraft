@@ -45,7 +45,6 @@ Last full check: 2026-12-23.
 
 | Actual | Issue |
 | --- | --- |
-| `main` has no branch protection and unattended runs merge to it. | [#288](https://github.com/EricSpencer00/earthcraft/issues/288) |
 | Finished features sit behind switches nothing turns on: `EARTHCRAFT_ATLAS_LAYOUT`, `EARTHCRAFT_WALL_COLOUR`, `EARTHCRAFT_WALL_SHADE`. | [#269](https://github.com/EricSpencer00/earthcraft/issues/269), [#157](https://github.com/EricSpencer00/earthcraft/issues/157) |
 | Large open structures become solid blocks. | [#208](https://github.com/EricSpencer00/earthcraft/issues/208) |
 
