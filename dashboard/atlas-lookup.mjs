@@ -1,9 +1,9 @@
 // Is a whole-Earth atlas tile on the dataset, and if not, why not? Reads the dataset the way
 // scripts/hf_store.py DatasetReader does: the newest shard first (EricSpencer00/earthcraft-shard-N),
 // then older ones, down to EricSpencer00/earthcraft. Public reads only; no token.
-import {locateAll} from './atlas.mjs?v=atlas-7';
+import {locate} from './atlas.mjs?v=atlas-8';
 import {frameForward} from './frame.mjs?v=frame-3';
-import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-4';
+import {CHICAGO,EARTH,EARTH_V4,EARTH_LEDGER} from './layers.mjs?v=layers-5';
 import {staleParts,lacking,isFull,lidarAt} from './atlas-versions.mjs?v=versions-2';
 
 export const HUB='https://huggingface.co',BASE_REPO='EricSpencer00/earthcraft',LEDGER=EARTH_LEDGER;
@@ -24,10 +24,10 @@ export function locateInFrame(lon,lat){
   return {frame:true,id:'chicago-frame',root:FRAME_ROOT,x,z,tile:{tx,tz,id:`${tx}_${tz}`}};
 }
 
-// v4 (issue #157): a page's tiles in batch zips EARTH_V4/bBBBB/cCCCC/part-NNNNN.zip, listed by index.json
+// v4 (issue #157): a page's tiles in batch zips EARTH_V4/xPX/zPZ/part-NNNNN.zip, listed by index.json
 // (scripts/atlas_pack.py). v4Folder maps a v3 tile folder to its v4 page root and tile, or null.
 export const V4_INDEX_SCHEMA='earthcraft-atlas-v4-index-1';
-const V3_TILE=new RegExp(`^${EARTH.replace(/[/.]/g,'\\$&')}/(b\\d{4}/c\\d{4})/(-?\\d+_-?\\d+)$`),V4_PART=/^part-\d{5}\.zip$/;
+const V3_TILE=new RegExp(`^${EARTH.replace(/[/.]/g,'\\$&')}/(x-?\\d{1,4}/z-?\\d{1,4})/(-?\\d+_-?\\d+)$`),V4_PART=/^part-\d{5}\.zip$/;
 export function v4Folder(folder){
   const m=V3_TILE.exec(String(folder));
   return m?{root:`${EARTH_V4}/${m[1]}`,tile:m[2]}:null;
@@ -144,11 +144,9 @@ export async function lookupTile(lon,lat,reader=atlasReader()){
     const repo=await reader.tileRepo(`${frame.root}/${frame.tile.id}`);
     if(repo)return {status:'published',located:frame,repo,href:viewerHref(repo,frame)};
   }
-  const pages=locateAll(lon,lat);
-  if(pages[0].polar)return {status:'deferred',located:pages[0],reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
-  // Near a page edge the same ground is a tile of each page whose halo reaches it: a published copy answers.
-  const repos=await Promise.all(pages.map(page=>reader.tileRepo(`${page.root}/${page.tile.id}`)));
-  const at=Math.max(0,repos.findIndex(Boolean)),located=pages[at],repo=repos[at],folder=`${located.root}/${located.tile.id}`;
+  const located=locate(lon,lat);
+  if(located.polar)return {status:'deferred',located,reason:'Beyond 85° latitude the terrain source stops, so these pages wait.'};
+  const folder=`${located.root}/${located.tile.id}`,repo=await reader.tileRepo(folder);
   const [ledger,plan]=await Promise.all([reader.json(LEDGER),reader.json(`${located.root}/plan.json`)]);
   const entry=ledger?.data?.pages?.[located.id],stalePlan=Boolean(plan)&&staleParts(plan.data).length>0;
   if(repo){

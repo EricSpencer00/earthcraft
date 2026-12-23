@@ -1,37 +1,31 @@
 """Generate the whole Earth one atlas page at a time with the regional generator.
 
-The atlas (global_projection.py, earthcraft-atlas-v1) splits the planet into ~16 km pages, each
-with its own transverse Mercator chart and page-local block coordinates. This tool turns one
-page into a regional plan the unchanged generator builds in its LQ lane:
+The planet is one grid (global_projection.py): a tile is 512 blocks and its name is its place in the one
+save, so tile <tx>_<tz> is region r.<tx>.<tz> at block (512 tx, 512 tz). A page is 32 x 32 tiles, a unit of
+work with no frame of its own. This tool turns one page into a regional plan the unchanged generator builds
+in its LQ lane:
 
-  frame     the page chart; west/north at the page's generation envelope; y = metres above sea
-            level on every page (vertical offset 0), 1 block = 1 m, Minecraft's whole y -2032..2031;
-            a page with higher ground goes up a layer (layer_for): same save, y = metres - 2048 k
-  tiles     512 m tiles of the envelope grid that touch the page's own area (its halo belongs to
-            its neighbours) and hold land; all-sea tiles and open-ocean pages are not built: the
-            save's flat generator is sea up to y 0, so Minecraft colours them in
+  frame     the grid itself; y = metres above sea level on every page (vertical offset 0), Minecraft's whole
+            y -2032..2031; a page with higher ground goes up a layer (layer_for): same save, y = metres - 2048 k
+  tiles     the page's 512-block tiles that hold land of its lobe; all-sea tiles and open-ocean pages are not
+            built: the save's flat generator is sea up to y 0, so Minecraft colours them in
   water     sea and lake volumes in built tiles from coastline polygons and bathymetry (atlas_water.py)
   indexes   one way index cropped from Overture Maps (overture_ways.py), local to the run
-  root      tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/ on the dataset, never tiles/v2
+  root      tiles/atlas/v3/ec2/xPX/zPZ/<tx>_<tz>/ on the dataset, never tiles/v2
   archive   off by default: with EARTHCRAFT_ATLAS_LAYOUT=v4 a finished page's tiles are also packed into
-            batch zips tiles/atlas/v4/ec1/bBBBB/cCCCC/part-NNNNN.zip of about 20 tiles each, listed by
+            batch zips tiles/atlas/v4/ec2/xPX/zPZ/part-NNNNN.zip of about 20 tiles each, listed by
             index.json beside them (atlas_pack.py, issue #157); readers stay on v3
 
-Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v3/ec1/ledger.json on the
+Pages are taken in rings around configs/atlas-seeds.json. tiles/atlas/v3/ec2/ledger.json on the
 dataset records each finished, empty or deferred page, so any runner resumes where the last
 stopped; a page's plan and index are published beside its tiles and reused, not rebuilt.
 
   atlas_page.py page --lonlat LON LAT                    the page and its manifest
   atlas_page.py next [--count N]                         the next pages to build
-  atlas_page.py plan --page ec1/b0865/c0309 --out DIR    plan one page locally (no upload)
-  atlas_page.py prepare --page ec1/b0865/c0309           plan and index one page and publish them
+  atlas_page.py plan --page ec2/x-1133/z-605 --out DIR    plan one page locally (no upload)
+  atlas_page.py prepare --page ec2/x-1133/z-605           plan and index one page and publish them
   atlas_page.py run --budget-minutes 50                  build pages until the budget is spent
-  atlas_page.py archive --page ec1/b0865/c0309           publish a finished page's v4 parts and index
-
-Placement: every page also records save_offset_blocks, a fixed position for page (b, c) in one
-Minecraft save. Pages sit on an 18,432-block (36-region) grid: x from the column's offset from
-the band's middle column, z from the band's offset from the equator band. The whole Earth fits
-inside the +/-29,999,984-block world border.
+  atlas_page.py archive --page ec2/x-1133/z-605           publish a finished page's v4 parts and index
 """
 import argparse
 from contextlib import closing
@@ -41,6 +35,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sqlite3
@@ -50,9 +45,6 @@ import time
 import zlib
 
 import numpy as np
-from pyproj import Transformer
-from shapely.geometry import box
-from shapely.ops import transform
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_canopy  # noqa: E402
@@ -78,10 +70,7 @@ PAGE_SKIP = 'skip.json'
 LEDGER_SCHEMA = 'earthcraft-atlas-ledger-v1'
 PLAN_SCHEMA = 'earthcraft-atlas-page-plan-v1'
 SEEDS = ROOT / 'configs' / 'atlas-seeds.json'
-TILE_M = 512
-STRIDE_TILES = 36
-STRIDE_BLOCKS = STRIDE_TILES * TILE_M
-WORLD_LIMIT = 29_999_984
+TILE_M = atlas.TILE_M
 DIMENSION_MIN_Y = -2032   # Minecraft's whole vertical range at 1 block = 1 m: y -2032 .. 2031
 DIMENSION_HEIGHT = 4064
 SEA_LEVEL_Y = 0           # one global datum: y = metres above mean sea level, on every page
@@ -110,7 +99,7 @@ JOURNAL = 'journal/jobs.sqlite'  # a paused page's job journal, under its page r
 # Only one batch (BATCH_ARCHIVE_CAP bytes at most) is staged locally at a time; the page is never staged whole.
 LAYOUT_ENV = 'EARTHCRAFT_ATLAS_LAYOUT'
 LAYOUTS = ('v3', 'v4')
-ATLAS_V4_ROOT = 'tiles/atlas/v4/ec1'
+ATLAS_V4_ROOT = layers.EARTH_V4
 PAGE_INDEX = 'index.json'
 PAGE_INDEX_CAP = 4 * 2**20          # bytes the page index may hold (~1,000 tile names)
 PAGE_ARCHIVE_CAP = 4 * 2**30        # bytes of v3 tiles one page may read back in total (read bound only)
@@ -128,33 +117,22 @@ def utc_now():
 # Pages
 
 
+PAGE_ID = re.compile(r'(?:ec2/)?x(-?\d{1,4})/z(-?\d{1,4})')
+
+
 def parse_page(text):
-    """'ec1/b0865/c0309', 'b0865/c0309' or '865,309' -> PageAddress."""
-    text = str(text).strip()
-    if ',' in text:
-        band, column = (int(part) for part in text.split(','))
-    else:
-        pieces = [p for p in text.split('/') if p and p != 'ec1']
-        if len(pieces) != 2 or pieces[0][0] != 'b' or pieces[1][0] != 'c':
-            raise ValueError(f'Page must look like ec1/bBBBB/cCCCC, not {text!r}')
-        band, column = int(pieces[0][1:]), int(pieces[1][1:])
-    if not 0 <= band < atlas.BAND_COUNT or not 0 <= column < atlas.columns_in_band(band):
-        raise ValueError(f'Page outside the atlas: {text!r}')
-    return atlas.PageAddress(band, column)
+    """'ec2/x-1133/z-605' or 'x-1133/z-605' -> PageAddress."""
+    match = PAGE_ID.fullmatch(str(text).strip())
+    if not match:
+        raise ValueError(f'Page must look like ec2/x-1133/z-605, not {text!r}')
+    address = atlas.PageAddress(int(match[1]), int(match[2]))
+    if not atlas.page_exists(address):
+        raise ValueError(f'Page outside the grid: {text!r}')
+    return address
 
 
 def page_root(address):
-    return f'{ATLAS_ROOT}/b{address.band:04d}/c{address.column:04d}'
-
-
-def save_offset(address):
-    """Fixed block position of the page's frame origin in one save (see module docstring)."""
-    columns = atlas.columns_in_band(address.band)
-    x = (address.column - columns // 2) * STRIDE_BLOCKS
-    z = (atlas.BAND_COUNT // 2 - 1 - address.band) * STRIDE_BLOCKS
-    if abs(x) + STRIDE_BLOCKS >= WORLD_LIMIT or abs(z) + STRIDE_BLOCKS >= WORLD_LIMIT:
-        raise ValueError('Page placement outside the Minecraft world border')
-    return [x, z]
+    return f'{ATLAS_ROOT}/x{address.x}/z{address.z}'
 
 
 def load_seeds(path=SEEDS):
@@ -164,30 +142,21 @@ def load_seeds(path=SEEDS):
     return [(seed['id'], float(seed['lonlat'][0]), float(seed['lonlat'][1])) for seed in seeds]
 
 
-def _band_center_lat(band):
-    return atlas.band_latitudes(band)[1]
-
-
 def ring(lon, lat, k):
-    """Pages at Chebyshev distance k (in bands, and in columns of each band) from (lon, lat)."""
+    """Pages of the grid at Chebyshev distance k from (lon, lat)'s page."""
     origin = atlas.address_for(lon, lat)
-    for band in range(origin.band - k, origin.band + k + 1):
-        if not 0 <= band < atlas.BAND_COUNT:
-            continue
-        columns = atlas.columns_in_band(band)
-        center = atlas.address_for(lon, _band_center_lat(band)).column
-        edge = abs(band - origin.band) == k
-        for offset in (range(-k, k + 1) if edge else (-k, k)):
-            if 2 * k + 1 > columns and abs(offset) > columns // 2:
-                continue
-            yield atlas.PageAddress(band, (center + offset) % columns)
+    for dz in range(-k, k + 1):
+        for dx in (range(-k, k + 1) if abs(dz) == k else (-k, k)):
+            address = atlas.PageAddress(origin.x + dx, origin.z + dz)
+            if atlas.page_exists(address):
+                yield address
 
 
 def page_order(seeds, *, max_ring=None):
     """Every page once: ring 0 of each seed, then ring 1 of each seed, and so on."""
     seen = set()
-    limit = max_ring if max_ring is not None else atlas.BAND_COUNT + max(
-        atlas.columns_in_band(b) for b in range(atlas.BAND_COUNT))
+    corners = [edge for _, _, rectangle in atlas.LOBES.values() for edge in rectangle]
+    limit = max_ring if max_ring is not None else max(corners) - min(corners)
     for k in range(limit + 1):
         for _, lon, lat in seeds:
             for address in ring(lon, lat, k):
@@ -272,28 +241,20 @@ def next_pages(ledger, seeds, count=1, breadth=None):
 # Terrain sample and plan
 
 
-def sample_tiles(address, frame, candidates, cache, source=atlas_terrain.DEFAULT):
-    """{tile id: (min, max)} of the plan's terrain (Terrarium by default) on a SAMPLES_PER_TILE grid in each tile."""
-    inverse = Transformer.from_crs(frame['crs'], 4326, always_xy=True)
-    step = TILE_M / SAMPLES_PER_TILE
-    offsets = (np.arange(SAMPLES_PER_TILE) + 0.5) * step
-    xs, ys, owners = [], [], []
-    for tile in candidates:
-        gx, gy = np.meshgrid(tile['west'] + offsets, tile['north'] - offsets)
-        xs.append(gx.ravel())
-        ys.append(gy.ravel())
-        owners.extend([tile['id']] * gx.size)
-    lon, lat = inverse.transform(np.concatenate(xs), np.concatenate(ys))
-    lon, lat = np.asarray(lon), np.asarray(lat)
-    values = atlas_terrain.sample(lon, lat, TERRAIN_ZOOM, cache, source=source)
+def sample_points(tiles):
+    """(lon, lat, owned) of a SAMPLES_PER_TILE grid in each tile, one row a tile."""
+    offsets = (np.arange(SAMPLES_PER_TILE) + 0.5) * TILE_M / SAMPLES_PER_TILE
+    dx, dz = (axis.ravel() for axis in np.meshgrid(offsets, offsets))
+    return atlas.place_at(np.array([[tile['tx'] * TILE_M] for tile in tiles]) + dx,
+                          np.array([[tile['tz'] * TILE_M] for tile in tiles]) + dz)
+
+
+def sample_tiles(lon, lat, candidates, cache, source=atlas_terrain.DEFAULT):
+    """{tile id: (min, max)} of the plan's terrain (Terrarium by default) at sample_points."""
+    values = atlas_terrain.sample(lon.ravel(), lat.ravel(), TERRAIN_ZOOM, cache, source=source).reshape(lon.shape)
     if not np.isfinite(values).all():
         raise ValueError('Missing terrain samples')
-    result = {}
-    owners = np.asarray(owners)
-    for tile in candidates:
-        chosen = values[owners == tile['id']]
-        result[tile['id']] = (float(chosen.min()), float(chosen.max()))
-    return result
+    return {tile['id']: (float(row.min()), float(row.max())) for tile, row in zip(candidates, values)}
 
 
 def plan_page(address, cache, *, seed=None):
@@ -302,29 +263,28 @@ def plan_page(address, cache, *, seed=None):
     bounds = manifest['geographic_bounds']
     if max(abs(bounds['south']), abs(bounds['north'])) > WEB_MERCATOR_LIMIT:
         return None, {'state': 'deferred', 'reason': 'polar page: the terrain source stops at 85 degrees'}
+    if atlas.crosses_antimeridian(bounds):
+        return None, {'state': 'deferred', 'reason': 'page across 180 degrees: sources are read by longitude window'}
     envelope = manifest['generation']['envelope']
-    crs = manifest['projection']['wkt']
-    if envelope['east'] - envelope['west'] > STRIDE_BLOCKS or envelope['north'] - envelope['south'] > STRIDE_BLOCKS:
-        raise ValueError('Page envelope exceeds its save stride')
-    frame = {'crs': crs, 'west': envelope['west'], 'north': envelope['north'], 'vertical_offset_m': SEA_LEVEL_Y,
+    frame = {'crs': manifest['projection']['crs'], 'west': 0, 'north': 0, 'vertical_offset_m': SEA_LEVEL_Y,
              'dimension_min_y': DIMENSION_MIN_Y, 'dimension_height': DIMENSION_HEIGHT, 'atlas_page': address.id,
              'unbuilt_fill': atlas_water.OCEAN_FILL, 'layer': 0, 'dimension': layer_dimension(0)}
-    project = Transformer.from_crs(4326, crs, always_xy=True)
-    owned = transform(project.transform, box(bounds['west'], bounds['south'], bounds['east'], bounds['north'])
-                      .segmentize(0.01))
-    columns = math.ceil((envelope['east'] - envelope['west']) / TILE_M)
-    rows = math.ceil((envelope['north'] - envelope['south']) / TILE_M)
     candidates = []
-    for tz in range(rows):
-        for tx in range(columns):
-            west, north = envelope['west'] + tx * TILE_M, envelope['north'] - tz * TILE_M
-            area = owned.intersection(box(west, north - TILE_M, west + TILE_M, north)).area
-            if area > 0:
-                candidates.append({'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': west, 'north': north,
-                                   'size': TILE_M, 'city_area_m2': area,
-                                   'source_bounds': [west - 32, north - TILE_M - 32, west + TILE_M + 32, north + 32],
-                                   'world_offset_xz': [tx * TILE_M, tz * TILE_M]})
-    elevations = sample_tiles(address, frame, candidates, cache)
+    for tz in range(address.z * atlas.PAGE_TILES, (address.z + 1) * atlas.PAGE_TILES):
+        for tx in range(address.x * atlas.PAGE_TILES, (address.x + 1) * atlas.PAGE_TILES):
+            west, north = tx * TILE_M, -tz * TILE_M
+            candidates.append({'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': west, 'north': north, 'size': TILE_M,
+                               'source_bounds': [west - 32, north - TILE_M - 32, west + TILE_M + 32, north + 32],
+                               'world_offset_xz': [tx * TILE_M, tz * TILE_M]})
+    lon, lat, owned = sample_points(candidates)
+    # On a cut, a tile is built where its lobe has ground; the far side is the other lobe's tile.
+    mine = owned.any(axis=1)
+    for tile, share in zip(candidates, owned.mean(axis=1)):
+        tile['city_area_m2'] = float(share) * TILE_M ** 2
+    candidates = [tile for tile, keep in zip(candidates, mine) if keep]
+    if not candidates:
+        return None, {'state': 'empty', 'reason': 'no ground of this lobe'}
+    elevations = sample_tiles(lon[mine], lat[mine], candidates, cache)
     # Sea level is y 0 and the save's flat generator is sea up to y 0 (atlas_water.ocean_layers), so a
     # tile that is all sea costs nothing: it is not built or stored, Minecraft colours it in.
     tiles = [tile for tile in candidates if elevations[tile['id']][1] > SEA_M]
@@ -343,22 +303,19 @@ def plan_page(address, cache, *, seed=None):
         frame.update(vertical_offset_m=SEA_LEVEL_Y - layer * LAYER_STEP_M, layer=layer,
                      dimension=layer_dimension(layer), unbuilt_fill=None)
     if seed is not None and atlas.address_for(*seed) == address:
-        focus = atlas.page_coordinates(seed[0], seed[1], address)
-        fx, fz = focus['x'], focus['z']
+        fx, fz = atlas.block_at(*seed)
     else:
-        fx = fz = None
+        fx, fz = (address.x + 0.5) * atlas.PAGE_M, (address.z + 0.5) * atlas.PAGE_M
     for tile in tiles:
         cx, cz = tile['tx'] * TILE_M + TILE_M / 2, tile['tz'] * TILE_M + TILE_M / 2
-        if fx is None:
-            fx, fz = (envelope['east'] - envelope['west']) / 2, (envelope['north'] - envelope['south']) / 2
         tile['priority'] = (cx - fx) ** 2 + (cz - fz) ** 2
         tile['sampled_elevation_m'] = list(elevations[tile['id']])
     tiles.sort(key=lambda tile: (tile['priority'], tile['id']))
     plan = {'schema': PLAN_SCHEMA, 'schema_version': 1,
             'scope': f'Atlas page {address.id}: tiles of the page area with land; all-sea tiles are generated '
-                     'by Minecraft at sea level; the halo belongs to neighbouring pages',
+                     'by Minecraft at sea level',
             'frame': frame, 'tile_size_m': TILE_M, 'source_halo_m': 32, 'tiles': tiles,
-            'city_area_m2': owned.area, 'tiled_area_m2': len(tiles) * TILE_M ** 2,
+            'city_area_m2': sum(tile['city_area_m2'] for tile in candidates), 'tiled_area_m2': len(tiles) * TILE_M ** 2,
             # No footprint index: the way index already holds Overture's buildings theme with its heights
             # (regional_generate.building_provenance); the LQ footprint supplement would duplicate them.
             'tile_prefix': page_root(address), 'indexes': {'ways': [WAY_INDEX], 'footprints': None},
@@ -366,10 +323,9 @@ def plan_page(address, cache, *, seed=None):
             'canopy': atlas_canopy.VERSION, 'colour': atlas_colour.VERSION, 'sea_level_y': frame['vertical_offset_m'],
             'layer': {'index': layer, 'dimension': frame['dimension'], 'save_dir': layer_save_dir(layer),
                       'step_m': LAYER_STEP_M},
-            'max_sampled_local_scale_error_ppm': manifest['projection']['maximum_sampled_scale_error_ppm'],
-            'atlas': {'page_id': address.id, 'band': address.band, 'column': address.column,
-                      'geographic_bounds': bounds, 'envelope': envelope, 'save_offset_blocks': save_offset(address),
-                      'save_stride_blocks': STRIDE_BLOCKS, 'proj_version': manifest['proj_version'],
+            'atlas': {'page_id': address.id, 'x': address.x, 'z': address.z, 'lobe': manifest['lobe'],
+                      'blocks_per_metre': manifest['projection']['blocks_per_metre'],
+                      'geographic_bounds': bounds, 'envelope': envelope, 'proj_version': manifest['proj_version'],
                       'terrain_sample': {'source': atlas_terrain.LABELS[atlas_terrain.DEFAULT], 'zoom': TERRAIN_ZOOM,
                                          'samples_per_tile': SAMPLES_PER_TILE ** 2, 'range_m': [low, high],
                                          'sea_threshold_m': SEA_M,
@@ -380,12 +336,13 @@ def plan_page(address, cache, *, seed=None):
 
 
 def way_window(plan):
-    """WGS84 box around the page's generation envelope (plus the tile halo) for the way crop."""
+    """WGS84 box around the page's square (plus the tile halo) for the way crop."""
     envelope = plan['atlas']['envelope']
-    inverse = Transformer.from_crs(plan['frame']['crs'], 4326, always_xy=True)
-    shape = transform(inverse.transform, box(envelope['west'] - 64, envelope['south'] - 64,
-                                             envelope['east'] + 64, envelope['north'] + 64).segmentize(500))
-    return list(shape.bounds)
+    x, z = np.meshgrid(np.linspace(envelope['west'] - 64, envelope['east'] + 64, 35),
+                       np.linspace(-envelope['north'] - 64, -envelope['south'] + 64, 35))
+    from pyproj import Transformer
+    lon, lat = Transformer.from_crs(plan['frame']['crs'], 4326, always_xy=True).transform(x, -z)
+    return [float(lon.min()), float(lat.min()), float(lon.max()), float(lat.max())]
 
 
 # --------------------------------------------------------------------------
@@ -648,7 +605,7 @@ def restore_journal(address, control, plan, *, dataset, log=print):
 # With EARTHCRAFT_ATLAS_LAYOUT=v4, a finished page's published v3 tiles are read back (each file checked
 # against its tile.json hash) and split into batches of at most BATCH_ARCHIVE_TILES tiles and
 # BATCH_ARCHIVE_CAP bytes. Each batch is written to capped scratch as one stored zip, verified member by
-# member, published as tiles/atlas/v4/ec1/bBBBB/cCCCC/part-NNNNN.zip, and deleted locally before the next
+# member, published as tiles/atlas/v4/ec2/xPX/zPZ/part-NNNNN.zip, and deleted locally before the next
 # batch is read. index.json, listing which tiles each part holds, is published last, so a page without an
 # index is unfinished. The v3 tiles stay where they are and remain what readers use. Unset (or v3), nothing
 # here runs and the published path is unchanged.
@@ -663,7 +620,7 @@ def atlas_layout(environ=None):
 
 
 def page_archive_root(address):
-    return f'{ATLAS_V4_ROOT}/b{address.band:04d}/c{address.column:04d}'
+    return f'{ATLAS_V4_ROOT}/x{address.x}/z{address.z}'
 
 
 def page_archive_path(address):
@@ -1400,7 +1357,7 @@ def main(argv=None):
     if args.command == 'page':
         address = atlas.address_for(*args.lonlat)
         manifest = atlas.page_manifest(address)
-        print(json.dumps({'page': address.id, 'root': page_root(address), 'save_offset_blocks': save_offset(address),
+        print(json.dumps({'page': address.id, 'root': page_root(address), 'lobe': manifest['lobe'],
                           'geographic_bounds': manifest['geographic_bounds'],
                           'envelope': manifest['generation']['envelope']}, indent=1))
         return 0

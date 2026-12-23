@@ -1,13 +1,13 @@
 // Public metadata only: the publication feed and the atlas page ledger.
 // Publications go to the newest dataset shard (scripts/hf_store.py).
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-13';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-14';
 import {archiveFetch} from './atlas-range.mjs';
-import {EARTH,COMMIT} from './layers.mjs?v=layers-4';
+import {EARTH,COMMIT} from './layers.mjs?v=layers-5';
 export const REPO='EricSpencer00/earthcraft';
 export const HUB='https://huggingface.co';
 const TILE=/^-?\d{1,6}_-?\d{1,6}$/;
 const SHA=/^[a-f0-9]{40}$/;
-const PAGE=/^ec1\/b\d{4}\/c\d{4}$/;
+const PAGE=/^ec2\/x-?\d{1,4}\/z-?\d{1,4}$/;
 const root=repo=>`${HUB}/datasets/${repo}`;
 export const feedUrl=repo=>`${HUB}/api/datasets/${repo}/commits/main?limit=100`;
 export const STALL_MS=90*60000;
@@ -54,7 +54,7 @@ export function activePage(ledger){
 }
 
 export function tileSource(manifest,batch,tile=batch.tiles[0],{repo=REPO,folder=`${batch.root}/${tile}`}={}){
-  const atlasFolder=folder.endsWith(`/${tile}`)&&PAGE.test('ec1/'+folder.slice(`${EARTH}/`.length,-tile.length-1))&&folder.startsWith(`${EARTH}/`);
+  const atlasFolder=folder.endsWith(`/${tile}`)&&PAGE.test('ec2/'+folder.slice(`${EARTH}/`.length,-tile.length-1))&&folder.startsWith(`${EARTH}/`);
   if(!SHA.test(batch.revision)||!TILE.test(tile)||!batch.tiles.includes(tile)||!atlasFolder)throw Error('Invalid tile publication.');
   const [x,z]=tile.split('_').map(Number);
   if(manifest?.schema!=='earthcraft.generated-tile.v2'||manifest.tile!==tile||manifest.region?.x!==x||manifest.region?.z!==z)throw Error('The tile manifest does not match this publication.');
@@ -112,7 +112,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=area-4');
+        preview??=await import('./cell-preview.mjs?v=area-5');
         if(generation!==drawGeneration)return;
         // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
         const [rx,rz]=source.tile.split('_');

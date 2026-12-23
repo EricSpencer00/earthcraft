@@ -1,28 +1,42 @@
-// dashboard/atlas.mjs against pyproj (tests/fixtures/atlas/points.json, from tests/atlas_fixture.py).
+// dashboard/atlas.mjs against global_projection.py (tests/fixtures/atlas/points.json, from tests/atlas_fixture.py).
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BAND_COUNT,addressFor,locate,pageBounds,pageEnvelope,pageId,pageRoot} from '../dashboard/atlas.mjs';
+import {CUTS,LOBES,blockAt,lobeOf,locate,pageBounds,pageId,pageRing,parsePage,placeAt} from '../dashboard/atlas.mjs';
 
 const fixture=JSON.parse(readFileSync(new URL('./fixtures/atlas/points.json',import.meta.url)));
-assert.equal(BAND_COUNT,fixture.band_count);
-let worstBlock=0,worstDegree=0;
-for(const point of fixture.points){
-  const [lon,lat]=point.lonlat,address=addressFor(lon,lat),label=point.name;
-  assert.deepEqual(address,{band:point.band,column:point.column},label);
-  assert.equal(pageId(address),point.page,label);
-  assert.equal(pageRoot(address),point.root,label);
-  const bounds=pageBounds(address);
-  for(const key of Object.keys(point.bounds))worstDegree=Math.max(worstDegree,Math.abs(bounds[key]-point.bounds[key]));
-  assert.deepEqual(pageEnvelope(address),point.envelope,label);
-  const found=locate(lon,lat);
-  worstBlock=Math.max(worstBlock,Math.abs(found.x-point.x),Math.abs(found.z-point.z));
-  assert.equal(found.tile.id,point.tile,label);
+assert.deepEqual(CUTS,fixture.grid.cuts);
+for(const [name,[projection,origin,pages]] of Object.entries(fixture.grid.lobes)){
+  assert.deepEqual([LOBES[name].origin,LOBES[name].pages],[origin,pages],name);
+  for(const [,key,value] of projection.matchAll(/\+(\w+)=(\S+)/g))if(key!=='k')assert.equal(String(LOBES[name][key]),value,`${name} ${key}`);
 }
-assert.ok(worstDegree<1e-9,`page bounds within 1e-9 degrees (worst ${worstDegree})`);
-assert.ok(worstBlock<1e-3,`page-local X/Z within a millimetre (worst ${worstBlock} m)`);
+let worst=0,back=0;
+for(const point of fixture.points){
+  const [lon,lat]=point.lonlat,found=locate(lon,lat),label=point.name;
+  assert.equal(lobeOf(lon,lat),point.lobe,label);
+  assert.deepEqual([found.id,found.root,found.tile.id],[point.page,point.root,point.tile],label);
+  worst=Math.max(worst,Math.abs(found.x-point.x),Math.abs(found.z-point.z));
+  const [lon2,lat2]=placeAt(found.x,found.z);
+  back=Math.max(back,Math.abs(lat2-lat)*111320,Math.abs(((lon2-lon+540)%360)-180)*111320*Math.cos(lat*Math.PI/180));
+}
+assert.ok(worst<1e-3,`blocks within a millimetre of PROJ (worst ${worst} m)`);
+assert.ok(back<1e-3,`round trip within a millimetre (worst ${back} m)`);
+// Two metres across a page edge is two blocks, in every direction.
+for(const [lon,lat] of [[-99.145,19.436],[-.1276,51.5072],[139.6917,35.6895],[151.2093,-33.8688]]){
+  const {page}=locate(lon,lat);
+  for(const [x,z,dx,dz] of [[0,.5,1,0],[1,.5,1,0],[.5,0,0,1],[.5,1,0,1]]){
+    const at=[(page.x+x)*16384,(page.z+z)*16384],a=placeAt(at[0]-dx,at[1]-dz),b=placeAt(at[0]+dx,at[1]+dz);
+    assert.notEqual(locate(...a).id,locate(...b).id);
+    const p=blockAt(...a),q=blockAt(...b);
+    assert.ok(Math.abs(Math.hypot(q[0]-p[0],q[1]-p[1])-2)<1e-3);
+  }
+}
+assert.deepEqual(parsePage('ec2/x-1015/z-461'),{x:-1015,z:-461});
+for(const bad of ['ec1/b0741/c0518','ec2/x-01/z4','ec2/x-0/z4','ec2/x1800/z0','ec2/x1/z2/3'])assert.equal(parsePage(bad),null,bad);
+const mexico=locate(-99.145,19.436),b=pageBounds(mexico.page);
+assert.equal(pageId(mexico.page),mexico.id);
+assert.ok(b.west<-99.145&&b.east>-99.145&&b.south<19.436&&b.north>19.436&&pageRing(mexico.page).length===5);
 assert.equal(locate(0,89.99).polar,true);
-assert.equal(locate(15.6356,86).polar,true);
 assert.equal(locate(-122.4194,37.7749).polar,false);
 assert.throws(()=>locate(0,91));
 assert.throws(()=>locate(Number.NaN,0));
-console.log(`atlas addressing passed (${fixture.points.length} points; worst ${worstBlock.toExponential(1)} m, ${worstDegree.toExponential(1)} deg)`);
+console.log(`grid passed (${fixture.points.length} points; worst ${worst.toExponential(1)} m, round trip ${back.toExponential(1)} m)`);

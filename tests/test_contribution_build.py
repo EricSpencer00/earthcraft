@@ -10,7 +10,7 @@ from unittest import mock
 
 import contribution_build as cb
 
-PAGE, ROOT = 'ec1/b0600/c1472', 'tiles/atlas/v3/ec1/b0600/c1472'
+PAGE, ROOT = 'ec2/x122/z310', 'tiles/atlas/v3/ec2/x122/z310'
 
 
 class FakeHub:

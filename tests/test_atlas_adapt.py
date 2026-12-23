@@ -1,0 +1,188 @@
+"""Moving published per-page tiles into the grid: every column lands on its own ground, with no step at a page edge."""
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zlib
+
+import nbtlib as n
+import numpy as np
+from pyproj import Transformer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import atlas_adapt  # noqa: E402
+import atlas_page  # noqa: E402
+import global_projection as grid  # noqa: E402
+import regional_tiles  # noqa: E402
+from detail_anvil import decode_states, encode_region, encode_states  # noqa: E402
+from region_pack import pack, unpack  # noqa: E402
+from region_records import records  # noqa: E402
+
+LON, LAT = -99.04679376083189, 19.42   # a page edge of the archive, in Mexico City
+BLOCKS = ('white', 'gray', 'red', 'blue')
+
+
+def ground(lon, lat):
+    """A pattern fixed to the Earth: (height, block) at a place. 40 m squares and a slope."""
+    x, z = (np.asarray(lon) - LON) * 105000, (np.asarray(lat) - LAT) * 110700
+    return (30 + np.floor(x / 25) + np.floor(z / 40)).astype(int), (np.floor(x / 40) + 2 * np.floor(z / 40)).astype(int) % 4
+
+
+class Archive:
+    """Two neighbouring per-page frames whose tiles show ground()."""
+
+    def __init__(self, layers=(0, 0), leave_out=()):
+        self.files, self.pages = {}, []
+        for index, (west, east) in enumerate(((LON - 0.156, LON), (LON, LON + 0.156))):
+            crs = f'+proj=tmerc +lat_0=19.4023 +lon_0={(west + east) / 2} +datum=WGS84 +units=m +no_defs'
+            root = f'tiles/atlas/v3/ec1/b0741/c{518 + index:04d}'
+            to_page = Transformer.from_crs(4326, crs, always_xy=True)
+            x, y = to_page.transform(LON, LAT)
+            tx, tz = int((x + 8960) // 512), int((8960 - y) // 512)
+            ids = [f'{a}_{b}' for a in range(tx - 2, tx + 3) for b in range(tz - 2, tz + 3)]
+            plan = {'frame': {'crs': crs, 'west': -8960, 'north': 8960, 'layer': layers[index]},
+                    'tiles': [{'id': t} for t in ids],
+                    'atlas': {'geographic_bounds': {'west': west, 'east': east, 'south': 19.328, 'north': 19.4763,
+                                                    'center_latitude': 19.4023},
+                              'envelope': {'west': -8960, 'east': 8960, 'south': -8704, 'north': 8960}}}
+            published = [t for t in ids if (index, t) not in leave_out]
+            self.pages.append(atlas_adapt.SourcePage(root, plan, lambda published=published: published))
+            self.plans = getattr(self, 'plans', []) + [(root, plan, layers[index])]
+
+    def read(self, path):
+        if path not in self.files:
+            root, plan, layer = next(p for p in self.plans if path.startswith(p[0] + '/'))
+            self.build(root, plan, layer, path[len(root) + 1:].split('/')[0])
+        return self.files[path]
+
+    def build(self, root, plan, layer, tile):
+        tx, tz = map(int, tile.split('_'))
+        inverse = Transformer.from_crs(plan['frame']['crs'], 4326, always_xy=True)
+        x, z = np.meshgrid(tx * 512 + np.arange(512) + 0.5, tz * 512 + np.arange(512) + 0.5)
+        height, colour = ground(*inverse.transform(x - 8960, 8960 - z))
+        height = height - 2048 * layer
+        chunks = {}
+        for cz in range(32):
+            for cx in range(32):
+                top, block = (a[cz * 16:cz * 16 + 16, cx * 16:cx * 16 + 16] for a in (height, colour))
+                low = int(top.min() - 3) >> 4
+                volume = np.full((((int(top.max()) >> 4) - low + 1) * 16, 16, 16), 'minecraft:air', object)
+                y = np.arange(len(volume))[:, None, None] + low * 16
+                volume[(y <= top) & (y > top - 3)] = 'minecraft:stone'
+                zz, xx = np.mgrid[:16, :16]
+                volume[top - low * 16, zz, xx] = np.array([f'minecraft:{b}_concrete' for b in BLOCKS], object)[block]
+                sections = [n.Compound({'Y': n.Byte(low + i), 'block_states': encode_states(volume[i * 16:i * 16 + 16]),
+                                        'biomes': n.Compound({'palette': n.List[n.String](['minecraft:plains'])})})
+                            for i in range(len(volume) // 16)]
+                at = (tx * 32 + cx, tz * 32 + cz)
+                chunks[at] = {'timestamp': 0, 'tag': n.File({
+                    'DataVersion': n.Int(4556), 'Status': n.String('minecraft:full'), 'xPos': n.Int(at[0]),
+                    'zPos': n.Int(at[1]), 'yPos': n.Int(-127), 'sections': n.List[n.Compound](sections)})}
+        raw = pack(encode_region(chunks))
+        path = f'{root}/{tile}/region/r.{tx}.{tz}.mcp'
+        self.files[path] = raw
+        self.files[f'{root}/{tile}/tile.json'] = json.dumps({
+            'quality': 'LQ', 'layers': atlas_page.versions(), 'attribution': [{'source': 'OpenStreetMap contributors'}],
+            'files': [{'path': path, 'role': 'region', 'sha256': regional_tiles.sha_bytes(raw)}]}).encode()
+
+
+def surface(region):
+    """(top y, top block) of a region, 512 x 512."""
+    top, block = np.full((512, 512), -9999), np.full((512, 512), '', object)
+    for slot, (record, _) in records(region).items():
+        tag = n.File.parse(io.BytesIO(zlib.decompress(record[5:])))
+        rows, cols = slice(slot // 32 * 16, slot // 32 * 16 + 16), slice(slot % 32 * 16, slot % 32 * 16 + 16)
+        for section in sorted(tag['sections'], key=lambda s: int(s['Y'])):
+            keys, values = decode_states(section['block_states'])
+            cells = np.array(keys, object)[values].reshape(16, 16, 16)
+            for y in range(16):
+                solid = cells[y] != 'minecraft:air'
+                top[rows, cols][solid] = int(section['Y']) * 16 + y
+                block[rows, cols][solid] = cells[y][solid]
+    return top, block
+
+
+class AdaptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        x, z = grid.block_at(LON, LAT)
+        cls.tile = int(x // 512), int(z // 512)
+        cls.archive = Archive()
+        cls.region, cls.report = cls.adapt(cls, cls.archive)
+
+    def adapt(self, archive, layer=0, tile=None):
+        return atlas_adapt.adapt_tile(*(tile or self.tile), layer, atlas_adapt.Sources(archive.pages, archive.read))
+
+    def expected(self):
+        tx, tz = self.tile
+        x, z = np.meshgrid(tx * 512 + np.arange(512) + 0.5, tz * 512 + np.arange(512) + 0.5)
+        return ground(*grid.place_at(x, z)[:2])
+
+    def test_a_tile_across_a_page_edge_shows_the_same_ground_without_a_step(self):
+        region, report = self.region, self.report
+        self.assertEqual({page for page, _ in report['used']}, {0, 1})
+        self.assertEqual(regional_tiles.audit_region(region, *self.tile), 1024)
+        top, block = surface(region)
+        height, colour = self.expected()
+        # A column is the nearest built one, at most 0.71 m off: only cells beside a line of the pattern can differ.
+        names = np.array([f'minecraft:{b}_concrete' for b in BLOCKS], object)[colour]
+        self.assertLess((top != height).mean(), 0.05)
+        self.assertLess((block != names).mean(), 0.05)
+        self.assertLessEqual(np.abs(top - height).max(), 2)
+
+    def test_the_slab_reaches_down_to_every_neighbour(self):
+        region = self.region
+        top, _ = surface(region)
+        chunk = n.File.parse(io.BytesIO(zlib.decompress(records(region)[33][0][5:])))
+        sections = {int(s['Y']): np.array(decode_states(s['block_states'])[0], object)[
+            decode_states(s['block_states'])[1]].reshape(16, 16, 16) for s in chunk['sections']}
+        for z in range(1, 15):
+            for x in range(1, 15):
+                around = top[16 + z - 1:16 + z + 2, 16 + x - 1:16 + x + 2]
+                for y in range(int(min(around[0, 1], around[1, 0], around[1, 2], around[2, 1])), int(around[1, 1]) + 1):
+                    self.assertNotEqual(sections[y >> 4][y & 15, z, x], 'minecraft:air')
+
+    def test_pages_in_different_layers_meet_at_one_height(self):
+        region, _ = self.adapt(Archive(layers=(0, 1)))
+        top, _ = surface(region)
+        self.assertLess((top != self.expected()[0]).mean(), 0.05)
+
+    def test_missing_ground_leaves_the_tile_to_the_generator(self):
+        region, report = self.adapt(Archive(leave_out=self.report['used']))
+        self.assertIsNone(region)
+        self.assertGreater(report['missing_columns'], 0)
+        self.assertIsNone(self.adapt(self.archive, tile=(self.tile[0] + 500, self.tile[1]))[0])
+
+    def test_the_same_tile_is_the_same_bytes(self):
+        self.assertTrue(self.adapt(self.archive)[0] == self.region)
+
+    def test_a_page_is_published_whole_and_left_active_for_the_generator(self):
+        archive, (tx, tz) = self.archive, self.tile
+        address = grid.PageAddress(tx // 32, tz // 32)
+        crs = grid.lobe_crs('north-america')
+        tiles = [{'id': f'{x}_{tz}', 'tx': x, 'tz': tz, 'west': x * 512, 'north': -tz * 512, 'size': 512,
+                  'world_offset_xz': [x * 512, tz * 512]} for x in (tx, tx + 8)]
+        plan = {'tiles': tiles, 'tile_prefix': atlas_page.page_root(address), 'frame': {'crs': crs, 'layer': 0},
+                **atlas_page.versions()}
+        sources = atlas_adapt.Sources(archive.pages, archive.read)
+        with tempfile.TemporaryDirectory() as scratch:
+            try:
+                done = atlas_adapt.adapt_page(address, sources, plan, scratch, log=lambda *a, **k: None)
+            finally:
+                regional_tiles.set_prefix('tiles/v2')
+            self.assertEqual(done, [f'{tx}_{tz}'])   # the other one stands on ground nobody published
+            folder = Path(scratch) / done[0]
+            manifest = json.loads((folder / 'tile.json').read_text())
+            region = unpack((folder / 'region' / f'r.{tx}.{tz}.mcp').read_bytes())
+        self.assertEqual(manifest['layers'], atlas_page.versions())
+        self.assertEqual(manifest['region'], {'x': tx, 'z': tz, 'file': f'r.{tx}.{tz}.mca'})
+        self.assertEqual(manifest['attribution'], [{'source': 'OpenStreetMap contributors'}])
+        self.assertEqual(sorted(manifest['stages']), ['geometry', 'sources'])
+        self.assertEqual(manifest['plan_sha256'], atlas_adapt.digest(plan))   # so the generator adopts it
+        self.assertEqual(regional_tiles.audit_region(region, tx, tz), 1024)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,15 +1,15 @@
 # Atlas pipeline: the whole Earth
 
 The generator builds the planet one **atlas page** at a time. The atlas
-(`scripts/global_projection.py`, schema `earthcraft-atlas-v1`) splits the Earth into pages of
-about 16 km. Each page has its own transverse Mercator chart, with a sampled scale error under
-1.5 ppm. Only free, keyless open data is used.
+(`scripts/global_projection.py`) is one grid of blocks for the whole Earth: a tile id is one place, and
+a page is 32 × 32 tiles of that grid. The grid joins six conformal charts that meet only in water.
+A metre is 0.97 to 1.05 blocks in most cities and up to 1.5 in the Arctic. Only free, keyless open data is used.
 
 ```
 atlas_runner.sh ─► atlas_page.py run ─► next page from ledger.json
-                                         │ plan: page frame, land tiles, vertical offset (terrain sample)
+                                         │ plan: land tiles, vertical offset (terrain sample)
                                          │ ways: overture_ways.py ─► indexes/overture-ways.sqlite
-                                         │ publish plan + index ─► HF tiles/atlas/v3/ec1/bBBBB/cCCCC/
+                                         │ publish plan + index ─► HF tiles/atlas/v3/ec2/xPX/zPZ/
                                          └► regional_supervisor.py --lane lq ─► HF .../<tx>_<tz>/
 ```
 
@@ -126,34 +126,34 @@ Known limit: the Caspian and other below-sea-level water mapped as coastline get
 
 ## Pages and order
 
-- A page plans the 512 m tiles of its generation grid that touch its own area and hold land.
-  Its halo belongs to the neighbouring pages. All-sea tiles and pages are left to the generator.
+- A page plans its own tiles that hold land. All-sea tiles and pages are left to the generator.
 - A page with ground above about 1,830 m is built in a raised layer, never clipped or compressed.
   Only a page with more relief than one layer holds, or beyond 85° latitude where the terrain
   source ends, is **deferred**. Pages deferred for height before layers existed are retried.
 - Pages are taken in rings around `configs/atlas-seeds.json`, starting with San Francisco. Ring 0
   of every seed comes first, then ring 1, and so on.
-- `tiles/atlas/v3/ec1/ledger.json` records each page as `complete`, `sea`, `deferred` or `active`.
+- `tiles/atlas/v3/ec2/ledger.json` records each page as `complete`, `sea`, `deferred` or `active`.
   Any runner continues from it.
 
 ## Dataset layout
 
 ```
-tiles/atlas/v3/ec1/ledger.json
-tiles/atlas/v3/ec1/bBBBB/cCCCC/plan.json                 page plan, frame and placement
-tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/overture-ways.sqlite and .json
-tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/worldcover.npz        land cover classes, 10 m
-tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/canopy-trees.npz      trees from the canopy height map
-tiles/atlas/v3/ec1/bBBBB/cCCCC/indexes/sentinel-colour.npz   Sentinel-2 median colour, 10 m
-tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/...             same tile layout as tiles/v2
+tiles/atlas/v3/ec2/ledger.json
+tiles/atlas/v3/ec2/xPX/zPZ/plan.json                 page plan
+tiles/atlas/v3/ec2/xPX/zPZ/indexes/overture-ways.sqlite and .json
+tiles/atlas/v3/ec2/xPX/zPZ/indexes/worldcover.npz        land cover classes, 10 m
+tiles/atlas/v3/ec2/xPX/zPZ/indexes/canopy-trees.npz      trees from the canopy height map
+tiles/atlas/v3/ec2/xPX/zPZ/indexes/sentinel-colour.npz   Sentinel-2 median colour, 10 m
+tiles/atlas/v3/ec2/xPX/zPZ/<tx>_<tz>/...             same tile layout as tiles/v2
 ```
 
 `tiles/atlas/ec1/` (no water) and `tiles/atlas/v2/ec1/` (per-page offsets) hold earlier test
-output. Both are superseded by v3 and are not extended.
+output. `tiles/atlas/v3/ec1/` holds tiles built in per-page frames, which do not line up with their
+neighbours; `scripts/atlas_adapt.py` moves them into the grid. All three are archives.
 
-Tile ids are region coordinates in the page's own frame. Region `r.<tx>.<tz>` sits at
-`save_offset_blocks + 512·(tx, tz)` in one save. Pages are placed on an 18,432-block grid, and the
-whole Earth fits inside the world border. The installer does not place atlas pages yet.
+Tile ids are region coordinates in the one save: region `r.<tx>.<tz>` starts at block 512·(tx, tz), and
+page `x<px>/z<pz>` holds tiles 32·px to 32·px + 31 and 32·pz to 32·pz + 31. The whole Earth fits inside
+the world border. The installer does not place atlas pages yet.
 
 ## Run it
 
@@ -161,7 +161,7 @@ whole Earth fits inside the world border. The installer does not place atlas pag
 scripts/atlas_runner.sh                       # setup, token check, 50 min of pages
 EARTHCRAFT_ATLAS_BUDGET=25 EARTHCRAFT_WORKERS=1 scripts/atlas_runner.sh
 .venv/bin/python scripts/atlas_page.py next --count 10
-.venv/bin/python scripts/atlas_page.py plan --page ec1/b0865/c0309 --out /tmp/page
+.venv/bin/python scripts/atlas_page.py plan --page ec2/x-1133/z-605 --out /tmp/page
 ```
 
 `atlas_page.py detail` rebuilds finished pages at full quality where USGS 3DEP LiDAR covers them:
@@ -172,7 +172,7 @@ only after its base build is current, and again whenever its plan changes.
 
 ```sh
 .venv/bin/python scripts/atlas_page.py detail --budget-minutes 240 --workers 3
-.venv/bin/python scripts/atlas_page.py detail --page ec1/b0865/c0309
+.venv/bin/python scripts/atlas_page.py detail --page ec2/x-1133/z-605
 ```
 
 Caps: the scratch footprint passed to the generator is computed from the worker count

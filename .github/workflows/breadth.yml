@@ -2,7 +2,7 @@ name: Build the atlas in breadth
 
 # Pages past the runner's working front, planned and built (LQ, the visitors' generator) on GitHub's runners,
 # one page a job, so the whole Earth fills in while the runner and the full-quality lane add detail.
-# Records go to tiles/atlas/v3/ec1/breadth-ledger.json, which the map reads beside the runner's ledger.
+# Records go to tiles/atlas/v3/ec2/breadth-ledger.json, which the map reads beside the runner's ledger.
 #
 # Needs ATLAS_HF_TOKEN (or GATEWAY_HF_TOKEN): a Hugging Face token that can write to the dataset.
 

@@ -7,7 +7,7 @@ each with the same generator the browser ran (browser_build.build_tile, the site
 public inputs only, and publishes the whole set as one hf_store commit, so neither the dataset nor its
 history says which tile was asked for.
 
-  python scripts/contribution_build.py --page ec1/b0600/c1472 --tiles 3_4,12_9,30_1 --work /tmp/contrib
+  python scripts/contribution_build.py --page ec2/x122/z310 --tiles 3_4,12_9,30_1 --work /tmp/contrib
 """
 import argparse
 import json

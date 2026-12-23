@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import atlas_layers  # noqa: E402
 
 
-def plan(page, layer, offset):
-    return {'atlas': {'page_id': page, 'save_offset_blocks': offset}, 'layer': {'index': layer}}
+def plan(x, z, layer):
+    return {'atlas': {'page_id': f'ec2/x{x}/z{z}', 'x': x, 'z': z}, 'layer': {'index': layer}}
 
 
 class AtlasLayersTests(unittest.TestCase):
@@ -28,14 +28,13 @@ class AtlasLayersTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_only_raised_pages_get_a_transfer(self):
-        plans = [plan('ec1/b0741/c0518', 1, [18432, -36864]), plan('ec1/b0740/c0518', 2, [18432, -55296]),
-                 plan('ec1/b0865/c0309', 0, [0, 0])]
+        plans = [plan(-1015, -460, 1), plan(-1015, -459, 2), plan(0, 0, 0)]
         receipt = atlas_layers.write_datapack(self.height, plans, self.out)
         self.assertEqual((receipt['raised_pages'], receipt['layers']), (2, [1, 2]))
         tick = (self.out / 'data/earthcraft/function/layers/tick.mcfunction').read_text().splitlines()
         self.assertFalse(any('x=0,z=0' in line for line in tick))
         # Layer 1 keeps the height in metres where it can: overworld y 2000 is layer-1 y -48.
-        self.assertIn('execute in minecraft:overworld as @a[x=18432,z=-36864,dx=18431,dz=18431,y=17,dy=2013] '
+        self.assertIn('execute in minecraft:overworld as @a[x=-16629760,z=-7536640,dx=16383,dz=16383,y=17,dy=2013] '
                       'at @s in earthcraft:layer_1 run tp @s ~ ~-2048 ~', tick)
         # Layer 2 starts above the overworld's top, so arrivals land on the ground.
         self.assertFalse(any('layer_2 run tp' in line for line in tick))

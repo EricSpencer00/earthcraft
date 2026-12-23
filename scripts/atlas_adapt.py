@@ -1,0 +1,420 @@
+"""Move tiles built in per-page frames (tiles/atlas/v3/ec1) into the one Earth grid, without rebuilding.
+
+Those frames are turned and scaled against the grid by a different amount on every page, so shifting whole
+chunks leaves steps of 3 to 30 blocks between pages. Each block column of a grid tile is instead copied from
+the built column standing on the same ground (the nearest, at most 0.71 m away), with every height unchanged.
+Nothing is fetched but the published tiles.
+
+What the copy costs: walls that ran along the old axes become stepped at the grid's angle; where the grid is
+larger than one block a metre some columns repeat, and where it is smaller (9 of the 334 pages published when
+this was written, by at most 0.6%) a few are skipped. Tiles whose ground is not all published are left for the generator.
+
+  atlas_adapt.py pages                              grid pages the published pages reach
+  atlas_adapt.py run [--page ec2/x-1015/z-461 ...]  adapt whole pages, publish them and record them in the ledger
+"""
+import argparse
+from collections import OrderedDict
+from functools import lru_cache
+import io
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+
+import nbtlib as n
+import numpy as np
+from pyproj import Transformer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atlas_page  # noqa: E402
+import atlas_water  # noqa: E402
+import global_projection as atlas  # noqa: E402
+import layers  # noqa: E402
+import regional_tiles  # noqa: E402
+from detail_anvil import block_bits, decode_states, encode_region, pack, state_compound  # noqa: E402
+from detail_anvil import AIR, FLUIDS, _heightmap_flags, block_name  # noqa: E402
+from region_pack import unpack  # noqa: E402
+from region_records import records  # noqa: E402
+from tile_jobs import digest  # noqa: E402
+
+VERSION = 'nearest-column-v1'
+TILE_M = atlas.TILE_M
+REACH_M = 1100         # a page's tiles stand at most a 512 m halo and one tile past its own ground
+CHUNK_CACHE = 6000     # decoded source chunks kept: a few tiles' worth
+SEA, MISSING = -1, -2  # where a column comes from, when it is not a source tile
+
+
+class States:
+    """Block states as numbers, 0 is air."""
+
+    def __init__(self):
+        self.keys, self.codes = [AIR], {AIR: 0}
+
+    def code(self, key):
+        if key not in self.codes:
+            self.codes[key] = len(self.keys)
+            self.keys.append(key)
+        return self.codes[key]
+
+    def flags(self):
+        """(solid, motion blocking, leaves, fluid) by code."""
+        return np.array([(*_heightmap_flags(key), block_name(key) in FLUIDS) for key in self.keys], bool)
+
+
+class SourcePage:
+    """One published page: its own frame, the ground it owns and published(), the tiles it has."""
+
+    def __init__(self, root, plan, published):
+        frame, bounds = plan['frame'], plan['atlas']['geographic_bounds']
+        self.root, self.plan, self.published = root, plan, lru_cache(lambda: frozenset(published()))
+        self.planned = {tile['id'] for tile in plan['tiles']}
+        self.west, self.north, self.layer = frame['west'], frame['north'], frame.get('layer', 0)
+        self.bounds = bounds
+        self.forward = Transformer.from_crs(4326, frame['crs'], always_xy=True)
+        self.size = (plan['atlas']['envelope']['east'] - self.west, self.north - plan['atlas']['envelope']['south'])
+
+    def reaches(self, lon, lat):
+        b, dy = self.bounds, REACH_M / 110000
+        dx = dy / max(0.05, math.cos(math.radians(b['center_latitude'])))
+        return (lon.max() > b['west'] - dx and lon.min() < b['east'] + dx
+                and lat.max() > b['south'] - dy and lat.min() < b['north'] + dy)
+
+    def owns(self, lon, lat):
+        b = self.bounds
+        return (lon >= b['west']) & (lon < b['east']) & (lat >= b['south']) & (lat < b['north'])
+
+    def blocks(self, lon, lat):
+        x, y = self.forward.transform(lon, lat)
+        return np.floor(np.asarray(x) - self.west).astype(np.int64), np.floor(self.north - np.asarray(y)).astype(np.int64)
+
+
+class Sources:
+    """Published pages and their tiles. read(path) -> bytes."""
+
+    def __init__(self, pages, read):
+        self.pages, self.read, self.states = pages, read, States()
+        self.chunks = OrderedDict()
+        self.regions = OrderedDict()
+
+    @lru_cache(maxsize=4096)
+    def manifest(self, page, tile):
+        return json.loads(self.read(f'{self.pages[page].root}/{tile}/tile.json'))
+
+    def region(self, page, tile):
+        key = (page, tile)
+        if key not in self.regions:
+            entry = next(f for f in self.manifest(page, tile)['files'] if f['role'] == 'region')
+            raw = self.read(entry['path'])
+            if regional_tiles.sha_bytes(raw) != entry['sha256']:
+                raise ValueError(f'{entry["path"]} does not match its tile.json')
+            self.regions[key] = records(unpack(raw) if entry['path'].endswith('.mcp') else raw)
+            while len(self.regions) > 24:
+                self.regions.popitem(last=False)
+        self.regions.move_to_end(key)
+        return self.regions[key]
+
+    def chunk(self, page, cx, cz):
+        """(tag, lowest y, codes[y, z, x], lowest block of each column) of a source chunk."""
+        key = (page, cx, cz)
+        if key not in self.chunks:
+            record, _ = self.region(page, f'{cx >> 5}_{cz >> 5}')[(cx & 31) + (cz & 31) * 32]
+            tag = n.File.parse(io.BytesIO(regional_tiles.bounded_decompress(record[5:], record[4], 4 * 2**20)))
+            sections = {int(s['Y']): s for s in tag['sections'] if 'block_states' in s}
+            low = min(sections)
+            volume = np.zeros(((max(sections) - low + 1) * 16, 16, 16), np.uint16)
+            for y, section in sections.items():
+                if [str(b) for b in section['biomes']['palette']] != ['minecraft:plains']:
+                    raise ValueError('Only generated chunks are adapted: unexpected biome')
+                palette, values = decode_states(section['block_states'])
+                volume[(y - low) * 16:(y - low + 1) * 16] = np.array(
+                    [self.states.code(k) for k in palette], np.uint16)[values].reshape(16, 16, 16)
+            solid = volume != 0
+            bottom = np.where(solid.any(0), low * 16 + solid.argmax(0), 2**20)
+            self.chunks[key] = (tag, low * 16, volume, bottom)
+            while len(self.chunks) > CHUNK_CACHE:
+                self.chunks.popitem(last=False)
+        self.chunks.move_to_end(key)
+        return self.chunks[key]
+
+
+def match_columns(tx, tz, sources):
+    """Where each column of a grid tile comes from: (page, x, z, turn), 514 x 514 with a one-block rim.
+
+    page is an index into sources.pages, SEA or MISSING; x and z are blocks of that page's frame."""
+    x, z = np.meshgrid(tx * TILE_M + np.arange(-1, TILE_M + 1) + 0.5, tz * TILE_M + np.arange(-1, TILE_M + 1) + 0.5)
+    from_x, from_z = np.zeros(x.shape, np.int64), np.zeros(x.shape, np.int64)
+    page_of = np.full(x.shape, MISSING)
+    lobe = atlas.lobe_at(x[1, 1], z[1, 1])
+    if lobe is None:
+        return page_of, from_x, from_z, 0.0
+    lon, lat = (np.asarray(v) for v in atlas._transformers(lobe)[1].transform(x, -z))
+    turn = 0.0
+    near = [i for i, page in enumerate(sources.pages) if page.reaches(lon, lat)]
+    found = {i: sources.pages[i].blocks(lon, lat) for i in near}
+    for own in (True, False):  # the page whose ground it is, then a neighbour whose edge tiles cover it
+        for i in near:
+            page, (px, pz) = sources.pages[i], found[i]
+            want = page_of == MISSING
+            if own:
+                want &= page.owns(lon, lat)
+            else:
+                want &= (px >= 0) & (pz >= 0) & (px < page.size[0]) & (pz < page.size[1])
+            if not want.any():
+                continue
+            tiles = np.stack((px[want] >> 9, pz[want] >> 9), 1)
+            names, which = np.unique(tiles, axis=0, return_inverse=True)
+            ids = [f'{a}_{b}' for a, b in names]
+            # A tile its own page never planned is open sea; one it planned and lacks is missing.
+            source = np.array([i if t in page.published() else SEA if own and t not in page.planned else MISSING
+                               for t in ids])[which.ravel()]
+            page_of[want], from_x[want], from_z[want] = source, px[want], pz[want]
+    for i in near:
+        if (page_of == i).any():
+            a, b = sources.pages[i].forward.transform(lon[256, [1, 512]], lat[256, [1, 512]])
+            turn = max(turn, abs(math.degrees(math.atan2(b[1] - b[0], a[1] - a[0]))))
+    return page_of, from_x, from_z, turn
+
+
+def sea_column(states):
+    """(lowest y, codes) of the sea Minecraft generates where nothing is built."""
+    codes, y = [], atlas_page.DIMENSION_MIN_Y
+    low = None
+    for block, height in atlas_water.ocean_layers(y):
+        if block != 'air':
+            low = y if low is None else low
+            codes += [states.code(f'minecraft:{block}')] * height
+        y += height
+    return low, np.array(codes, np.uint16)
+
+
+def heightmaps(volume, low, flags):
+    solid, blocking, leaves, fluid = (flags[:, i][volume] for i in range(4))
+    maps = {}
+    for name, mask in (('WORLD_SURFACE', solid), ('MOTION_BLOCKING', blocking),
+                       ('MOTION_BLOCKING_NO_LEAVES', blocking & ~leaves), ('OCEAN_FLOOR', blocking & ~fluid)):
+        top = np.where(mask.any(0), low + len(mask) - np.argmax(mask[::-1], 0) - atlas_page.DIMENSION_MIN_Y, 0)
+        maps[name] = pack(top.ravel(), atlas_page.DIMENSION_HEIGHT.bit_length())
+    return n.Compound(maps)
+
+
+def adapt_tile(tx, tz, layer, sources):
+    """(region bytes, report) of one grid tile, or (None, report) when some of its ground is not published."""
+    page_of, from_x, from_z, turn = match_columns(tx, tz, sources)
+    inner = page_of[1:-1, 1:-1]
+    report = {'tile': f'{tx}_{tz}', 'missing_columns': int((inner == MISSING).sum()),
+              'sea_columns': int((inner == SEA).sum()), 'turn_degrees': round(turn, 3)}
+    if report['missing_columns'] or (inner == SEA).all():
+        return None, report
+    if turn > 45:
+        raise ValueError(f'{report["tile"]}: turned {turn:.0f} degrees; doors, stairs and signs would face the wrong way')
+    states = sources.states
+    sea_low, sea = sea_column(states)
+    if layer and report['sea_columns']:
+        raise ValueError(f'{report["tile"]}: sea in a raised layer')
+    # Ground is a thin slab reaching down to the lowest neighbouring ground. New neighbours can stand lower
+    # than the old ones did, so every slab is extended to the lowest bottom beside it.
+    shift = np.array([(page.layer - layer) * atlas_page.LAYER_STEP_M for page in sources.pages] or [0])
+    bottom = np.full(page_of.shape, 2**20)
+    bottom[page_of == SEA] = sea_low
+    built = page_of >= 0
+    chunk_of = np.stack((page_of, from_x >> 4, from_z >> 4), -1)
+    keys, which = np.unique(chunk_of[built], axis=0, return_inverse=True)
+    which = which.ravel()
+    lx, lz = from_x[built] & 15, from_z[built] & 15
+    lows = np.empty(len(which), np.int64)
+    order = np.argsort(which, kind='stable')
+    for key, cells in zip(keys, np.split(order, np.cumsum(np.bincount(which))[:-1])):
+        lows[cells] = sources.chunk(*map(int, key))[3][lz[cells], lx[cells]] + shift[key[0]]
+    bottom[built] = lows
+    reach = bottom.copy()
+    for axis in (0, 1):
+        for step in (1, -1):
+            reach = np.minimum(reach, np.roll(bottom, step, axis))
+    chunks, filled, used = {}, 0, set()
+    for cz in range(32):
+        for cx in range(32):
+            rows, cols = slice(cz * 16 + 1, cz * 16 + 17), slice(cx * 16 + 1, cx * 16 + 17)
+            of, floor = page_of[rows, cols], reach[rows, cols]
+            parts = []
+            for key in np.unique(chunk_of[rows, cols].reshape(-1, 3), axis=0):
+                if key[0] < 0:
+                    continue
+                tag, low, volume, _ = sources.chunk(*map(int, key))
+                here = (chunk_of[rows, cols] == key).all(-1)
+                parts.append((tag, low + int(shift[key[0]]), volume, here))
+                used.add((int(key[0]), f'{int(key[1]) >> 5}_{int(key[2]) >> 5}'))
+            wet = of == SEA
+            low = min([part[1] for part in parts] + ([sea_low] if wet.any() else []) + [int(floor.min())]) >> 4 << 4
+            high = max([part[1] + len(part[2]) for part in parts] + ([sea_low + len(sea)] if wet.any() else []))
+            high = -(-high // 16) * 16
+            volume = np.zeros((high - low, 16, 16), np.uint16)
+            for _, start, blocks, here in parts:
+                z, x = np.nonzero(here)
+                sz, sx = from_z[rows, cols][here] & 15, from_x[rows, cols][here] & 15
+                volume[start - low:start - low + len(blocks), z, x] = blocks[:, sz, sx]
+            if wet.any():
+                volume[sea_low - low:sea_low - low + len(sea), wet] = sea[:, None]
+            own = bottom[rows, cols]
+            z, x = np.nonzero(floor < own)
+            y = np.arange(low, high)[:, None]
+            gap = (y >= floor[z, x]) & (y < own[z, x])
+            volume[:, z, x] = np.where(gap, volume[own[z, x] - low, z, x], volume[:, z, x])
+            filled += int(gap.sum())
+            tag = n.Compound((parts[0][0] if parts else next(iter(sources.chunks.values()))[0]))
+            sections = []
+            for i in range(0, len(volume), 16):
+                values, index = np.unique(volume[i:i + 16], return_inverse=True)
+                if len(values) == 1 and values[0] == 0:
+                    continue
+                block_states = n.Compound({'palette': n.List[n.Compound](
+                    [state_compound(states.keys[v]) for v in values])})
+                if len(values) > 1:
+                    block_states['data'] = pack(index.ravel(), block_bits(len(values)))
+                sections.append(n.Compound({'Y': n.Byte((low + i) >> 4), 'block_states': block_states,
+                                            'biomes': n.Compound({'palette': n.List[n.String](['minecraft:plains'])})}))
+            at = (tx * 32 + cx, tz * 32 + cz)
+            tag.update({'xPos': n.Int(at[0]), 'zPos': n.Int(at[1]), 'yPos': n.Int(atlas_page.DIMENSION_MIN_Y >> 4),
+                        'isLightOn': n.Byte(0), 'sections': n.List[n.Compound](sections),
+                        'Heightmaps': heightmaps(volume, low, states.flags()),
+                        'PostProcessing': n.List[n.List[n.Short]]([n.List[n.Short]([]) for _ in sections])})
+            chunks[at] = {'tag': tag, 'timestamp': 0}
+    # Columns used once, skipped or repeated, over the square of source ground the tile covers.
+    report.update({'support_blocks_added': filled, 'used': sorted(used), 'distinct_columns': len(np.unique(
+        np.stack((inner, from_x[1:-1, 1:-1], from_z[1:-1, 1:-1]), -1).reshape(-1, 3), axis=0))})
+    return encode_region(chunks), report
+
+
+def package(tile, plan, region, report, sources, root):
+    """The tile as the generator would publish it, receipts included, under root/package."""
+    root = Path(root)
+    world = root / 'world'
+    (world / 'region').mkdir(parents=True, exist_ok=True)
+    name = regional_tiles.region_name(tile['id'])
+    (world / 'region' / name).write_bytes(region)
+    origin = []
+    for page, source in report['used']:
+        manifest = sources.manifest(page, source)
+        origin.append({'tile': f'{sources.pages[page].root}/{source}', 'quality': manifest['quality'],
+                       'region_sha256': next(f['sha256'] for f in manifest['files'] if f['role'] == 'region'),
+                       'layers': manifest.get('layers') or {}, 'attribution': manifest.get('attribution') or []})
+    credits = list({json.dumps(entry, sort_keys=True): entry for o in origin for entry in o.pop('attribution')}.values())
+    # A part of the tile is current only when all of its sources are; otherwise it carries an older version.
+    versions = {}
+    for key in regional_tiles.LAYER_KEYS:
+        found = sorted({str(o['layers'].get(key)) for o in origin})
+        old = [v for v in found if v != atlas_page.versions()[key]]
+        versions[key] = None if 'None' in old else old[0] if old else found[0]
+    qualities = {o['quality'] for o in origin}
+    quality = qualities.pop() if len(qualities) == 1 else 'LQ'
+    (world / 'earthcraft.json').write_text(json.dumps({
+        'status': 'adapted', 'adapter': VERSION, 'world_offset_xz': tile['world_offset_xz'], 'world_frame': plan['frame'],
+        'source': {'size': TILE_M, 'west': tile['west'], 'north': tile['north'], 'crs': plan['frame']['crs'],
+                   'building_source_kind': 'osm-presentation'}, 'origin': origin}, sort_keys=True))
+    receipt = {'tile': tile['id'], 'result': 'pass', 'method': VERSION, 'world': str(world), 'quality': quality,
+               'checks': {'every_column_has_a_source': True, 'heights_unchanged': True},
+               'regions': {name: regional_tiles.sha_bytes(region)}, 'origin': origin,
+               'world_manifest_sha256': regional_tiles.sha_file(world / 'earthcraft.json'),
+               **{k: report[k] for k in ('sea_columns', 'turn_degrees', 'support_blocks_added', 'distinct_columns')}}
+    receipts = {stage: {**receipt, 'stage': stage} for stage in ('sources', 'geometry')}
+    if quality != 'LQ':
+        receipts['appearance'] = {**receipt, 'stage': 'appearance'}
+    regional_tiles.set_prefix(plan['tile_prefix'])
+    return regional_tiles.package_tile(
+        tile, root, receipts=receipts, delivered=world, plan_sha256=digest(plan), frame_sha256=digest(plan['frame']),
+        generator={'name': 'atlas_adapt', 'version': VERSION}, plan={**plan, **versions}, credits=credits,
+        notes=['Moved from per-page frames by copying block columns; nothing was generated again.'])
+
+
+# --------------------------------------------------------------------------
+# Published pages
+
+
+def published_pages(dataset, ledger):
+    """[SourcePage] of every page of the archive that holds tiles."""
+    pages = []
+    for page_id, entry in sorted(ledger.get('pages', {}).items()):
+        if entry.get('state') not in ('complete', 'active', 'partial'):
+            continue
+        root = f'{layers.EARTH_PAGES}/{page_id.split("/", 1)[1]}'
+        plan = atlas_page.read_json(dataset, f'{root}/plan.json')
+        if plan:
+            paths = {f'{root}/{tile["id"]}/tile.json': tile['id'] for tile in plan['tiles']}
+            pages.append(SourcePage(root, plan, lambda paths=paths: [paths[p] for p in dataset.info(list(paths))]))
+    return pages
+
+
+def reached_pages(source):
+    """Grid pages a source page stands on."""
+    b = source.bounds
+    lon, lat = np.meshgrid(np.linspace(b['west'], b['east'], 9), np.linspace(b['south'], b['north'], 9))
+    return {atlas.address_for(float(a), float(c)) for a, c in zip(lon.ravel(), lat.ravel())}
+
+
+def adapt_page(address, sources, plan, out, log=print):
+    """Write every grid tile of the page the sources cover to out/<tile>/. Returns the adapted tile ids."""
+    done = []
+    for tile in sorted(plan['tiles'], key=lambda t: (t['tz'], t['tx'])):
+        region, report = adapt_tile(tile['tx'], tile['tz'], plan['frame']['layer'], sources)
+        if region is None:
+            continue
+        work = Path(out) / 'work'
+        packed = package(tile, plan, region, report, sources, work)
+        shutil.move(packed.directory, Path(out) / tile['id'])
+        shutil.rmtree(work)
+        done.append(tile['id'])
+        log(json.dumps({'event': 'tile_adapted', 'page': address.id, **{k: v for k, v in report.items() if k != 'used'}}),
+            flush=True)
+    return done
+
+
+def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.plan_page, log=print):
+    dataset = dataset or atlas_page.reader(args.repo)
+    archive = atlas_page.read_json(dataset, f'{layers.EARTH_PAGES}/ledger.json') or {'pages': {}}
+    ledger = atlas_page.read_json(dataset, layers.EARTH_LEDGER) or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}}
+    pages = published_pages(dataset, archive)
+    wanted = sorted(set().union(*(reached_pages(page) for page in pages)) if pages else set())
+    if args.command == 'pages':
+        for address in wanted:
+            log(address.id)
+        return 0
+    if args.page:
+        wanted = [atlas_page.parse_page(page) for page in args.page]
+    work = Path(args.work).resolve()
+    for address in wanted:
+        if ledger['pages'].get(address.id, {}).get('adapted'):
+            continue
+        near = [page for page in pages if address in reached_pages(page)]
+        sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20))
+        plan, skip = plan_page(address, work / 'terrain')
+        if skip is None:
+            out = work / 'page'
+            shutil.rmtree(out, ignore_errors=True)
+            out.mkdir(parents=True)
+            atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
+            done = adapt_page(address, sources, plan, out, log=log)
+            (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+            publish(out, atlas_page.page_root(address), repo=args.repo, scratch=work / 'hf', python=sys.executable)
+            shutil.rmtree(out)
+            # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
+            entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done)}
+        atlas_page.record_page(ledger, address, skip or entry)
+        staging = work / 'ledger'
+        staging.mkdir(parents=True, exist_ok=True)
+        (staging / 'ledger.json').write_text(json.dumps(ledger, indent=1, sort_keys=True))
+        publish(staging, layers.EARTH, repo=args.repo, scratch=work / 'hf', python=sys.executable)
+        log(json.dumps({'event': 'page_adapted', 'page': address.id, **(skip or entry)}), flush=True)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=('pages', 'run'))
+    parser.add_argument('--page', action='append', help='a grid page (default: every page the archive reaches)')
+    parser.add_argument('--repo', default='EricSpencer00/earthcraft')
+    parser.add_argument('--work', default='runs/scratch/atlas-adapt')
+    return run(parser.parse_args(argv))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

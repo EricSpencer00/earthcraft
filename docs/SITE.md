@@ -78,7 +78,7 @@ Then set `PINNED_REVISION` in `dashboard/anvil.mjs` to the same commit.
 
 | File | What | Made by |
 | --- | --- | --- |
-| `tiles/atlas/v3/ec1/ledger.json`, `breadth-ledger.json` (dataset) | Every page built or being built | the builders, live |
+| `tiles/atlas/v3/ec2/ledger.json`, `breadth-ledger.json` (dataset) | Every page built or being built | the builders, live |
 | `chicago.json` | Chicago's 83,250 tiles, 44,735 of them detailed, as two bitmaps (11 KB) | frozen on 2026-12-21, when its builder was retired |
 | `progress/shards.json` | The dataset's shards, newest first | `scripts/site_cache.py`, at each deploy |
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {locate,locateAll} from '../dashboard/atlas.mjs';
+import {locate} from '../dashboard/atlas.mjs';
 import {atlasReader,lookupTile,describe,locateInFrame,shardRepo,v4Folder,V4_INDEX_SCHEMA,LEDGER,HUB,BASE_REPO} from '../dashboard/atlas-lookup.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 import {buildable,needsPlan,fullBuildable} from '../dashboard/contribute-tile.mjs';
@@ -73,7 +73,7 @@ assert.equal(shardRepo(3),`${BASE_REPO}-shard-3`);
     // An old 'sea' ledger in the base repo, a newer 'active' one in shard 2: the newer one counts.
     [{[BASE_REPO]:{[LEDGER]:ledger('sea')},[shardRepo(2)]:{[LEDGER]:ledger('active'),[`${at.root}/plan.json`]:plan([at.tile.id])}},'queued'],
   ];
-  // Planned before the current trees and colour (Detroit, ec1/b0896/c0488): asked for again, never built from.
+  // Planned before the current trees and colour (Detroit, ec2/x-931/z-621): asked for again, never built from.
   const stale={...plan([at.tile.id]),canopy:null,colour:null};
   cases.push([{[BASE_REPO]:{[`${at.root}/plan.json`]:stale}},'unplanned']);
   cases.push([{[BASE_REPO]:{[LEDGER]:ledger('complete'),[`${at.root}/plan.json`]:stale}},'queued']);
@@ -160,16 +160,6 @@ console.log('atlas lookup passed');
   const lagos=locate(3.3947,6.4541);
   const far=await lookupTile(3.3947,6.4541,atlasReader({fetch:hub({[BASE_REPO]:{[`${lagos.root}/${lagos.tile.id}/tile.json`]:{layers:VERSIONS,quality:'LQ'}}})}));
   assert.deepEqual([far.status,far.lidar,fullBuildable(far)],['published',false,false]);
-}
-{
-  // Ally Detroit Center sits 25 m inside page c0487, in the halo of c0488: the tile published on c0488 answers.
-  const [lon2,lat2]=[-83.0466,42.3297],pages=locateAll(lon2,lat2),[own,east]=pages;
-  assert.deepEqual(pages.map(p=>`${p.id} ${p.tile.id}`),['ec1/b0896/c0487 33_12','ec1/b0896/c0488 1_12']);
-  const result=await lookupTile(lon2,lat2,atlasReader({fetch:hub({[BASE_REPO]:{[`${east.root}/${east.tile.id}/tile.json`]:{layers:VERSIONS},
-    [`${own.root}/plan.json`]:{...VERSIONS,tiles:[{id:own.tile.id}]}}})}));
-  assert.deepEqual([result.status,result.located.id],['published',east.id]);
-  assert.match(result.href,/c0488%2F1_12%2Fregion/);
-  assert.equal(locateAll(-83.1,42.3).length,1);
 }
 console.log('Outdated tiles and stale plans passed');
 {

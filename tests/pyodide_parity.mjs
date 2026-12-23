@@ -1,6 +1,6 @@
 // Runs scripts/browser_build.py under Pyodide (the browser's Python) in Node and prints what it
 // produced, for the workflow to compare with the same command run natively.
-//   node tests/pyodide_parity.mjs plan --page ec1/b0940/c0817 --cache DIR --out plan.json
+//   node tests/pyodide_parity.mjs plan --page ec2/x-179/z-759 --cache DIR --out plan.json
 //   node tests/pyodide_parity.mjs build --page P --tile X_Z --cache DIR --palette palette.json [--export DIR] [--control DIR]
 import {loadPyodide} from 'pyodide';
 import {execFileSync} from 'node:child_process';

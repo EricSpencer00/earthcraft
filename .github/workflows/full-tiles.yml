@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       page:
-        description: "Atlas page, e.g. ec1/b0896/c0488"
+        description: "Atlas page, e.g. ec2/x-931/z-621"
         required: true
       tiles:
         description: "Comma-separated tile ids on that page"
@@ -34,7 +34,7 @@ jobs:
     steps:
       - name: Check the inputs
         run: |
-          [[ "$PAGE" =~ ^ec1/b[0-9]{4}/c[0-9]{4}$ ]] || { echo "::error::Not an atlas page: $PAGE"; exit 1; }
+          [[ "$PAGE" =~ ^ec2/x-?[0-9]{1,4}/z-?[0-9]{1,4}$ ]] || { echo "::error::Not an atlas page: $PAGE"; exit 1; }
           [[ "$TILES" =~ ^-?[0-9]{1,3}_-?[0-9]{1,3}(,-?[0-9]{1,3}_-?[0-9]{1,3}){0,63}$ ]] \
             || { echo "::error::Expected 1-64 tile ids like 12_3, comma separated."; exit 1; }
       - name: Free disk

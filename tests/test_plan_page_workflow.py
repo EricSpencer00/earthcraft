@@ -28,7 +28,7 @@ class PlanPageInputCheck(unittest.TestCase):
                               capture_output=True, text=True).returncode
 
     def test_accepts_space_and_comma_separated_pairs(self):
-        page = 'ec1/b0376/c0680'
+        page = 'ec2/x-992/z299'
         for lonlat in ['-21.94 64.15', '-21.94,64.15', '3.3947 6.4541', '-21.940000 64.150000', '']:
             with self.subTest(lonlat=lonlat):
                 self.assertEqual(self.run_check(page, lonlat), 0)
@@ -36,10 +36,10 @@ class PlanPageInputCheck(unittest.TestCase):
     def test_rejects_other_shapes(self):
         for lonlat in ['-21.94,64.15,9', '1 2 3', 'abc def']:
             with self.subTest(lonlat=lonlat):
-                self.assertNotEqual(self.run_check('ec1/b0376/c0680', lonlat), 0)
+                self.assertNotEqual(self.run_check('ec2/x-992/z299', lonlat), 0)
 
     def test_rejects_a_bad_page(self):
-        self.assertNotEqual(self.run_check('ec1/b376/c0680', '3.39 6.45'), 0)
+        self.assertNotEqual(self.run_check('ec2/x-99999/z299', '3.39 6.45'), 0)
 
 
 if __name__ == '__main__':
