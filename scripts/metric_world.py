@@ -62,8 +62,7 @@ DEFAULT_ROOF_HEIGHT_M = 3.0  # a sloped roof:shape without roof:height: about on
 
 
 # Wall material by building class (issue #158 step 1): every footprint without building:material was
-# stone_bricks, the grey box. Off unless EARTHCRAFT_CLASS_WALLS=1, for the same reason as roof shapes.
-CLASS_WALLS_ENV = 'EARTHCRAFT_CLASS_WALLS'
+# stone_bricks, the grey box. On by default since TERRAIN_VERSION moved to filled-v3.
 CLASS_WALLS = {
     **dict.fromkeys(('house', 'detached', 'semidetached_house', 'terrace', 'residential', 'apartments',
                      'bungalow', 'dormitory', 'farm', 'cabin'), 'bricks'),
@@ -75,10 +74,6 @@ CLASS_WALLS = {
                      'shed', 'service', 'parking', 'transportation', 'train_station', 'storage_tank'),
                     'light_gray_concrete'),
 }
-
-
-def class_walls_enabled():
-    return os.environ.get(CLASS_WALLS_ENV) == '1'
 
 
 # Wall colour from the building's own observed colour (issue #158, step 1 continued). With
@@ -110,11 +105,11 @@ def wall_block(default_block, roof_block, mapped, shaded_block=None):
 
 
 def wall_material(tags):
-    """The wall block name for one building: its mapped building:material, else stone_bricks, or with
-    the class switch on, the block for its building class (a class not listed keeps stone_bricks)."""
-    default = 'stone_bricks'
-    if 'building:material' not in tags and class_walls_enabled():
-        default = CLASS_WALLS.get(tags.get('building'), default)
+    """The wall block name for one building: its mapped building:material, else the block for its building
+    class (a class not listed keeps stone_bricks)."""
+    default = CLASS_WALLS.get(tags.get('building'), 'stone_bricks')
+    if 'building:material' in tags:
+        default = 'stone_bricks'
     material = tags.get('building:material', default)
     material = {'brick':'bricks','concrete':'gray_concrete'}.get(material,material)
     return material if material in BLOCK else 'stone_bricks'
