@@ -7,7 +7,7 @@ each with the same generator the browser ran (browser_build.build_tile, the site
 public inputs only, and publishes the whole set as one hf_store commit, so neither the dataset nor its
 history says which tile was asked for.
 
-  python scripts/contribution_build.py --page ec2/x122/z310 --tiles 3_4,12_9,30_1 --work /tmp/contrib
+  python scripts/contribution_build.py --page ec2/x122/z310 --tiles=3907_9921,3916_9926 --work /tmp/contrib
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import atlas_page  # noqa: E402
 import browser_build  # noqa: E402
 
-TILE = re.compile(r'^-?\d{1,3}_-?\d{1,3}$')
+TILE = re.compile(r'^-?\d{1,5}_-?\d{1,5}$')
 MAX_TILES = 64
 PALETTE = ROOT / 'dashboard/py/texture-palette.json'
 

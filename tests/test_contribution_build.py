@@ -32,6 +32,7 @@ class FakePackage:
 class ContributionBuildTest(unittest.TestCase):
     def test_parse_tiles(self):
         self.assertEqual(cb.parse_tiles('3_4, 1_-2,3_4'), ['1_-2', '3_4'])
+        self.assertEqual(cb.parse_tiles('-32440_-14737'), ['-32440_-14737'])
         for bad in ('', '3-4', ','.join(f'{i}_0' for i in range(cb.MAX_TILES + 1))):
             with self.assertRaises(ValueError):
                 cb.parse_tiles(bad)

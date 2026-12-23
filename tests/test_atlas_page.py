@@ -264,7 +264,7 @@ class FullTilesTests(unittest.TestCase):
 
     def test_runs_the_detail_generator_on_the_chosen_tiles_only(self):
         _, command = self.run_full('2_5,1_12')
-        self.assertEqual(command[command.index('--tiles') + 1], '1_12,2_5')
+        self.assertIn('--tiles=1_12,2_5', command)   # one word: an id can start with a minus
         self.assertEqual(command[command.index('--lane') + 1], 'base')
         for flag in atlas_page.DETAIL_FLAGS:
             self.assertIn(flag, command)

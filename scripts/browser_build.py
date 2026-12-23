@@ -7,8 +7,8 @@ checked by rebuilding it natively and comparing chunks. Network reads go through
 the browser passes a synchronous fetch, and nothing here holds a token or writes to the dataset.
 
   python scripts/browser_build.py plan --page ec2/x-179/z-759 --cache DIR --out plan.json
-  python scripts/browser_build.py build --page ec2/x-179/z-759 --tile 3_5 --work DIR --cache DIR
-  python scripts/browser_build.py published --page ec2/x-179/z-759 --tile 3_5 --out DIR
+  python scripts/browser_build.py build --page ec2/x-179/z-759 --tile=-5718_-24280 --work DIR --cache DIR
+  python scripts/browser_build.py published --page ec2/x-179/z-759 --tile=-5718_-24280 --out DIR
   python scripts/browser_build.py chunks REGION.mcp ...
   python scripts/browser_build.py palette --out palette.json   (needs EARTHCRAFT_CLIENT_JAR)
   python scripts/browser_build.py bundle --out site/py/earthcraft-py.zip

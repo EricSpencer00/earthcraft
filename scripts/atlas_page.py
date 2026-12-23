@@ -1065,7 +1065,7 @@ def full_tiles(args, log=print):
         env.setdefault('EARTHCRAFT_TEXTURE_PALETTE', str(ROOT / 'dashboard/py/texture-palette.json'))
     command = [sys.executable, '-u', str(ROOT / 'scripts' / 'regional_generate.py'),
                '--control', str(control), '--frame', str(control / 'frame.json'), '--scratch', str(scratch),
-               '--lane', 'base', '--hf-python', sys.executable, '--tiles', ','.join(tiles), '--index-dir', str(control / 'indexes'),
+               '--lane', 'base', '--hf-python', sys.executable, f'--tiles={",".join(tiles)}', '--index-dir', str(control / 'indexes'),
                '--cache-cap', args.cache_cap, '--footprint-cap', args.footprint_cap, '--min-free', args.min_free,
                '--tile-cap', args.tile_cap, '--batch-tiles', str(min(len(tiles), 6)), '--no-wait', '--nice', '0',
                *DETAIL_FLAGS]

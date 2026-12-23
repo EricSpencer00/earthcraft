@@ -112,9 +112,9 @@ try{
   await ready();
   const tiles=chicago.tiles+1900;
   await expect(page.locator('#progress-line')).toHaveText(`${tiles.toLocaleString('en-US')} tiles · 1 building now · newest 3 h ago`);
-  for(const zoom of [6,11]){
+  for(const zoom of [6,11]){  // the middle of New York's page is harbour: close in, look at Brooklyn
     const colours={};
-    for(const [name,at] of Object.entries({chicago:[-87.75,41.87],newYork:middleOf(NEW_YORK),madrid:middleOf(MADRID)})){await look(at,zoom);colours[name]=await colourAt(at);}
+    for(const [name,at] of Object.entries({chicago:[-87.75,41.87],newYork:zoom<10?middleOf(NEW_YORK):[-73.95,40.65],madrid:middleOf(MADRID)})){await look(at,zoom);colours[name]=await colourAt(at);}
     assert.ok(greenish(colours.chicago)&&greenish(colours.newYork),`zoom ${zoom}: detailed is green ${JSON.stringify(colours)}`);
     assert.ok(colours.chicago.every((v,i)=>Math.abs(v-colours.newYork[i])<30),`zoom ${zoom}: Chicago and New York match ${JSON.stringify(colours)}`);
     assert.ok(amberish(colours.madrid),`zoom ${zoom}: basic is amber ${JSON.stringify(colours)}`);

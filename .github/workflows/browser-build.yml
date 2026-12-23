@@ -218,13 +218,13 @@ jobs:
         run: |
           set -o pipefail
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.pick.outputs.page }}" \
-            --tile "${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
+            --tile="${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
             --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Fetch the published tile
         if: steps.pick.outputs.tile != ''
         run: |
           PYTHONPATH=scripts python scripts/browser_build.py published --page "${{ steps.pick.outputs.page }}" \
-            --tile "${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
+            --tile="${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
           PYTHONPATH=scripts python scripts/browser_build.py chunks out/published/region/*.mcp | tee -a out/published.txt
       - name: Build in Pyodide
         if: steps.pick.outputs.tile != ''
@@ -323,7 +323,7 @@ jobs:
           cp -R any/control native-control
           mkdir -p native && mv native-control native/control
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.plan.outputs.page }}" \
-            --tile "${{ steps.plan.outputs.tile }}" --work native --cache cache --palette dashboard/py/texture-palette.json \
+            --tile="${{ steps.plan.outputs.tile }}" --work native --cache cache --palette dashboard/py/texture-palette.json \
             --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Build in Pyodide
         run: |
