@@ -6,7 +6,7 @@ import sys
 import nbtlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from world_border import bounds_for_plan, bounds_for_tiles, update_world_border
+from world_border import bounds_for_tiles, update_world_border
 
 
 class WorldBorderTests(unittest.TestCase):
@@ -26,18 +26,6 @@ class WorldBorderTests(unittest.TestCase):
             self.assertEqual(float(level['BorderCenterZ']), float(runtime['center_z']))
             self.assertEqual(float(level['BorderSize']), float(runtime['size']))
             self.assertEqual(float(runtime['lerp_target']), 4608.0)
-
-    def test_plan_border_does_not_shrink_to_materialized_tiles(self):
-        plan = {'tiles': [
-            {'world_offset_xz': [-4096, -2048], 'size': 256},
-            {'world_offset_xz': [8192, 6144], 'size': 256},
-        ]}
-        planned = bounds_for_plan(plan)
-        materialized = bounds_for_tiles(plan['tiles'][:1])
-        self.assertEqual(planned['min_x'], -4096)
-        self.assertEqual(planned['max_x'], 8448)
-        self.assertGreater(planned['size'], materialized['size'])
-
 
 if __name__ == '__main__':
     unittest.main()

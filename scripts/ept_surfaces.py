@@ -36,13 +36,6 @@ def pair_of(survey):
             'dtm': {'vertical_reference': 'EPT native vertical (NAVD88 metres for USGS 3DEP)'}}
 
 
-def pair_for(tile, frame, catalog):
-    """The newest classified EPT survey over the tile, as a scan pair (None without one)."""
-    from regional_point_catalog import candidates
-    surveys = candidates(tile, frame, catalog) if catalog else []
-    return pair_of(surveys[0]) if surveys else None
-
-
 def select(tile, frame, catalog, destination, cache, min_points=MIN_POINTS):
     """(pair, crop manifest) of the newest survey with returns in the tile, cropped once into
     destination/'ept-points' for the surfaces, building points and trees; (None, None) without one.

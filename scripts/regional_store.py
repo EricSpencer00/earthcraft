@@ -3,12 +3,10 @@
 The one-pass generator keeps raw r.X.Z.mca; worlds compacted by the retired
 external-drive worker (r.X.Z.mca.gz, byte-exact gzip) remain readable.
 """
-from contextlib import contextmanager
 import gzip
 import hashlib
 from pathlib import Path
 
-from region_records import atomic
 
 
 def region_bytes(path):
@@ -22,15 +20,3 @@ def region_hashes(world):
     return {name:hashlib.sha256(region_bytes(region/name)).hexdigest() for name in sorted(names)}
 
 
-@contextmanager
-def materialized(world):
-    """Temporarily expose original MCA bytes to existing offline verifiers."""
-    world=Path(world);created=[]
-    try:
-        for source in (world/'region').glob('r.*.*.mca.gz'):
-            target=source.with_suffix('')
-            if not target.exists():atomic(target,gzip.decompress(source.read_bytes()));created.append(target)
-        yield world
-    finally:
-        for path in created:
-            if path.exists() and path.read_bytes()==gzip.decompress(path.with_suffix('.mca.gz').read_bytes()):path.unlink()

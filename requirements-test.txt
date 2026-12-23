@@ -1,4 +1,2 @@
-# Dependencies for the offline regression suite.
--r requirements-metric.txt
--r requirements-imagery.txt
--r requirements-lidar.txt
+# The offline test suite runs what the pipeline runs.
+-r requirements-atlas.txt

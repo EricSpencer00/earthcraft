@@ -642,12 +642,3 @@ def require_free(path, legacy_reserve, message):
         raise NoSpace(message)
 
 
-def describe(path):
-    """Portable name for a cache path in receipts: 'cache:<relative>'."""
-    if owns(path):
-        return 'cache:' + Path(os.path.normpath(Path(path).absolute())).relative_to(_ACTIVE.root).as_posix()
-    return None
-
-
-def status_json():
-    return json.dumps(_ACTIVE.status() if _ACTIVE else {'active': False})

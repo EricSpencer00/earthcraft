@@ -1,6 +1,15 @@
-# Whole-Earth atlas pages (scripts/atlas_page.py): the regional generator plus Overture reads and uploads.
--r requirements-chicago.txt
--r requirements-lidar.txt
+# Everything the atlas pipeline imports.
+nbtlib==2.0.4
+numpy==2.4.6
+scipy==1.17.1
+pillow==13.0.0
+pyproj==3.7.2
+shapely==2.1.2
+rasterio==1.4.3
+tifffile==2025.6.11
+laspy==2.7.0
+lazrs==0.7.0
+psutil==7.2.2
 duckdb==2.0.0
 # httpfs as a wheel: hosts behind an HTTPS-only proxy cannot fetch extensions.duckdb.org over HTTP
 duckdb-extension-httpfs==2.0.0

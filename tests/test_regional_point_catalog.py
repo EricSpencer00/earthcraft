@@ -168,31 +168,3 @@ class SurveyControlTest(unittest.TestCase):
             self.assertFalse((Path(control) / 'point-surveys').exists())
 
 
-class UpgradeLanesTest(unittest.TestCase):
-    def write(self, control, payload):
-        (Path(control) / 'point-surveys').mkdir(parents=True, exist_ok=True)
-        (Path(control) / 'point-surveys' / 'coverage.json').write_text(json.dumps(payload))
-
-    def test_reads_each_tile_lane_from_the_control_dir(self):
-        with tempfile.TemporaryDirectory() as control:
-            self.write(control, {'schema': regional_point_catalog.COVERAGE_SCHEMA, 'tiles': {
-                '0_0': {'lane': 'lidar', 'surveys': ['CA_Test']},
-                '1_0': {'lane': 'overture', 'surveys': []},
-                '5_5': {'lane': 'bogus', 'surveys': []}}})
-            self.assertEqual(regional_point_catalog.upgrade_lanes(control), {'0_0': 'lidar', '1_0': 'overture'})
-
-    def test_missing_unreadable_or_foreign_file_keeps_every_tile_on_lq(self):
-        with tempfile.TemporaryDirectory() as control:
-            self.assertEqual(regional_point_catalog.upgrade_lanes(control), {})
-            (Path(control) / 'point-surveys').mkdir()
-            (Path(control) / 'point-surveys' / 'coverage.json').write_text('{not json')
-            self.assertEqual(regional_point_catalog.upgrade_lanes(control), {})
-            self.write(control, {'schema': 'other-v9', 'tiles': {'0_0': {'lane': 'lidar'}}})
-            self.assertEqual(regional_point_catalog.upgrade_lanes(control), {})
-
-    def test_round_trips_a_written_coverage_report(self):
-        with tempfile.TemporaryDirectory() as control:
-            report = regional_point_catalog.coverage(PLAN, {'surveys': []})
-            self.write(control, report)
-            self.assertEqual(regional_point_catalog.upgrade_lanes(control),
-                             {tile_id: 'overture' for tile_id in report['tiles']})

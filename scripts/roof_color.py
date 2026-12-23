@@ -16,11 +16,21 @@ import numpy as np
 
 from building_layer import photo_protection
 from inspect_world import read_region
-from cook_city_cache import sha
-from ground_color import nearest_colors
+from region_records import sha
 from material_router import texture_colors
 from metric_world import packed, palette_indices, region_write
 from verify_metric_world import unpack, verify
+
+
+def nearest_colors(rgb,palette):
+    rgb=np.asarray(rgb,dtype=float);palette=np.asarray(palette,dtype=float)
+    if rgb.shape[-1]!=3 or palette.ndim!=2 or palette.shape[1]!=3 or not np.isfinite(rgb).all() or not np.isfinite(palette).all():
+        raise ValueError('Finite RGB triplets required')
+    def linear(values):
+        values=values/255
+        return np.where(values<=.04045,values/12.92,((values+.055)/1.055)**2.4)
+    distances=np.sum((linear(rgb)[...,None,:]-linear(palette))**2*np.array([.2126,.7152,.0722]),axis=-1)
+    return distances.argmin(axis=-1)
 
 
 def roof_mask(owner, valid, shadow, vegetation):

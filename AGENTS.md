@@ -26,8 +26,8 @@ Use free, keyless open data only. Tiles are built on the owner's local machine a
   with a stated spend ceiling.
 - Preserve existing disks, snapshots, checkpoints and published Hugging Face data. Do not cancel or
   delete a persistent cloud request or its instance without the owner's word.
-- A second runner may join when it is free. Give each runner a share (`EARTHCRAFT_SHARD=i/N`) while
-  both run.
+- A second runner may join when it is free. Give each a share nobody has
+  (`EARTHCRAFT_SHARE=i/N`, [docs/HOSTS.md](docs/HOSTS.md)).
 
 ## One of everything
 
@@ -45,6 +45,12 @@ Use free, keyless open data only. Tiles are built on the owner's local machine a
   Hub refuses a commit as over the limit, hf_store opens the next shard by itself and carries on.
   Readers find a path in the newest shard that has it ([docs/DATASET.md](docs/DATASET.md#shards)).
   Do not create any other datasets, and never create a shard by hand.
+
+## Ledger
+
+[docs/LEDGER.md](docs/LEDGER.md) lists every place the code or the data differs from what these docs intend.
+Read it before starting. A change that opens, closes or alters a gap edits its row in the same pull request.
+Code nothing calls does not land: `tests/test_reach.py` fails on it.
 
 ## Commits
 

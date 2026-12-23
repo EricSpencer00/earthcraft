@@ -12,6 +12,8 @@ Face dataset, split into numbered shards, and nowhere else. One site shows it al
 and what is building, a 3D viewer for any tile, and a button to lend your browser to the build. It costs
 nothing to run, holds no player data, and keeps one of everything.
 
+Where it falls short of this today: [docs/LEDGER.md](docs/LEDGER.md).
+
 - **Site:** [ericspencer.us/earthcraft](https://ericspencer.us/earthcraft/) — a map of what is built, and a 3D block viewer.
 - **Data:** [huggingface.co/datasets/EricSpencer00/earthcraft](https://huggingface.co/datasets/EricSpencer00/earthcraft) — the world and every generated tile.
 
@@ -77,15 +79,15 @@ turn the blocks in your browser.
 
 ## What is in a tile
 
-| Layer | Source |
-| --- | --- |
-| Ground height | USGS 3DEP lidar and elevation |
-| Building shapes and heights | USGS lidar points, Overture and OSM footprints |
-| Roof colours | USDA NAIP aerial photos |
-| Walls, floors, windows, a street door | OSM tags and the Cook County Assessor |
-| Trees | Each tree found in the lidar, at its real height and crown size |
-| Sidewalks, driveways, parking, fields, prairie, wetland | NAIP, ESA WorldCover and OSM areas |
-| Roads, rail and water | OpenStreetMap; Lake Michigan from NOAA bathymetry |
+| Layer | Basic, everywhere | Full quality, where US LiDAR exists |
+| --- | --- | --- |
+| Ground height | Mapzen Terrain Tiles | USGS 3DEP LiDAR |
+| Buildings | Overture and OSM footprints, mapped or estimated heights | shapes measured from LiDAR |
+| Roof colours | Sentinel-2 | USDA NAIP aerial photos |
+| Walls, windows, doors | OSM tags and building class | adds street photos and estimated window grids |
+| Trees | Meta/WRI canopy height map | each tree found in the LiDAR |
+| Ground cover | ESA WorldCover and OSM areas | adds NAIP |
+| Roads, rail and water | OpenStreetMap through Overture | same |
 
 No API keys and no Google data. Every layer keeps its source and licence in
 the tile's `earthcraft.json`.
@@ -106,8 +108,8 @@ To lend a whole computer, see [docs/HOSTS.md](docs/HOSTS.md).
    buildings, roads and trees, with colour from satellite and aerial photos.
 3. Tiles go straight to the Hugging Face dataset (`scripts/hf_store.py`); local disk use stays capped.
 4. Builders: the runner takes pages outward from the seed cities in `configs/atlas-seeds.json`, GitHub
-   Actions builds pages further out and rebuilds tiles at full quality from LiDAR, and visitors' browsers
-   build tiles that are merged only when they match the runner's build byte for byte.
+   Actions builds pages further out, and a visitor's browser builds a tile and names it to the gateway, which
+   has a GitHub runner build it again and publish that copy.
 
 See [docs/PIPELINE.md](docs/PIPELINE.md).
 
@@ -145,7 +147,7 @@ write token to upload.
 ## Docs
 
 - [docs/PIPELINE.md](docs/PIPELINE.md) — how pages and tiles are built and published.
-- [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — where a tile's time goes.
+- [docs/LEDGER.md](docs/LEDGER.md) — where the code and data differ from what is intended.
 - [docs/DATASET.md](docs/DATASET.md) — what is in the Hugging Face dataset.
 - [docs/SITE.md](docs/SITE.md) — the map, the 3D viewer, and the view cache.
 - [docs/STREET_DETAIL.md](docs/STREET_DETAIL.md) — the detail passes.

@@ -43,14 +43,6 @@ def bounds_for_tiles(tiles, margin=BORDER_MARGIN_M):
     }
 
 
-def bounds_for_plan(plan, margin=BORDER_MARGIN_M):
-    """Use the frozen plan, never the currently materialized subset."""
-    tiles = plan.get('tiles', [])
-    if not tiles:
-        raise ValueError('City plan has no tiles for its world border')
-    return bounds_for_tiles(tiles, margin=margin)
-
-
 def update_world_border(world, bounds):
     """Write level.dat and data/world_border.dat for a closed world."""
     world = Path(world)

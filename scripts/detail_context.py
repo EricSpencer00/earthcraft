@@ -6,18 +6,15 @@ The canonical save decides where the ground is (``ground_y``) and which
 columns already hold structure (``built``); sources only decide *what* goes
 on that surface. Nothing here writes to a world.
 """
-import json
-from pathlib import Path
 
 import numpy as np
 from affine import Affine
 from pyproj import Transformer
 from rasterio.features import rasterize
 from scipy import ndimage
-from shapely.geometry import LineString, Point, Polygon, shape
+from shapely.geometry import shape
 from shapely.ops import transform as shapely_transform
 
-from detail_render import load_window
 
 GROUND_BLOCKS = {'minecraft:grass_block', 'minecraft:dirt', 'minecraft:coarse_dirt', 'minecraft:podzol',
                  'minecraft:sand', 'minecraft:gravel', 'minecraft:moss_block', 'minecraft:rooted_dirt'}
@@ -57,33 +54,6 @@ class Tile:
 
     def inside(self, x, z):
         return (x >= self.x0) & (x < self.x0 + self.size) & (z >= self.z0) & (z < self.z0 + self.size)
-
-
-def world_surface(region_dir, tile, ylo=40, yhi=470):
-    """Canonical ground and occupancy from the region copies (never the live save)."""
-    vol, names = load_window(region_dir, (tile.x0, tile.z0, tile.x0 + tile.size, tile.z0 + tile.size), ylo, yhi)
-    base = np.array([k.split('[', 1)[0] for k in names], dtype=object)
-    solid = np.array([b not in ('minecraft:air', 'minecraft:cave_air', 'minecraft:void_air') for b in base])
-    occupied = solid[vol]
-    first_air = np.argmax(~occupied, axis=2)
-    surface_y = first_air - 1 + ylo
-    top = vol.shape[2] - 1 - np.argmax(occupied[:, :, ::-1], axis=2) + ylo
-    zz, xx = np.indices(first_air.shape)
-    surface_id = vol[zz, xx, np.maximum(first_air - 1, 0)]
-    # Robust local ground: median of low surface columns in a 31 m window.
-    low = np.where(surface_y <= np.percentile(surface_y, 60) + 2, surface_y, np.nan).astype(float)
-    filled = low.copy()
-    hole = np.isnan(filled)
-    idx = ndimage.distance_transform_edt(hole, return_distances=False, return_indices=True)
-    filled = filled[tuple(idx)]
-    local = ndimage.median_filter(filled, size=31)
-    built = (top > surface_y) | (surface_y > local + 2)
-    ground_cols = ~built
-    idx = ndimage.distance_transform_edt(~ground_cols, return_distances=False, return_indices=True)
-    ground_y = np.where(ground_cols, surface_y, surface_y[tuple(idx)])
-    return {'vol': vol, 'names': names, 'ylo': ylo, 'ground_y': ground_y.astype(np.int32),
-            'surface_key': np.asarray(names, dtype=object)[surface_id], 'surface_id': surface_id,
-            'top_y': top.astype(np.int32), 'built': built}
 
 
 def lidar_rasters(points, tile, cell=1.0, chm_max=32.0):
@@ -132,36 +102,3 @@ def lidar_rasters(points, tile, cell=1.0, chm_max=32.0):
     return out
 
 
-def load_osm(path, tile):
-    """OSM Overpass JSON -> list of {'id','type','tags','geom'} in block coordinates."""
-    data = json.loads(Path(path).read_text())
-    features = []
-    for e in data['elements']:
-        tags = e.get('tags', {})
-        if e['type'] == 'node':
-            if not tags:
-                continue
-            x, z = tile.lonlat_to_block(e['lon'], e['lat'])
-            geom = Point(float(x), float(z))
-        elif e['type'] == 'way' and 'geometry' in e:
-            pts = [(p['lon'], p['lat']) for p in e['geometry'] if p]
-            if len(pts) < 2:
-                continue
-            x, z = tile.lonlat_to_block([p[0] for p in pts], [p[1] for p in pts])
-            coords = list(zip(map(float, x), map(float, z)))
-            closed = e.get('nodes', [None])[0] == e.get('nodes', [None])[-1] and len(coords) >= 4
-            area = closed and (tags.get('area') == 'yes' or any(k in tags for k in ('building', 'landuse', 'leisure', 'natural', 'amenity', 'building:part', 'area:highway')) and tags.get('highway') in (None, 'pedestrian'))
-            geom = Polygon(coords).buffer(0) if area else LineString(coords)
-        else:
-            continue
-        features.append({'id': f"{e['type']}/{e['id']}", 'type': e['type'], 'tags': tags, 'geom': geom})
-    return features, data.get('osm3s', {})
-
-
-def load_geojson(path, tile):
-    data = json.loads(Path(path).read_text())
-    out = []
-    for f in data['features']:
-        if f.get('geometry'):
-            out.append({'properties': f['properties'], 'geom': tile.geometry(f['geometry'])})
-    return out

@@ -5,7 +5,6 @@ import gzip
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,7 +17,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import hf_store as hs  # noqa: E402
-from restore_world_snapshot import restore  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'anvil'
 OWNER = 'EricSpencer00'
@@ -107,6 +105,11 @@ def tar_bytes(members, gz=False):
 
 
 # -- Fake Hub -------------------------------------------------------------------
+
+def bitmap_has(bitmap, cx, cz):
+    index = (cx & 31) + (cz & 31) * 32
+    return bool(bitmap[index >> 3] >> (index & 7) & 1)
+
 
 class FakeHTTPError(Exception):
     def __init__(self, status, headers=None, message=''):
@@ -408,7 +411,7 @@ class RegionIndexTests(unittest.TestCase):
         self.assertEqual(bits[3], 0b1000_0000)  # chunk 31 -> byte 3, bit 7
         for lx in range(32):
             for lz in range(32):
-                self.assertEqual(hs.bitmap_has(bits, lx, lz), (lx, lz) in expected)
+                self.assertEqual(bitmap_has(bits, lx, lz), (lx, lz) in expected)
 
     def test_round_trip_against_a_real_region_header(self):
         header = (FIXTURES / 'oakbrook-r.-54.8-header.bin').read_bytes()
@@ -429,7 +432,7 @@ class RegionIndexTests(unittest.TestCase):
                              int.from_bytes(entry[:3], 'big') > 0 and entry[3] > 0)
         self.assertEqual(present, {(cx & 31, cz & 31) for cx, cz in expected})
         for cx, cz in expected:
-            self.assertTrue(hs.bitmap_has(bits, cx, cz))  # negative world chunks use the same & 31 rule
+            self.assertTrue(bitmap_has(bits, cx, cz))  # negative world chunks use the same & 31 rule
 
     def test_buckets_use_floor_division(self):
         for x, bx in ((0, 0), (15, 0), (16, 1), (-1, -1), (-16, -1), (-17, -2), (-54, -4)):
@@ -642,186 +645,6 @@ class PushWorldTests(unittest.TestCase):
         self.assertEqual(sorted(uploaded), sorted(['world/region/-2/r.-17.3.mca', 'world/index/regions.json',
                                                    'world/manifest.json', 'catalog.json']))
         self.assertGreater(result['skipped_unchanged'], 5)
-
-
-class MigrateFixture:
-    def __init__(self, hub):
-        self.release = 'e' * 64
-        tile_manifest = json.dumps({'excludes': ['player state', 'credentials'], 'entries': []}).encode()
-        good = tar_bytes([('manifest.json', tile_manifest), ('1_2/r.1.2.mca.gz', gzip.compress(region_bytes([(0, 0)])))])
-        good2 = tar_bytes([('manifest.json', tile_manifest), ('3_4/r.3.4.mca.gz', gzip.compress(region_bytes([(1, 0)])))])
-        bad = tar_bytes([('manifest.json', tile_manifest), ('playerdata/x.dat', b'player')])
-        shards = {}
-        source = {}
-        for raw in (good, good2, bad):
-            sha = hashlib.sha256(raw).hexdigest()
-            path = f'generated-tiles/v1/shards/{sha[:2]}/{sha}.tar'
-            shards[sha] = {'path': path, 'bytes': len(raw), 'sha256': sha}
-            source[path] = raw
-        self.bad_path = f'generated-tiles/v1/shards/{hashlib.sha256(bad).hexdigest()[:2]}/{hashlib.sha256(bad).hexdigest()}.tar'
-        source['generated-tiles/v1/index.json'] = json.dumps({
-            'schema': 'earthcraft.generated-tile-index.v1', 'plan_sha256': 'p' * 64, 'shards': shards,
-            'tiles': {'1_2': {}, '3_4': {}}, 'attribution': [{'source': 'OpenStreetMap contributors'}]}).encode()
-        validation = 'validations/v1/' + 'a' * 64 + '/'
-        source[validation + 'manifest.json'] = json.dumps({'player_data_present': False}, indent=2).encode()
-        source[validation + 'world.tar'] = tar_bytes([('world/level.dat', level_dat(with_player=False)),
-                                                      ('world/region/r.-52.-1.mca', region_bytes([(2, 2)]))])
-        meta_members = [('level.dat', level_dat()), ('level.dat_old', level_dat()),
-                        (f'playerdata/{PLAYER_UUID}.dat', b'inventory'), (f'stats/{PLAYER_UUID}.json', b'{}'),
-                        (f'advancements/{PLAYER_UUID}.json', b'{}'), ('data/scoreboard.dat', scoreboard_dat()),
-                        ('server-verification.json', json.dumps({'h': {f'playerdata/{PLAYER_UUID}.dat': 'x',
-                                                                       'level.dat': 'y'}}, indent=2).encode()),
-                        ('resources.zip', b'PK\x05\x06' + bytes(18)), ('earthcraft.json', b'{"ok": true}')]
-        metadata = tar_bytes(meta_members, gz=True)
-        overworld = tar_bytes([('region/r.0.0.mca', region_bytes([(0, 0)]))], gz=True)
-        restore_script = (Path(__file__).resolve().parents[1] / 'scripts' / 'restore_world_snapshot.py').read_bytes()
-
-        def records(members):
-            return [{'path': n, 'bytes': len(d), 'sha256': hashlib.sha256(d).hexdigest()} for n, d in members]
-
-        snapshot = {'schema': 'earthcraft-world-snapshot-v1', 'snapshot_id': hs.SNAPSHOT_ID, 'state': 'complete',
-                    'created_utc': '2026-10-02T04:47:11+00:00', 'minecraft_version': '1.21.10', 'region_span': 8,
-                    'minecraft_chunks': 1, 'excluded': ['session.lock'],
-                    'file_count': len(meta_members) + 1,
-                    'source_bytes': sum(len(d) for _, d in meta_members) + len(region_bytes([(0, 0)])),
-                    'compressed_bytes': len(metadata) + len(overworld),
-                    'shards': [{'key': 'metadata', 'path': 'shards/metadata.tar.gz', 'bytes': len(metadata),
-                                'sha256': hashlib.sha256(metadata).hexdigest(), 'files': records(meta_members)},
-                               {'key': 'overworld/x0_z0', 'path': 'shards/overworld/x0_z0.tar.gz',
-                                'bytes': len(overworld), 'sha256': hashlib.sha256(overworld).hexdigest(),
-                                'files': records([('region/r.0.0.mca', region_bytes([(0, 0)]))])}]}
-        prefix = hs.SNAPSHOT_PREFIX
-        source.update({prefix + 'manifest.json': json.dumps(snapshot, indent=2).encode(),
-                       prefix + 'shards/metadata.tar.gz': metadata,
-                       prefix + 'shards/overworld/x0_z0.tar.gz': overworld,
-                       prefix + 'restore_world_snapshot.py': restore_script,
-                       prefix + 'README.md': b'private card', 'README.md': b'private card',
-                       '.gitattributes': b'*.tar filter=lfs'})
-        hub.add_repo(hs.SOURCE_REPO, source, private=True)
-        preview = {'index.json': b'{"preview": 1}', 'ATTRIBUTION.md': b'credit', '.gitattributes': b'x'}
-        native = {'index.json': b'{"native": "cross-repo links"}', 'README.md': b'native card',
-                  '.gitattributes': b'x'}
-        hub.add_repo('EricSpencer00/earthcraft-oakbrook-source-bound-preview', preview)
-        hub.add_repo('EricSpencer00/earthcraft-oakbrook-native-chunks', native)
-        release = f'releases/{self.release}/'
-        self.catalog = {'schema': 'earthcraft.public-catalog.v1', 'release_id_sha256': self.release,
-                        'atlas': {'summary': {'path': release + 'atlas/summary.json'}}, 'regions': [{'id': 'oakbrook'}],
-                        'publication_allowed': True}
-        hub.add_repo(REPO, {'catalog.json': hs.canonical_json(self.catalog), 'README.md': b'old card',
-                            release + 'preview/index.json': preview['index.json'],
-                            release + 'preview/ATTRIBUTION.md': preview['ATTRIBUTION.md'],
-                            release + 'native/README.md': native['README.md']})
-        self.snapshot = snapshot
-
-
-class MigrateTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.base = Path(self.tmp.name)
-        self.hub = FakeHub()
-        self.fixture = MigrateFixture(self.hub)
-        self.ctx = make_ctx(self.base / 'scratch', self.hub, cap=80 * 2**20, batch_files=3)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def download_snapshot(self, files):
-        package = self.base / 'package'
-        for path, data in files.items():
-            if path.startswith(hs.SNAPSHOT_PREFIX):
-                target = package / path[len(hs.SNAPSHOT_PREFIX):]
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-        return package
-
-    def test_full_migration(self):
-        report = hs.migrate(self.ctx, {'tiles', 'validations', 'snapshot', 'oakbrook', 'card'})
-        files = self.hub.repos[REPO]['files']
-        source = self.hub.repos[hs.SOURCE_REPO]['files']
-        for path, data in source.items():
-            if path.startswith('generated-tiles/v1/') and path != self.fixture.bad_path:
-                self.assertEqual(files['tiles/v1/' + path[len('generated-tiles/v1/'):]], data)
-            if path.startswith('validations/v1/'):
-                self.assertEqual(files[path], data)
-        self.assertEqual(len(report['held']), 1)
-        self.assertNotIn('tiles/v1/' + self.fixture.bad_path[len('generated-tiles/v1/'):], files)
-        # Snapshot: geographic shard identical, metadata repacked without players.
-        prefix = hs.SNAPSHOT_PREFIX
-        self.assertEqual(files[prefix + 'shards/overworld/x0_z0.tar.gz'], source[prefix + 'shards/overworld/x0_z0.tar.gz'])
-        with tarfile.open(fileobj=io.BytesIO(files[prefix + 'shards/metadata.tar.gz']), mode='r:gz') as archive:
-            names = archive.getnames()
-            level = archive.extractfile('level.dat').read()
-            receipt = archive.extractfile('server-verification.json').read()
-        self.assertEqual(sorted(names), ['data/scoreboard.dat', 'earthcraft.json', 'level.dat',
-                                         'resources.zip', 'server-verification.json'])
-        self.assertFalse(hs.level_summary(level)['has_player'])
-        self.assertEqual(json.loads(receipt), {'h': {'level.dat': 'y'}})
-        for path, data in files.items():
-            self.assertFalse(hs.contains_identifier(data, {PLAYER_UUID, PLAYER_NAME}), path)
-        manifest = json.loads(files[prefix + 'manifest.json'])
-        self.assertEqual(manifest['file_count'], self.fixture.snapshot['file_count'] - 4)
-        self.assertEqual(manifest['public_redaction']['removed_files'],
-                         {'playerdata/': 1, 'stats/': 1, 'advancements/': 1, 'level.dat_old': 1})
-        restored = restore(self.download_snapshot(files), self.base / 'restored')
-        self.assertTrue(restored['complete_save'])
-        self.assertFalse((self.base / 'restored' / 'playerdata').exists())
-        self.assertNotIn('README.md', [p for p in files if p == 'README.md' and files[p] == b'private card'])
-        # Oakbrook: identical files verified, the missing native index preserved under archive/.
-        oak = report['oakbrook']['EricSpencer00/earthcraft-oakbrook-native-chunks']
-        self.assertEqual(oak['archived_missing'], ['index.json'])
-        self.assertEqual(oak['identical_in_releases'], 1)
-        archived = [p for p in files if p.startswith('archive/')]
-        self.assertEqual(len(archived), 1)
-        self.assertEqual(files[archived[0]], b'{"native": "cross-repo links"}')
-        self.assertEqual(report['oakbrook']['EricSpencer00/earthcraft-oakbrook-source-bound-preview']
-                         ['archived_missing'], [])
-        # Catalog: additive, existing descriptors untouched, every new descriptor checks out.
-        catalog = json.loads(files['catalog.json'])
-        for key, value in self.fixture.catalog.items():
-            self.assertEqual(catalog[key], value)
-        self.assertEqual(catalog['tiles']['v1']['shard_count'], 2)
-        self.assertEqual(catalog['world']['status'], 'awaiting-first-sync')
-        for desc in ([catalog['tiles']['v1']['index'], catalog['snapshots'][0]['manifest']] +
-                     catalog['validations']['v1'][0]['files'] + catalog['archive']['files']):
-            self.assertEqual(hashlib.sha256(files[desc['path']]).hexdigest(), desc['sha256'], desc['path'])
-            self.assertEqual(len(files[desc['path']]), desc['bytes'])
-        self.assertIn(b'No player data is published', files['README.md'])
-        # Private-only files were not copied.
-        self.assertNotIn('.gitattributes', [p for p in files if files[p] == b'*.tar filter=lfs'])
-        self.assertNotIn('restore_world_snapshot.py', files)
-        # Self-cleaning scratch: only the ledger and empty client cache dirs remain.
-        leftovers = [p for p in (self.base / 'scratch').rglob('*') if p.is_file() and 'ledger' not in p.parts]
-        self.assertEqual(leftovers, [])
-        # verify subcommand over the ledger and over the tile index with the legacy prefix rewrite.
-        ledger = self.ctx.guard.path('ledger', 'migrate.json')
-        self.assertTrue(hs.verify(self.ctx, str(ledger))['passed'])
-        check = hs.verify(self.ctx, 'hf:tiles/v1/index.json', rewrite=('generated-tiles/v1/', 'tiles/v1/'))
-        self.assertEqual((check['checked'], check['ok']), (3, 2))
-        self.assertEqual(len(check['missing']), 1)  # the held shard
-
-    def test_subset_then_resume_is_idempotent(self):
-        hs.migrate(self.ctx, {'tiles'}, limit=2)
-        first = len(self.hub.commits)
-        report = hs.migrate(self.ctx, {'tiles', 'validations'})
-        self.assertGreaterEqual(report['already_present'], 1)
-        again = hs.migrate(self.ctx, {'tiles', 'validations'})
-        self.assertEqual(again['copied'], 0)
-        self.assertGreater(len(self.hub.commits), first)
-        self.assertEqual(again['commits'], [])
-
-    def test_scratch_cap_is_never_exceeded(self):
-        self.ctx.guard.cap = 70 * 2**20  # downloads are admitted with a 64 MiB margin
-        hs.migrate(self.ctx, {'tiles', 'validations', 'snapshot'})
-        self.assertLessEqual(self.ctx.guard.peak_used, self.ctx.guard.cap)
-
-    def test_tampered_remote_fails_verification(self):
-        hs.migrate(self.ctx, {'tiles'})
-        files = self.hub.repos[REPO]['files']
-        victim = next(p for p in files if p.startswith('tiles/v1/shards/'))
-        files[victim] = files[victim][:-1] + b'!'
-        result = hs.verify(self.ctx, str(self.ctx.guard.path('ledger', 'migrate.json')))
-        self.assertFalse(result['passed'])
-        self.assertEqual(result['hash_mismatch'], [victim])
 
 
 class CliTests(unittest.TestCase):
