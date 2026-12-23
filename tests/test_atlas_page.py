@@ -96,28 +96,46 @@ class AtlasPageTests(unittest.TestCase):
         ledger['pages'][first.id]['state'] = 'active'
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
+    def test_new_ground_comes_before_rebuilding_old_pages(self):
+        seeds, first = [('sf', *SF)], atlas.address_for(*SF)
+        ledger = {'pages': {first.id: {'state': 'complete', 'terrain': 'old'}}}
+        fresh = atlas_page.next_pages(ledger, seeds, 1)[0]
+        self.assertNotEqual(fresh, first)
+        breadth = {'pages': {fresh.id: {'state': 'complete'}}}  # built by the other lane: not new either
+        self.assertNotIn(atlas_page.next_pages(ledger, seeds, 1, breadth)[0], (first, fresh))
+        with mock.patch.object(atlas_page, 'page_order', return_value=[first, fresh]):
+            self.assertEqual(atlas_page.next_pages(ledger, seeds, 5), [fresh, first])
+
+    def test_first_built_survives_a_rebuild(self):
+        page, ledger = atlas.address_for(*SF), {}
+        atlas_page.record_page(ledger, page, {'state': 'active'})
+        self.assertNotIn('first_built_utc', ledger['pages'][page.id])
+        atlas_page.record_page(ledger, page, {'state': 'complete'})
+        built = ledger['pages'][page.id]['first_built_utc']
+        with mock.patch.object(atlas_page, 'utc_now', return_value='later'):
+            atlas_page.record_page(ledger, page, {'state': 'active'})
+            atlas_page.record_page(ledger, page, {'state': 'complete'})
+        self.assertEqual(ledger['pages'][page.id]['first_built_utc'], built)
+        old = {'pages': {page.id: {'state': 'complete'}}}  # finished before the field existed: not new ground
+        atlas_page.record_page(old, page, {'state': 'complete'})
+        self.assertIsNone(old['pages'][page.id]['first_built_utc'])
+
     def test_pages_built_before_the_terrain_model_are_reselected_for_rebuild(self):
         seeds = [('sf', *SF)]
         first = atlas.address_for(*SF)
         for entry in ({'state': 'complete', 'water': atlas_water.VERSION},
                       {'state': 'complete', 'water': 'sea-level-v1', 'terrain': 'old'}):
-            self.assertEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
+            self.assertFalse(atlas_page.done(entry))
         entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION, 'cover': atlas_cover.VERSION, 'canopy': atlas_canopy.VERSION, 'colour': atlas_colour.VERSION}
         self.assertNotEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
 
     def test_pages_built_before_land_cover_are_reselected_for_rebuild(self):
-        seeds = [('sf', *SF)]
-        first = atlas.address_for(*SF)
         entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION}
-        self.assertEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
         self.assertFalse(atlas_page.done(entry))
 
     def test_pages_built_before_canopy_trees_are_reselected_for_rebuild(self):
-        seeds = [('sf', *SF)]
-        first = atlas.address_for(*SF)
         entry = {'state': 'complete', 'water': atlas_water.VERSION, 'terrain': atlas_page.TERRAIN_VERSION,
                  'cover': atlas_cover.VERSION}
-        self.assertEqual(atlas_page.next_pages({'pages': {first.id: entry}}, seeds, 1)[0], first)
         self.assertFalse(atlas_page.done(entry))
         self.assertTrue(atlas_page.done({**entry, 'canopy': atlas_canopy.VERSION, 'colour': atlas_colour.VERSION}))
 
@@ -299,10 +317,10 @@ class BreadthTests(unittest.TestCase):
 
     def test_pick_leaves_the_runner_its_front_and_skips_pages_built_in_breadth(self):
         current = {'state': 'complete', **atlas_page.versions()}
-        ledger = {'ec1/b0100/c0000': current, 'ec1/b0100/c0001': {'state': 'complete'}}  # c0001 is stale: unfinished
+        ledger = {'ec1/b0100/c0000': current, 'ec1/b0100/c0001': {'state': 'complete'}}  # c0001 is stale: rebuilt last
         breadth = {'ec1/b0100/c0004': current, 'ec1/b0100/c0005': {'state': 'partial', **atlas_page.versions()}}
         self.assertEqual(self.pick(ledger, breadth, skip=2),
-                         ['ec1/b0100/c0005', 'ec1/b0100/c0003', 'ec1/b0100/c0006'], 'the page left half built comes first')
+                         ['ec1/b0100/c0005', 'ec1/b0100/c0006', 'ec1/b0100/c0007'], 'the page left half built comes first')
 
     def test_builders_with_different_shares_never_pick_the_same_page(self):
         partial = {f'ec1/b0100/c{i:04d}': {'state': 'partial', **atlas_page.versions()} for i in range(2, 5)}
@@ -726,9 +744,11 @@ class DetailLaneTests(unittest.TestCase):
                     mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
                     mock.patch.object(atlas_page, 'save_ledger'), \
                     mock.patch.object(atlas_page, 'restore_journal'), \
+                    mock.patch.object(atlas_page, 'survey_hook') as surveys, \
                     mock.patch.object(atlas_page, 'publish_detail') as detail:
                 atlas_page.run(args, log=lambda *_, **__: None)
             self.assertEqual(generator.call_args.kwargs.get('lane', 'lq'), lane)
+            self.assertEqual(surveys.called, lane == 'base')
             if lane == 'base':
                 self.assertEqual(generator.call_args.kwargs['extra'], atlas_page.DETAIL_EXTRA)
                 self.assertEqual(detail.call_args.args[1]['state'], 'complete')

@@ -3,7 +3,6 @@
 The served orthophoto is not a facade image or a guaranteed true orthophoto of
 building roofs. Keep dates, source IDs and missing observations explicit.
 """
-import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -126,6 +125,16 @@ def cog_crop(attrs, crs, lonlat_bounds, left, top, width, height, pixel, output)
             'via': 'planetary-computer-cog', 'stac_item': items[0]['id']}
 
 
+def item_epsg(props):
+    """The capture's EPSG number: STAC renamed proj:epsg (26918) to proj:code ('EPSG:26918')."""
+    return props.get('proj:epsg') or int(props['proj:code'].removeprefix('EPSG:'))
+
+
+def year_rank(year, preferred):
+    """Closest year first; newest first when the survey's name carries no year."""
+    return -year if preferred is None else abs(year - preferred)
+
+
 def stac_choose(meta, lonlat_bounds, preferred_year=2022, target_capture=None):
     """When the USGS service cannot answer: choose the capture from Planetary Computer's NAIP catalog
     with the same rules (one 4-band <=1 m capture covering the whole scene; closest year or
@@ -149,14 +158,14 @@ def stac_choose(meta, lonlat_bounds, preferred_year=2022, target_capture=None):
         if not transform_geometry(project.transform, shape(item['geometry'])).covers(area):
             continue
         captured = datetime.fromisoformat(props['datetime'].replace('Z', '+00:00'))
-        rank = rank_capture(captured.isoformat(), target_capture) if target_capture else (abs(captured.year - preferred_year), 0)
+        rank = rank_capture(captured.isoformat(), target_capture) if target_capture else (year_rank(captured.year, preferred_year), 0)
         choices.append((*rank, gsd, item['id'], item, captured))
     if not choices:
         raise ValueError('No single <=1m four-band NAIP capture covers the requested scene')
     *_, item, captured = min(choices, key=lambda row: row[:-2])
     attrs = {'acquisition_date': int(captured.timestamp() * 1000), 'Year': captured.year, 'Category': 1,
              'resolution_value': float(item['properties']['gsd']), 'OBJECTID': None,
-             'stac_item': item['id'], 'epsg': item['properties'].get('proj:epsg')}
+             'stac_item': item['id'], 'epsg': item_epsg(item['properties'])}
     return attrs, item['assets']['image']['href']
 
 
@@ -213,7 +222,7 @@ def choose_source(records, meta, preferred_year=2022, target_capture=None):
                 except (ValueError, OverflowError, OSError):
                     continue
             else:
-                time_rank = (abs(attrs['Year']-preferred_year),0)
+                time_rank = (year_rank(attrs['Year'], preferred_year),0)
             choices.append((*time_rank, attrs['resolution_value'], attrs['OBJECTID'], feature))
     if not choices: raise ValueError('No single <=1m four-band NAIP source covers the requested scene')
     return min(choices, key=lambda row: row[:-1])[-1]
@@ -252,29 +261,6 @@ def normalize_crop(path, grid, max_pixels=2_000_000):
     ndvi,shadow,vegetation,usable=spectral_masks(bands,valid)
     return {'bands':bands,'valid':valid,'ndvi':ndvi,'shadow_candidate':shadow,
             'vegetation_candidate':vegetation,'usable_candidate':usable}
-
-
-def replay(imagery, output):
-    """Verify cached sources and normalized arrays without making network requests."""
-    imagery,output=Path(imagery),Path(output)
-    if output.exists():raise FileExistsError(output)
-    report=json.loads((imagery/'imagery.json').read_text())
-    for asset in report['assets']:
-        name=asset['file']
-        if Path(name).name!=name:raise ValueError('Source asset leaves imagery directory')
-        if hashlib.sha256((imagery/name).read_bytes()).hexdigest()!=asset['sha256']:
-            raise ValueError('Frozen imagery source checksum changed')
-    arrays=normalize_crop(imagery/'served-crop.tif',report['source_grid'],report.get('normalization_pixel_limit',2_000_000))
-    with np.load(imagery/'metric-imagery.npz',allow_pickle=False) as original:
-        if set(original.files)!=set(arrays):raise ValueError('Normalized imagery schema changed')
-        for key,array in arrays.items():np.testing.assert_array_equal(array,original[key])
-    output.mkdir(parents=True)
-    np.savez(output/'metric-imagery.npz',**arrays)
-    result={'status':'offline_normalization_replay_equal','arrays_compared':sorted(arrays),
-            'source':str(imagery),'network_requests':0,'world_modified':False,
-            'geographic_accuracy_verified':False,'llm_used':False}
-    (output/'replay.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
-    return result
 
 
 def acquire(source, output, preferred_year=2022, target_capture=None):
@@ -404,15 +390,3 @@ def acquire(source, output, preferred_year=2022, target_capture=None):
     (output/'imagery.json').write_text(json.dumps(report,indent=2))
     print(json.dumps({k:report[k] for k in ('status','capture_date_utc','source_pixel_resolution_m','download_bytes','valid_cells','spectral_candidates')},indent=2))
     return report
-
-
-if __name__ == '__main__':
-    p=argparse.ArgumentParser(description=__doc__)
-    mode=p.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--source',type=Path);mode.add_argument('--replay',type=Path)
-    p.add_argument('--output',type=Path,required=True)
-    p.add_argument('--preferred-year',type=int,default=2022)
-    p.add_argument('--target-capture',help='Actual target capture ISO date/month/year; not dataset publication year')
-    a=p.parse_args()
-    if a.replay:replay(a.replay,a.output)
-    else:acquire(a.source,a.output,a.preferred_year,a.target_capture)

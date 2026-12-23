@@ -282,7 +282,7 @@ class RunLoopLayoutTests(unittest.TestCase):
         write.assert_not_called()
         publish.assert_not_called()
         self.assertEqual(entry['state'], 'complete')
-        self.assertEqual(set(entry), {'state', 'tiles', 'failed_stages', 'water', 'terrain', 'cover', 'canopy', 'colour', 'updated_utc'})
+        self.assertEqual(set(entry), {'state', 'tiles', 'failed_stages', 'water', 'terrain', 'cover', 'canopy', 'colour', 'updated_utc', 'first_built_utc'})
 
     def test_v4_run_writes_the_archive_and_records_it(self):
         entry, write, _ = self.run_one_page({atlas_page.LAYOUT_ENV: 'v4'})
