@@ -17,6 +17,7 @@ so its folder can be uploaded and deleted while the run goes on.
 """
 import argparse
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import io
 import json
@@ -336,11 +337,11 @@ def package(tile, plan, region, report, sources, root):
 def published_pages(dataset, ledger):
     """[SourcePage] of every page of the archive that holds tiles."""
     pages = []
-    for page_id, entry in sorted(ledger.get('pages', {}).items()):
-        if entry.get('state') not in ('complete', 'active', 'partial'):
-            continue
-        root = f'{layers.EARTH_PAGES}/{page_id.split("/", 1)[1]}'
-        plan = atlas_page.read_json(dataset, f'{root}/plan.json')
+    roots = [f'{layers.EARTH_PAGES}/{page_id.split("/", 1)[1]}' for page_id, entry in sorted(ledger.get('pages', {}).items())
+             if entry.get('state') in ('complete', 'active', 'partial')]
+    with ThreadPoolExecutor(8) as pool:
+        plans = list(pool.map(lambda root: atlas_page.read_json(dataset, f'{root}/plan.json'), roots))
+    for root, plan in zip(roots, plans):
         if plan:
             paths = {f'{root}/{tile["id"]}/tile.json': tile['id'] for tile in plan['tiles']}
             pages.append(SourcePage(root, plan, lambda paths=paths: [paths[p] for p in dataset.info(list(paths))]))
