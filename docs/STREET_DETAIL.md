@@ -23,7 +23,8 @@ road block.
 ## Sources
 
 USGS 3DEP LiDAR (public domain), OpenStreetMap (ODbL), City of Chicago open
-data (city terms), Panoramax and Mapillary street photos (CC BY-SA). Never
+data (city terms), Panoramax and Mapillary street photos (CC BY-SA), and for
+landmarks Wikimedia Commons photos (licence recorded per photo). Never
 Google Street View or Google map tiles. The City streetlight data has no stated
 licence, so it has its own `streetlights` layer and can be left out.
 
@@ -89,8 +90,9 @@ still the generic block. A new block is added only where the world has no struct
 export is refused when its median distance to the LiDAR is over 1.5 m, its coverage is over 2.5 m, its
 heading is unconfirmed or more than 45° from the photos' geotags, or a photo has no author or licence.
 
-photoscan collects photos from Wikimedia Commons, which the source rule in AGENTS.md does not list. Until the
-owner adds it, do not publish a layer made from Commons photos.
+photoscan collects openly licensed photos from Wikimedia Commons, which AGENTS.md allows for landmarks. The layer
+manifest lists every photo's author, licence and link; keep that list with anything made from the layer. Many
+Commons photos are CC BY-SA, and those terms have not been checked against the dataset's ODbL yet.
 
 ## Mapillary
 
