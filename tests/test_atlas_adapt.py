@@ -185,8 +185,9 @@ class AdaptTests(unittest.TestCase):
         self.assertEqual(manifest['plan_sha256'], atlas_adapt.digest(plan))   # so the generator adopts it
         self.assertEqual(regional_tiles.audit_region(region, tx, tz), 1024)
 
-    def test_run_lists_the_pages_of_both_ledgers(self):
-        ledgers = {name: {'pages': {f'ec1/{page.root.split("ec1/")[1]}': {'state': 'complete'}}}
+    def hub(self):
+        """read_json and a reader over the two archive pages, one in each ledger."""
+        ledgers = {name: {'pages': {page.root.removeprefix('tiles/atlas/v3/'): {'state': 'complete'}}}
                    for name, page in zip(('ledger', 'breadth-ledger'), self.archive.pages)}
         plans = {root: plan for root, plan, _ in self.archive.plans}
 
@@ -194,11 +195,37 @@ class AdaptTests(unittest.TestCase):
             folder, name = path.rsplit('/', 1)
             return plans.get(folder) if name == 'plan.json' else \
                 ledgers.get(name[:-5]) if folder == 'tiles/atlas/v3/ec1' else None
+        return mock.patch.object(atlas_page, 'read_json', read_json), SimpleNamespace(
+            read=lambda path, limit=None: self.archive.read(path), info=lambda paths: paths)
+
+    def test_pages_come_from_both_ledgers(self):
+        read_json, reader = self.hub()
         seen = []
-        with mock.patch.object(atlas_page, 'read_json', read_json):
-            atlas_adapt.run(SimpleNamespace(command='pages', page=None, repo='r'), dataset=object(), log=seen.append)
+        with read_json:
+            atlas_adapt.run(SimpleNamespace(command='pages', page=None), dataset=reader, log=seen.append)
         reached = set().union(*(atlas_adapt.reached_pages(page) for page in self.archive.pages))
         self.assertEqual(sorted(seen), sorted(address.id for address in reached))
+
+    def test_run_writes_the_page_and_its_ledger_to_disk_and_does_not_make_it_twice(self):
+        read_json, reader = self.hub()
+        tx, tz = self.tile
+        address = grid.PageAddress(tx // 32, tz // 32)
+        prefix = atlas_page.page_root(address)
+        plan = {'tiles': [{'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': tx * 512, 'north': -tz * 512,
+                           'size': 512, 'world_offset_xz': [tx * 512, tz * 512]}],
+                'tile_prefix': prefix, 'frame': {'crs': grid.lobe_crs('north-america'), 'layer': 0}}
+        planned = mock.Mock(return_value=(plan, None))
+        with tempfile.TemporaryDirectory() as out, read_json, mock.patch.object(atlas_page, 'publish') as publish:
+            args = SimpleNamespace(command='run', page=[address.id], out=out)
+            try:
+                for _ in range(2):
+                    atlas_adapt.run(args, dataset=reader, plan_page=planned, log=lambda *a, **k: None)
+            finally:
+                regional_tiles.set_prefix('tiles/v2')
+            self.assertTrue((Path(out) / prefix / f'{tx}_{tz}' / 'region' / f'r.{tx}.{tz}.mcp').exists())
+            entry = json.loads((Path(out) / 'tiles/atlas/v3/ec2/ledger.json').read_text())['pages'][address.id]
+        self.assertEqual((entry['state'], entry['adapted'], entry['first_built_utc']), ('active', 1, None))
+        self.assertEqual((planned.call_count, publish.call_count), (1, 0))
 
 
 if __name__ == '__main__':

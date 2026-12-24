@@ -10,7 +10,10 @@ larger than one block a metre some columns repeat, and where it is smaller (9 of
 this was written, by at most 0.6%) a few are skipped. Tiles whose ground is not all published are left for the generator.
 
   atlas_adapt.py pages                              grid pages the published pages reach
-  atlas_adapt.py run [--page ec2/x-1015/z-461 ...]  adapt whole pages, publish them and record them in the ledger
+  atlas_adapt.py run [--page ec2/x-1015/z-461 ...]  adapt whole pages into --out, laid out as the dataset
+
+It reads every shard of the dataset and writes only to local disk. A page in --out's ledger.json is not made again,
+so its folder can be uploaded and deleted while the run goes on.
 """
 import argparse
 from collections import OrderedDict
@@ -368,13 +371,12 @@ def adapt_page(address, sources, plan, out, log=print):
     return done
 
 
-def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.plan_page, log=print):
+def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
     dataset = dataset or atlas_page.reader(args.repo)
     archive = {'pages': {}}
     for name in ('breadth-ledger', 'ledger'):
         found = atlas_page.read_json(dataset, f'{layers.EARTH_PAGES}/{name}.json') or {}
         archive['pages'].update(found.get('pages', {}))
-    ledger = atlas_page.read_json(dataset, layers.EARTH_LEDGER) or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}}
     pages = published_pages(dataset, archive)
     wanted = sorted(set().union(*(reached_pages(page) for page in pages)) if pages else set())
     if args.command == 'pages':
@@ -383,7 +385,10 @@ def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.
         return 0
     if args.page:
         wanted = [atlas_page.parse_page(page) for page in args.page]
-    work = Path(args.work).resolve()
+    root = Path(args.out).resolve()
+    work, book = root / 'work', root / layers.EARTH_LEDGER
+    ledger = (json.loads(book.read_text()) if book.exists() else atlas_page.read_json(dataset, layers.EARTH_LEDGER)
+              or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}})
     for address in wanted:
         if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
             continue
@@ -397,16 +402,16 @@ def run(args, *, dataset=None, publish=atlas_page.publish, plan_page=atlas_page.
             atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
             done = adapt_page(address, sources, plan, out, log=log)
             (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
-            publish(out, atlas_page.page_root(address), repo=args.repo, scratch=work / 'hf', python=sys.executable)
-            shutil.rmtree(out)
+            page = root / atlas_page.page_root(address)
+            shutil.rmtree(page, ignore_errors=True)
+            page.parent.mkdir(parents=True, exist_ok=True)
+            out.rename(page)
             # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
             # No first_built_utc: moved ground is not new ground to monitor.py.
             entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
         atlas_page.record_page(ledger, address, skip or entry)
-        staging = work / 'ledger'
-        staging.mkdir(parents=True, exist_ok=True)
-        (staging / 'ledger.json').write_text(json.dumps(ledger, indent=1, sort_keys=True))
-        publish(staging, layers.EARTH, repo=args.repo, scratch=work / 'hf', python=sys.executable)
+        book.parent.mkdir(parents=True, exist_ok=True)
+        book.write_text(json.dumps(ledger, indent=1, sort_keys=True))
         log(json.dumps({'event': 'page_adapted', 'page': address.id, **(skip or entry)}), flush=True)
     return 0
 
@@ -416,7 +421,7 @@ def main(argv=None):
     parser.add_argument('command', choices=('pages', 'run'))
     parser.add_argument('--page', action='append', help='a grid page (default: every page the archive reaches)')
     parser.add_argument('--repo', default='EricSpencer00/earthcraft')
-    parser.add_argument('--work', default='runs/scratch/atlas-adapt')
+    parser.add_argument('--out', default='runs/scratch/atlas-adapt')
     return run(parser.parse_args(argv))
 
 
