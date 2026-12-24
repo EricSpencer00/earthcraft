@@ -442,6 +442,64 @@ class AdaptTests(unittest.TestCase):
             self.assertFalse(page.exists())
         self.assertEqual((code, entry['state'], len(hub.lookups)), (1, 'failed', 3))
 
+    def test_every_rebuilt_source_page_is_looked_up_again(self):
+        read_json, hub = self.changing_hub(0)
+        listed, info = set(), hub.info
+
+        def rebuilt_after_listing(paths):   # both source pages are replaced just after they were first listed
+            found = info(paths)
+            root = paths[0].rsplit('/', 2)[0]
+            if root not in listed:
+                listed.add(root)
+                hub.versions.update({'/'.join(path.split('/')[:7]): 1 for path in paths})
+            return found
+        hub.info = rebuilt_after_listing
+        with tempfile.TemporaryDirectory() as out:
+            code, entry, _ = self.adapt_one(out, read_json, hub)
+        self.assertEqual((code, entry['state'], len(hub.lookups)), (0, 'active', 4))
+
+    def test_entries_published_meanwhile_are_merged_and_the_newer_one_wins(self):
+        mine, theirs, during = self.many_pages(3)
+        published = {'pages': {}}
+        with tempfile.TemporaryDirectory() as out:
+            book = Path(out) / 'tiles/atlas/v3/ec2/ledger.json'
+            book.parent.mkdir(parents=True)
+            old, new = '2026-12-01T00:00:00+00:00', '2099-01-01T00:00:00+00:00'
+            book.write_text(json.dumps({'pages': {mine.id: {'state': 'failed', 'reason': 'x', 'updated_utc': old}}}))
+            published['pages'][mine.id] = {'state': 'complete', 'updated_utc': new}
+            read_json, reader = self.hub()
+            planned = []
+
+            def plan(address, cache):   # the generator finishes another page while this one is made
+                planned.append(address)
+                published['pages'][during.id] = {'state': 'complete', 'updated_utc': new}
+                return self.SEA(address, cache)
+            with read_json:
+                ec1 = atlas_page.read_json
+                with mock.patch.object(atlas_page, 'read_json', lambda ds, path: published
+                                       if path == 'tiles/atlas/v3/ec2/ledger.json' else ec1(ds, path)):
+                    args = SimpleNamespace(command='run', page=[mine.id, theirs.id, during.id], out=out)
+                    code = atlas_adapt.run(args, dataset=reader, plan_page=plan, log=lambda *a, **k: None)
+            self.assertEqual((code, planned), (0, [theirs]))
+            self.assertEqual({page: entry['state'] for page, entry in self.book(out).items()},
+                             {mine.id: 'complete', theirs.id: 'sea'})
+
+    def test_a_rerun_gets_past_pages_that_keep_failing_outside_themselves(self):
+        pages = self.many_pages(9)
+        bad = set(pages[:6])
+
+        def plan(address, cache):
+            if address in bad:
+                raise urllib.error.HTTPError('https://terrain/1', 500, 'no', {}, None)
+            return self.SEA(address, cache)
+        with tempfile.TemporaryDirectory() as out:
+            for _ in range(3):
+                self.logged(out, pages, plan)
+            self.assertEqual(set(self.book(out)), {p.id for p in pages[6:]})   # the good ones; no bad one marked
+            bad.clear()
+            self.assertEqual(self.logged(out, pages, plan)[0], 0)
+            self.assertEqual(len(self.book(out)), 9)
+
     def test_a_second_run_on_the_same_out_stops_at_once_and_a_killed_one_leaves_no_lock(self):
         holder = ('import sys; sys.path.insert(0, sys.argv[1]); import atlas_adapt, time\n'
                   'from types import SimpleNamespace as N\n'
@@ -545,12 +603,15 @@ class AdaptTests(unittest.TestCase):
                     ('cache:/Users/somebody/cache/1.png and file:///Volumes/disk/2.png', 'cache'),
                     (f'{root}/work/page is odd', '<out>/work/page is odd'),
                     ('tiles/atlas/v3/ec1/b0741/c0518/1_2/tile.json: 3/4 of https://host.example/a/b.png',
-                     'tiles/atlas/v3/ec1/b0741/c0518/1_2/tile.json: 3/4 of https://host.example/a/b.png')):
+                     'tiles/atlas/v3/ec1/b0741/c0518/1_2/tile.json: 3/4 of https://host.example/a/b.png'),
+                    (f'cannot open {home}/some folder/sub folder/x.png: locked', 'locked'),
+                    ("cannot open /Volumes/My Disk/Eric's folder/disk 2: locked", 'locked'),
+                    ('file:///Volumes/my disk/folder two/1.png; gone', 'gone')):
                 with self.subTest(said):
                     self.run_pages(out, [page], mock.Mock(side_effect=ValueError(said)))
                     reason = self.book(out)[page.id]['reason']
                     self.assertIn(kept, reason)
-                    for leak in (home, str(root), '/Users', '/Volumes', 'folder', 'somebody', 'disk/2'):
+                    for leak in (home, str(root), '/Users', '/Volumes', 'folder', 'somebody', 'disk/2', 'Disk', 'disk 2', 'two'):
                         self.assertNotIn(leak, reason)
 
     def test_no_unfinished_ledger_file_stays_in_the_upload(self):

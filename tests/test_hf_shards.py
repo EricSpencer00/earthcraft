@@ -40,12 +40,12 @@ class ShardHub(FakeHub):
         if repo not in self.repos:  # the Hub opens a repository with its default .gitattributes
             self.add_repo(repo, {'.gitattributes': b'*.zip filter=lfs diff=lfs merge=lfs -text\n'}, private=private)
 
-    def commit(self, repo, items, message, revision=None, create_pr=False):
+    def commit(self, repo, items, message, revision=None, create_pr=False, parent_commit=None):
         files = {path for path in self.repos[repo]['files'] if path != '.gitattributes'}
         adding = sum(1 for item in items if item.path_in_repo not in files and item.path_in_repo != '.gitattributes')
         if len(files) + adding > self.limit:
             raise FullError(len(files), adding)
-        return super().commit(repo, items, message, revision)
+        return super().commit(repo, items, message, revision, parent_commit)
 
 
 class ShardNamesTests(unittest.TestCase):
@@ -206,6 +206,21 @@ class ReaderTests(unittest.TestCase):
         self.reader.info(['tiles/b/tile.json'])
         probes = [url for url in self.opener.requests if '/revision/main' in url]
         self.assertEqual(len(probes), 2, 'shard-2 found, shard-3 missing, then cached')
+
+    def test_a_commit_between_the_listing_and_the_download_is_read_again(self):
+        files, stream, changed = self.hub.repos[SHARD2]['files'], self.reader._stream, []
+
+        def commit_first(path, *args):
+            if not changed:
+                changed.append(True)
+                files[path] = b'{"new": 33}'
+            return stream(path, *args)
+        with mock.patch.object(self.reader, '_stream', commit_first):
+            self.assertEqual(self.reader.read('tiles/atlas/v3/ec2/ledger.json'), b'{"new": 33}')
+        stale = self.reader.info(['tiles/b/tile.json'])['tiles/b/tile.json']
+        files['tiles/b/tile.json'] = b'BB'
+        with self.assertRaises(hs.VerificationError):   # a listing the caller holds is still binding
+            self.reader.read('tiles/b/tile.json', expected=stale)
 
     def test_shards_off_reads_one_dataset(self):
         reader = hs.DatasetReader(REPO, opener=self.opener, token='', shards=False,

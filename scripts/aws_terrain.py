@@ -82,15 +82,19 @@ def fetch_tile(cache,zoom,x,y):
     cache.mkdir(parents=True,exist_ok=True)
     path=cache/f'{zoom}-{x}-{y}.png';manifest=path.with_suffix('.json')
     url=f'{BUCKET}/terrarium/{zoom}/{x}/{y}.png'
-    if path.exists() or manifest.exists():
+    try:
+        record=json.loads(manifest.read_text())
+        frozen=record['url'],record['sha256']
+    except (FileNotFoundError,ValueError,KeyError,TypeError):
+        record=None  # never written or damaged (a full disk, a kill): a cache miss
+    if record is not None:
         try:
-            record=json.loads(manifest.read_text())
-            if record['url']!=url or digest(path)!=record['sha256']:
+            if frozen!=(url,digest(path)):
                 raise ValueError('Frozen AWS tile cache mismatch')
             regional_cache.touch(path)
             return path,record
-        except (FileNotFoundError,json.JSONDecodeError):
-            # Another worker evicted or is still writing this unit: fetch it again.
+        except FileNotFoundError:
+            # Another worker evicted this unit: fetch it again.
             if regional_cache.active() is None:raise
     # Public HTTPS only; urllib does not load AWS credentials or sign requests.
     with urllib.request.urlopen(url,timeout=30) as response:

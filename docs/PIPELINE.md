@@ -134,6 +134,8 @@ Known limit: the Caspian and other below-sea-level water mapped as coastline get
   of every seed comes first, then ring 1, and so on.
 - `tiles/atlas/v3/ec2/ledger.json` records each page as `complete`, `sea`, `deferred`, `active` or `failed`.
   Any runner continues from it, leaving `failed` pages to `scripts/atlas_adapt.py`, which makes them again.
+  `hf_store.py push-files` merges an uploaded ledger into the published one page by page (the later `updated_utc`
+  wins), so upload `atlas_adapt.py`'s `--out` only with it (its `--help` has the command).
 
 ## Dataset layout
 

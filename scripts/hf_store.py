@@ -59,6 +59,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from world_snapshot import inventory, save_lock  # noqa: E402  (POSIX record lock, as Minecraft)
+import layers  # noqa: E402
 
 KiB, MiB, GiB = 2**10, 2**20, 2**30
 DEFAULT_REPO = 'EricSpencer00/earthcraft'
@@ -768,7 +769,10 @@ class Hub:
                                         repo_type=self.repo_type)
         return {item.path: self._remote(item) for item in items if hasattr(item, 'blob_id')}
 
-    def commit(self, repo, items, message, revision=None, create_pr=False):
+    def pace(self, repo):
+        pacer_for(repo, self.repo_type).wait()
+
+    def commit(self, repo, items, message, revision=None, create_pr=False, parent_commit=None):
         operations = []
         for item in items:
             operation = self._op(path_in_repo=item.path_in_repo, path_or_fileobj=str(item.local))
@@ -778,7 +782,7 @@ class Hub:
         pacer = pacer_for(repo, self.repo_type)
         pacer.wait()
         info = self.api.create_commit(repo, operations, commit_message=message, repo_type=self.repo_type,
-                                      revision=revision, create_pr=create_pr)
+                                      revision=revision, create_pr=create_pr, parent_commit=parent_commit)
         pacer.record(f'refs/pr/{info.pr_num}' if getattr(info, 'pr_num', None) else (revision or 'main'))
         return {'oid': info.oid, 'url': info.commit_url, 'pr_url': getattr(info, 'pr_url', None),
                 'pr_num': getattr(info, 'pr_num', None)}
@@ -1672,6 +1676,65 @@ class Context:
 
 
 # --------------------------------------------------------------------------
+# The Earth page ledger: several writers, one file
+
+
+def merge_ledger(published, mine):
+    """Both page ledgers, page by page: the entry with the later updated_utc wins, mine on a tie."""
+    pages = dict(published.get('pages', {}))
+    for page, entry in mine.get('pages', {}).items():
+        if page not in pages or entry.get('updated_utc', '') >= pages[page].get('updated_utc', ''):
+            pages[page] = entry
+    merged = {**published, **mine, 'pages': pages}
+    stamps = [book['updated_utc'] for book in (published, mine) if book.get('updated_utc')]
+    return {**merged, 'updated_utc': max(stamps)} if stamps else merged
+
+
+def push_ledger(ctx, mine):
+    """Commit the ledger `mine` merged into the published one. The commit names the head it was merged at, so the
+    Hub refuses it (412) when anyone committed meanwhile, and it is merged again. Returns the commit id."""
+    path = layers.EARTH_LEDGER
+
+    def attempt():
+        if ctx.shards:
+            ctx._shards = None  # another writer may have opened a shard
+        repo = ctx.write_repo()
+        getattr(ctx.hub, 'pace', lambda _: None)(repo)  # before the head is read: a wait after it would lose the race
+        head = ctx.hub.info(repo)['sha']
+        published = {}
+        for held in reversed(ctx._shards if ctx.shards else [repo]):
+            revision = head if held == repo else 'main'
+            if path in ctx.hub.paths_info(held, [path], revision=revision):
+                published = json.loads(ctx.fetch_json(held, path, revision))
+                break
+        target = ctx.guard.path('tmp', 'ledger.json')
+        ctx.guard.ensure_dir('tmp')
+        ctx.guard.write_bytes(target, json.dumps(merge_ledger(published, mine), indent=1, sort_keys=True).encode())
+        try:
+            item = Item(path, target, hash_file(target))
+            commit = ctx.hub.commit(repo, [item], f'Merge {path} [hf_store]', parent_commit=head)
+            if not remote_matches(ctx.hub.paths_info(repo, [path], revision=commit['oid']).get(path), item.digest)[0]:
+                raise VerificationError(f'Remote verification failed: {path}')
+        finally:
+            ctx.guard.remove(target)
+        ctx.log(event='ledger_merged', repo=repo, oid=commit['oid'], pages=len(mine.get('pages', {})))
+        return commit['oid']
+
+    for last in (False, False, True):
+        try:
+            return ctx.retry.call(attempt, what='ledger_commit')
+        except Exception as error:  # noqa: BLE001 - only a full repository is handled here
+            if last:
+                raise
+            if ctx.shards and repo_full(error):
+                ctx.next_shard(ctx.write_repo())
+            elif attributes_full(error):
+                ctx.compact_attributes(ctx.write_repo())
+            else:
+                raise
+
+
+# --------------------------------------------------------------------------
 # push-files
 
 
@@ -1683,7 +1746,7 @@ def push_files(ctx, src, dest, include=(), exclude=()):
     ledger = Ledger(ctx.guard, 'files-' + hashlib.sha256((str(src) + '|' + dest).encode()).hexdigest()[:12],
                     ctx.repo)
     committer = ctx.committer(ledger, f'Archive {dest}')
-    count = 0
+    count, book = 0, None
     for directory, directories, files in os.walk(src, followlinks=False):
         directories.sort()
         for name in sorted(files):
@@ -1697,10 +1760,17 @@ def push_files(ctx, src, dest, include=(), exclude=()):
                 continue
             if any(fnmatch.fnmatch(relative, pattern) for pattern in exclude):
                 continue
+            count += 1
+            if f'{dest}/{relative}' == layers.EARTH_LEDGER:
+                book = json.loads(path.read_bytes())  # as it is before the folders under it are walked
+                continue
             committer.add(Item(f'{dest}/{relative}', path, hash_file(path), scratch=False,
                                source={'path': relative}))
-            count += 1
     committer.close()
+    if book is not None:  # last: it speaks of the files above
+        committer.stats['commits'].append({'oid': push_ledger(ctx, book)})
+        committer.stats['committed_files'] += 1
+        committer.repo_id = ctx.write_repo()
     return {'files': count, **{k: v for k, v in committer.stats.items() if k != 'commits'},
             'commits': [c['oid'] for c in committer.stats['commits']], 'repo': committer.repo_id}
 
@@ -1937,22 +2007,27 @@ class DatasetReader:
                 sink(data)
 
     def read(self, path, *, limit=64 * MiB, revision=None, expected=None):
-        """Small file into memory, verified when `expected` (a RemoteFile) is given."""
-        expected = expected or self.info([path], revision).get(path)
-        if expected is None:
-            raise FileNotFoundError(f'{path} is not in {self.repo} (or its shards)@{revision or self.revision}')
-        if expected.size > limit:
-            raise ValueError(f'{path} exceeds the {human(limit)} read bound')
+        """Small file into memory, verified against `expected` (a RemoteFile), else against what the Hub lists now.
+        A commit can land between that listing and the download, so without `expected` both are asked again."""
+        for attempt in range(4):
+            listed = expected or self.info([path], revision).get(path)
+            if listed is None:
+                raise FileNotFoundError(f'{path} is not in {self.repo} (or its shards)@{revision or self.revision}')
+            if listed.size > limit:
+                raise ValueError(f'{path} exceeds the {human(limit)} read bound')
 
-        def fetch():
-            parts = []
-            self._stream(path, revision, parts.append, expected.repo)
-            return b''.join(parts)
-        raw = self.retry.call(fetch, what='download')
-        ok, reason = remote_matches(expected, hash_bytes(raw))
-        if not ok:
-            raise VerificationError(f'Downloaded {path} differs from the Hub listing: {reason}')
-        return raw
+            def fetch():
+                parts = []
+                self._stream(path, revision, parts.append, listed.repo)
+                return b''.join(parts)
+            raw = self.retry.call(fetch, what='download')
+            ok, reason = remote_matches(listed, hash_bytes(raw))
+            if ok:
+                return raw
+            error = VerificationError(f'Downloaded {path} differs from the Hub listing: {reason}')
+            if expected is not None or attempt == 3:
+                raise error
+            self.retry.sleep(self.retry.delay(attempt, error))
 
     def download(self, path, target, *, expected=None, admit=None, revision=None):
         """Stream one file to `target` (written once, via .partial), verified; returns its Digest."""

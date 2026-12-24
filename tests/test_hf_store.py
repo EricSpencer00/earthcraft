@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import hf_store as hs  # noqa: E402
@@ -152,7 +153,9 @@ class FakeHub:
         files = self.repos[repo]['files']
         return {p: self.remote(p, files[p]) for p in paths if p in files}
 
-    def commit(self, repo, items, message, revision=None):
+    def commit(self, repo, items, message, revision=None, parent_commit=None):
+        if parent_commit not in (None, self.repos[repo]['sha']):
+            raise FakeHTTPError(412, message='A commit has happened since')
         failure = self.commit_failures.pop(0) if self.commit_failures else None
         if failure is not None and failure[0] == 'before':
             raise failure[1]
@@ -684,6 +687,63 @@ if __name__ == '__main__':
 
 
 import hf_store  # noqa: E402
+
+
+class LedgerMergeTests(unittest.TestCase):
+    PATH = 'tiles/atlas/v3/ec2/ledger.json'
+    OLD, NEW = '2026-12-01T00:00:00+00:00', '2026-12-02T00:00:00+00:00'
+
+    def entry(self, state, at):
+        return {'state': state, 'updated_utc': at}
+
+    def book(self, **pages):
+        return json.dumps({'pages': pages}).encode()
+
+    def test_an_uploaded_ledger_is_merged_by_page_even_past_a_commit_made_meanwhile(self):
+        hub = FakeHub()
+        hub.add_repo(REPO, {self.PATH: self.book(a=self.entry('complete', self.NEW), b=self.entry('failed', self.OLD))})
+        download, raced = hub.download, []
+
+        def racing(repo, path, revision, local_dir):   # another writer commits between our read and our commit
+            target = download(repo, path, revision, local_dir)
+            if not raced:
+                raced.append(True)
+                pages = json.loads(hub.repos[repo]['files'][path])['pages']
+                hub.repos[repo]['files'][path] = self.book(**pages, c=self.entry('sea', self.NEW))
+                hub.repos[repo]['sha'] = 'moved'
+            return target
+        hub.download = racing
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'tiles'
+            (src / 'atlas/v3/ec2/x1').mkdir(parents=True)
+            (src / 'atlas/v3/ec2/ledger.json').write_bytes(
+                self.book(a=self.entry('active', self.OLD), b=self.entry('active', self.NEW)))
+            (src / 'atlas/v3/ec2/x1/plan.json').write_bytes(b'{}')
+            result = hs.push_files(make_ctx(Path(tmp) / 'scratch', hub), src, 'tiles')
+        pages = json.loads(hub.repos[REPO]['files'][self.PATH])['pages']
+        self.assertEqual({k: v['state'] for k, v in pages.items()}, {'a': 'complete', 'b': 'active', 'c': 'sea'})
+        self.assertEqual(hub.commits[-1]['paths'], [self.PATH])   # after the tiles it speaks of
+        self.assertEqual((result['files'], result['committed_files']), (2, 2))
+
+    def test_a_first_ledger_is_uploaded_as_it_is(self):
+        hub = FakeHub()
+        hub.add_repo(REPO, {})
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'src'
+            src.mkdir()
+            (src / 'ledger.json').write_bytes(self.book(a=self.entry('sea', self.OLD)))
+            hs.push_files(make_ctx(Path(tmp) / 'scratch', hub), src, 'tiles/atlas/v3/ec2')
+        self.assertEqual(list(json.loads(hub.repos[REPO]['files'][self.PATH])['pages']), ['a'])
+
+
+class HubCommitTests(unittest.TestCase):
+    def test_the_parent_commit_reaches_the_client_library(self):
+        hub, api = hs.Hub.__new__(hs.Hub), mock.Mock()
+        api.create_commit.return_value = SimpleNamespace(oid='b', commit_url='u')
+        hub.api, hub.repo_type = api, 'dataset'
+        with mock.patch.object(hs, 'pacer_for'):
+            hub.commit(REPO, [], 'm', parent_commit='a')
+        self.assertEqual(api.create_commit.call_args.kwargs['parent_commit'], 'a')
 
 
 class CommitPacerTests(unittest.TestCase):

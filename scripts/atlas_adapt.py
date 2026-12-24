@@ -12,10 +12,17 @@ this was written, by at most 0.6%) a few are skipped. Tiles whose ground is not 
   atlas_adapt.py pages                              grid pages the published pages reach
   atlas_adapt.py run [--page ec2/x-1015/z-461 ...]  adapt whole pages into --out, laid out as the dataset
 
-It reads every shard of the dataset and writes only to local disk. A page in --out's ledger.json is not made again,
-so its folder can be uploaded and deleted while the run goes on. A page that fails is recorded as failed, made again
-by the next run, and the run exits 1. A full disk, or OUTAGE_PAGES pages in a row lost to one outage, stops the run and
-fails no page. The output ends with the failed pages and their reasons. One process per --out.
+It reads every shard of the dataset and writes only to local disk. --out's ledger.json is merged with the published
+one before each page is made (the newer entry of a page wins), and a page it holds as active or complete is not made.
+A page that fails is recorded as failed, made again by the next run, and the run exits 1. A full disk, or OUTAGE_PAGES
+pages in a row lost to one outage, stops the run and fails no page; the next run makes the pages an outage left last.
+The output ends with the failed pages and their reasons. One process per --out.
+
+Uploading is by hand, during the run or after it:
+  python scripts/hf_store.py --scratch SCRATCH --cap 6GiB --min-free 8GiB push-files --src OUT/tiles --dest tiles
+It merges ledger.json into the published one by the same rule and commits it last. Use no other uploader: it would
+overwrite the published ledger. Deleting is by hand too: delete a page folder only once the published ledger lists the
+page, and keep ledger.json.
 """
 import argparse
 from collections import OrderedDict
@@ -45,7 +52,7 @@ import layers  # noqa: E402
 import regional_tiles  # noqa: E402
 from detail_anvil import block_bits, decode_states, encode_region, pack, state_compound  # noqa: E402
 from detail_anvil import AIR, FLUIDS, _heightmap_flags, block_name  # noqa: E402
-from hf_store import DiskGuardError, VerificationError, error_status, is_retryable  # noqa: E402
+from hf_store import DiskGuardError, VerificationError, error_status, is_retryable, merge_ledger  # noqa: E402
 from region_pack import unpack  # noqa: E402
 from region_records import atomic, records  # noqa: E402
 from tile_jobs import digest  # noqa: E402
@@ -444,8 +451,10 @@ def reason_for(error, root):
     """The error as the published ledger may show it: without this machine's paths."""
     text = f'{type(error).__name__}: {error}'.replace(str(root), '<out>')
     word = r"""[^\s'",;:)]+"""
+    # An unquoted path may hold spaces, so it runs to a quote, colon, semicolon, line end or web address.
+    rest = r"""(?:(?!https?://)(?:[^'":;\n]|'(?=\w)))*"""
     return re.sub(rf"""(https?://{word}(?::{word})*)|(?<=')/[^']+|(?<=")/[^"]+"""
-                  rf"""|{re.escape(str(Path.home()))}(?:/{word})?|file:/+{word}|(?<![\w.<>/])/{word}""",
+                  rf"""|{re.escape(str(Path.home()))}(?:/{rest})?|file:/+{word}{rest}|(?<![\w.<>/])/{word}{rest}""",
                   lambda found: found[1] or '<path>', text)
 
 
@@ -474,6 +483,14 @@ def save_book(book, ledger, work):
         (work / book.name).replace(book)
     finally:
         drop_partials(book, work)
+
+
+def read_counts(path):
+    """{page: runs that left it}, empty when the file is missing or damaged."""
+    try:
+        return dict(json.loads(path.read_text()))
+    except (FileNotFoundError, ValueError, TypeError):
+        return {}
 
 
 def drop_partials(book, work):
@@ -528,12 +545,22 @@ def _run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
     root = Path(args.out).resolve()
     work, book = root / 'work', root / layers.EARTH_LEDGER
     drop_partials(book, work)
-    ledger = (json.loads(book.read_text()) if book.exists() else atlas_page.read_json(dataset, layers.EARTH_LEDGER)
-              or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}})
+
+    def merged(ledger):  # with what the generator and uploads published meanwhile
+        return merge_ledger(atlas_page.read_json(dataset, layers.EARTH_LEDGER) or {}, ledger)
+
+    ledger = merged(json.loads(book.read_text()) if book.exists()
+                    else {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}})
+    # Pages an outage left go last, so that a rerun gets past one that never ends.
+    behind = read_counts(work / 'left.json')
+    wanted = sorted(wanted, key=lambda address: behind.get(address.id, 0))
     failed, left = False, {}  # left: pages not made for a cause outside them, which the ledger does not blame
     last, row = None, 0
     try:
         for address in wanted:
+            if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
+                continue
+            ledger = merged(ledger)
             if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
                 continue
             atlas_page._check_space(root, 0, atlas_page.BATCH_ARCHIVE_MIN_FREE)
@@ -542,14 +569,16 @@ def _run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
                 shutil.rmtree(old)
             cause = None
             try:
-                for again in (True, False):
+                forgotten = set()  # each source is looked up again once, so one that keeps changing ends
+                while True:
                     try:
                         entry = make_page(address, pages, listing, dataset, plan_page, root, log)
                         break
                     except SourceChanged as change:
-                        forget(change.page, listing)
-                        if not again:
+                        if change.page.root in forgotten:
                             raise
+                        forgotten.add(change.page.root)
+                        forget(change.page, listing)
                         log(json.dumps({'event': 'source_changed', 'page': address.id, 'source': change.page.root}),
                             flush=True)
             except Exception as error:  # not done: the next run makes this page again
@@ -559,6 +588,13 @@ def _run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
                 entry = {'state': 'failed', 'reason': reason}
             row = row + 1 if cause and cause == last else 1
             last = cause
+            if cause or address.id in behind:
+                if cause:
+                    behind[address.id] = behind.get(address.id, 0) + 1
+                else:
+                    del behind[address.id]
+                work.mkdir(parents=True, exist_ok=True)
+                atomic(work / 'left.json', json.dumps(behind).encode())
             if cause:
                 left[address.id] = reason
                 if row == OUTAGE_PAGES:
