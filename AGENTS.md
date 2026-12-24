@@ -70,6 +70,7 @@ Code nothing calls does not land: `tests/test_reach.py` fails on it.
 
 - Public data must not contain player data (`playerdata/`, `stats/`, `advancements/`, `level.dat`
   `Data.Player`).
-- Street-level imagery: Mapillary, Panoramax, and municipal open data only. Never Google Street View
+- Street-level imagery: Mapillary, Panoramax, and municipal open data only. For landmarks, openly licensed
+  Wikimedia Commons photos too, with each photo's author and licence kept. Never Google Street View
   or Google map tiles; their terms forbid extraction.
 - Keep source attribution and licence with every derived layer.

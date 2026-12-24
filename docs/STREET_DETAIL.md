@@ -23,7 +23,8 @@ road block.
 ## Sources
 
 USGS 3DEP LiDAR (public domain), OpenStreetMap (ODbL), City of Chicago open
-data (city terms), Panoramax and Mapillary street photos (CC BY-SA). Never
+data (city terms), Panoramax and Mapillary street photos (CC BY-SA), and for
+landmarks Wikimedia Commons photos (licence recorded per photo). Never
 Google Street View or Google map tiles. The City streetlight data has no stated
 licence, so it has its own `streetlights` layer and can be left out.
 
@@ -68,6 +69,30 @@ records and styles. Windows and doors keep their estimated grid.
 The facade receipt (`facades.street_photos`) records the search, each photo's registration or rejection,
 and per building the photos, authors and licences used. A tile credits Panoramax or Mapillary in
 `attribution` only when a measured wall used one of their photos.
+
+## A building measured from photos
+
+[photoscan](https://github.com/EricSpencer00/photoscan) rebuilds one building from overlapping open photos,
+anchored to USGS LiDAR. `photo_layer.py` turns its export into a `photos` layer. This is run by hand, for a
+landmark; no tile build runs it.
+
+```
+photoscan lidar --near LAT,LON --frame frame.json --project auto --out LIDAR      # in photoscan, first step
+PYTHONPATH=scripts python scripts/photo_layer.py --export EXPORT --regions COPY/region --frame frame.json --out detail/photos
+PYTHONPATH=scripts python scripts/detail_apply.py --regions COPY/region --layer detail/photos --out STAGED/region
+```
+
+`frame.json` holds the world's `crs`, `west`, `north` and `vertical_offset_m`. Giving it to photoscan's first
+step makes every export cell one block here; an export on any other grid is refused, never resampled.
+
+The scan keeps priority. A photo voxel on or beside a scanned wall colours that wall, and only while it is
+still the generic block. A new block is added only where the world has no structure within one block. An
+export is refused when its median distance to the LiDAR is over 1.5 m, its coverage is over 2.5 m, its
+heading is unconfirmed or more than 45° from the photos' geotags, or a photo has no author or licence.
+
+photoscan collects openly licensed photos from Wikimedia Commons, which AGENTS.md allows for landmarks. The layer
+manifest lists every photo's author, licence and link; keep that list with anything made from the layer. Many
+Commons photos are CC BY-SA, and those terms have not been checked against the dataset's ODbL yet.
 
 ## Mapillary
 
