@@ -69,6 +69,29 @@ The facade receipt (`facades.street_photos`) records the search, each photo's re
 and per building the photos, authors and licences used. A tile credits Panoramax or Mapillary in
 `attribution` only when a measured wall used one of their photos.
 
+## A building measured from photos
+
+[photoscan](https://github.com/EricSpencer00/photoscan) rebuilds one building from overlapping open photos,
+anchored to USGS LiDAR. `photo_layer.py` turns its export into a `photos` layer. This is run by hand, for a
+landmark; no tile build runs it.
+
+```
+photoscan lidar --near LAT,LON --frame frame.json --project auto --out LIDAR      # in photoscan, first step
+PYTHONPATH=scripts python scripts/photo_layer.py --export EXPORT --regions COPY/region --frame frame.json --out detail/photos
+PYTHONPATH=scripts python scripts/detail_apply.py --regions COPY/region --layer detail/photos --out STAGED/region
+```
+
+`frame.json` holds the world's `crs`, `west`, `north` and `vertical_offset_m`. Giving it to photoscan's first
+step makes every export cell one block here; an export on any other grid is refused, never resampled.
+
+The scan keeps priority. A photo voxel on or beside a scanned wall colours that wall, and only while it is
+still the generic block. A new block is added only where the world has no structure within one block. An
+export is refused when its median distance to the LiDAR is over 1.5 m, its coverage is over 2.5 m, its
+heading is unconfirmed or more than 45° from the photos' geotags, or a photo has no author or licence.
+
+photoscan collects photos from Wikimedia Commons, which the source rule in AGENTS.md does not list. Until the
+owner adds it, do not publish a layer made from Commons photos.
+
 ## Mapillary
 
 When a token exists, keep it in the `MAPILLARY_TOKEN` environment variable,
