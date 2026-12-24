@@ -669,6 +669,7 @@ class CliTests(unittest.TestCase):
             (src / 'a').mkdir(parents=True)
             (src / 'a' / 'one.json').write_text('{}')
             (src / 'skip.log').write_text('x')
+            (src / 'a' / 'ledger.json.123.partial').write_text('{')   # a killed ledger write is never uploaded
             hub = FakeHub()
             hub.add_repo(REPO, {})
             ctx = make_ctx(Path(tmp) / 'scratch', hub)

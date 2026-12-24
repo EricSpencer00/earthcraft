@@ -1,12 +1,15 @@
 """Moving published per-page tiles into the grid: every column lands on its own ground, with no step at a page edge."""
+import errno
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import urllib.error
 import weakref
 import zlib
 
@@ -20,6 +23,7 @@ import atlas_page  # noqa: E402
 import global_projection as grid  # noqa: E402
 import regional_tiles  # noqa: E402
 from detail_anvil import decode_states, encode_region, encode_states  # noqa: E402
+from hf_store import VerificationError  # noqa: E402
 from region_pack import pack, unpack  # noqa: E402
 from region_records import records  # noqa: E402
 
@@ -316,6 +320,256 @@ class AdaptTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     self.run_pages(out, [second], sea)
             self.assertEqual(book.read_bytes(), before)
+
+    # ---- what stops a run, what fails a page, and what a page may hold
+
+    SEA = staticmethod(lambda address, cache: (None, {'state': 'sea', 'reason': 'open ocean'}))
+
+    def book(self, out):
+        path = Path(out) / 'tiles/atlas/v3/ec2/ledger.json'
+        return json.loads(path.read_text())['pages'] if path.exists() else {}
+
+    def many_pages(self, count):
+        return [grid.PageAddress(self.tile[0] // 32 + i, self.tile[1] // 32) for i in range(count)]
+
+    def tile_plan(self, address):
+        tx, tz = self.tile
+        return {'tiles': [{'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': tx * 512, 'north': -tz * 512,
+                           'size': 512, 'world_offset_xz': [tx * 512, tz * 512]}],
+                'tile_prefix': atlas_page.page_root(address),
+                'frame': {'crs': grid.lobe_crs('north-america'), 'layer': 0}}
+
+    def test_too_little_space_for_the_page_itself_stops_the_run_and_fails_no_page(self):
+        first, second = self.two_pages()
+        plan = lambda address, cache: self.SEA(address, cache) if address == first else ({'tiles': [{}] * 1024}, None)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(atlas_adapt, 'adapt_page') as adapt, \
+                mock.patch.object(atlas_adapt.shutil, 'disk_usage', return_value=SimpleNamespace(free=5 * 2**30)):
+            with self.assertRaisesRegex(RuntimeError, 'free space'):
+                self.run_pages(out, [first, second], plan)
+            self.assertEqual({page: entry['state'] for page, entry in self.book(out).items()}, {first.id: 'sea'})
+        adapt.assert_not_called()
+
+    def test_no_space_left_anywhere_in_a_page_stops_the_run_and_fails_no_page(self):
+        full = OSError(errno.ENOSPC, 'No space left on device')
+
+        def wrapped(*args, **kwargs):
+            try:
+                raise full
+            except OSError as error:
+                raise ValueError('cannot write the tile') from error
+        pages = self.two_pages()
+        for where in ('plan', 'adapt', 'wrapped'):
+            plan = mock.Mock(side_effect=full if where == 'plan' else None, return_value=({'tiles': []}, None))
+            adapt = wrapped if where == 'wrapped' else mock.Mock(side_effect=full)
+            with self.subTest(where), tempfile.TemporaryDirectory() as out, \
+                    mock.patch.object(atlas_adapt, 'adapt_page', adapt):
+                with self.assertRaises(RuntimeError):
+                    self.run_pages(out, pages, plan)
+                self.assertEqual((self.book(out), plan.call_count), ({}, 1))
+
+    def changing_hub(self, rebuilds, change='content'):
+        """The archive behind DatasetReader's contract. rebuilds: how often a tile is replaced just after its tile.json
+        was read. Every replacement gives the tile a new quality mark, so a mix of versions shows."""
+        test, ledger = self, self.hub()[0]
+
+        class Hub:
+            versions, lookups, served = {}, [], []
+
+            def info(hub, paths):
+                hub.lookups.append(list(paths))
+                return {path: hub.versions.get('/'.join(path.split('/')[:7]), 0) for path in paths}
+
+            def read(hub, path, limit=None, expected=None):
+                nonlocal rebuilds
+                tile = '/'.join(path.split('/')[:7])
+                version = hub.versions.get(tile, 0)
+                if expected is not None and expected != version:
+                    if change == 'gone':
+                        raise urllib.error.HTTPError('https://hub/' + path, 404, 'Not Found', {}, None)
+                    raise VerificationError(f'Downloaded {path} differs from the Hub listing')
+                raw = test.archive.read(path)
+                hub.served.append((path, version))
+                if path.endswith('/tile.json'):
+                    raw = json.dumps({**json.loads(raw), 'attribution': [{'source': f'version {version}'}]}).encode()
+                    if rebuilds:
+                        rebuilds -= 1
+                        hub.versions[tile] = version + 1
+                return raw
+        return ledger, Hub()
+
+    def adapt_one(self, out, read_json, hub, log=lambda *a, **k: None):
+        address = self.two_pages()[0]
+        args = SimpleNamespace(command='run', page=[address.id], out=out)
+        try:
+            with read_json:
+                code = atlas_adapt.run(args, dataset=hub, plan_page=lambda a, c: (self.tile_plan(a), None), log=log)
+        finally:
+            regional_tiles.set_prefix('tiles/v2')
+        return code, self.book(out)[address.id], Path(out) / atlas_page.page_root(address)
+
+    def test_a_source_tile_rebuilt_during_the_run_is_looked_up_again_and_never_mixed(self):
+        for change in ('content', 'gone'):
+            with self.subTest(change), tempfile.TemporaryDirectory() as out:
+                read_json, hub = self.changing_hub(1, change)
+                code, entry, page = self.adapt_one(out, read_json, hub)
+                self.assertEqual((code, entry['state']), (0, 'active'))
+                manifest = json.loads((page / self.report['tile'] / 'tile.json').read_text())
+                changed, = hub.versions
+                self.assertIn({'source': 'version 1'}, manifest['attribution'])
+                last = {path: version for path, version in hub.served if '/'.join(path.split('/')[:7]) == changed}
+                self.assertEqual(set(last.values()), {1})   # manifest and region of the same version
+                roots = [lookup[0].rsplit('/', 2)[0] for lookup in hub.lookups]
+                self.assertEqual(len(roots), 3)             # both source pages, then only the changed one again
+                self.assertEqual(len(set(roots)), 2)
+
+    def test_a_region_that_does_not_match_its_manifest_is_looked_up_again(self):
+        read_json, hub = self.changing_hub(0)
+        whole, broken = self.archive.read, []
+
+        def read(path):
+            if path.endswith('.mcp') and not broken:
+                broken.append(path)
+                return whole(path) + b'newer'
+            return whole(path)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(self.archive, 'read', read):
+            code, entry, _ = self.adapt_one(out, read_json, hub)
+        self.assertEqual((code, entry['state'], len(hub.lookups)), (0, 'active', 3))
+
+    def test_a_source_page_that_keeps_changing_fails_after_one_retry(self):
+        read_json, hub = self.changing_hub(99)
+        with tempfile.TemporaryDirectory() as out:
+            code, entry, page = self.adapt_one(out, read_json, hub)
+            self.assertFalse(page.exists())
+        self.assertEqual((code, entry['state'], len(hub.lookups)), (1, 'failed', 3))
+
+    def test_a_second_run_on_the_same_out_stops_at_once_and_a_killed_one_leaves_no_lock(self):
+        holder = ('import sys; sys.path.insert(0, sys.argv[1]); import atlas_adapt, time\n'
+                  'from types import SimpleNamespace as N\n'
+                  'atlas_adapt.atlas_page.read_json = lambda *a: print("holding", flush=True) or time.sleep(600)\n'
+                  'atlas_adapt.run(N(command="run", page=None, out=sys.argv[2]), dataset=object())\n')
+        page, = self.many_pages(1)
+        with tempfile.TemporaryDirectory() as out:
+            child = subprocess.Popen([sys.executable, '-c', holder, str(Path(atlas_adapt.__file__).parent), out],
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), 'holding')
+                planned = mock.Mock(side_effect=self.SEA)
+                with self.assertRaisesRegex(SystemExit, 'Another .* --out'):
+                    self.run_pages(out, [page], planned)
+                planned.assert_not_called()
+                self.assertEqual(list(Path(out).iterdir()), [])   # and nothing to upload by accident
+            finally:
+                child.kill()
+                child.wait()
+                child.stdout.close()
+            self.assertEqual(self.run_pages(out, [page], self.SEA), 0)
+
+    def logged(self, out, addresses, plan_page):
+        """(code or the error, what the run printed)."""
+        read_json, reader = self.hub()
+        lines = []
+        args = SimpleNamespace(command='run', page=[a.id for a in addresses], out=str(out))
+        with read_json:
+            try:
+                code = atlas_adapt.run(args, dataset=reader, plan_page=plan_page,
+                                       log=lambda line, **k: lines.append(json.loads(line)))
+            except RuntimeError as error:
+                code = error
+        return code, lines
+
+    def test_the_run_ends_with_every_failed_page_and_its_reason(self):
+        one, two, three = self.many_pages(3)
+
+        def plan(address, cache):
+            if address == three:
+                return self.SEA(address, cache)
+            raise ValueError(f'missing region of {address.id}')
+        with tempfile.TemporaryDirectory() as out:
+            code, lines = self.logged(out, [one, two, three], plan)
+            self.assertEqual(code, 1)
+            self.assertEqual([(line['page'], line['reason']) for line in lines[-2:]],
+                             [(p.id, f'ValueError: missing region of {p.id}') for p in sorted((one, two), key=lambda p: p.id)])
+            # A later run that does not reach them still says what is left.
+            code, lines = self.logged(out, [three], plan)
+            self.assertEqual({line['page'] for line in lines[-2:]}, {one.id, two.id})
+
+    def test_an_outage_stops_the_run_and_fails_no_page(self):
+        http = lambda code: urllib.error.HTTPError('https://terrain/1', code, 'no', {}, None)
+        for error in (urllib.error.URLError('no route'), TimeoutError('slow'), http(429), http(503)):
+            planned = mock.Mock(side_effect=error)
+            with self.subTest(repr(error)), tempfile.TemporaryDirectory() as out:
+                code, lines = self.logged(out, self.many_pages(8), planned)
+                self.assertIsInstance(code, RuntimeError)
+                self.assertEqual(planned.call_count, atlas_adapt.OUTAGE_PAGES)
+                self.assertEqual(self.book(out), {})
+                self.assertEqual(len([line for line in lines if line['event'] == 'page_left']), atlas_adapt.OUTAGE_PAGES)
+
+    def test_only_failures_in_a_row_with_one_cause_outside_the_page_stop_the_run(self):
+        http = lambda code: urllib.error.HTTPError('https://terrain/1', code, 'no', {}, None)
+        pages = self.many_pages(9)
+        results = [http(429), http(429), None, http(429), http(429), http(503), http(503), ValueError('bad source'), http(503)]
+
+        def plan(address, cache):
+            error = results[pages.index(address)]
+            if error:
+                raise error
+            return self.SEA(address, cache)
+        with tempfile.TemporaryDirectory() as out:
+            code, _ = self.logged(out, pages, plan)
+            self.assertEqual(code, 1)   # pages are left, so nobody merges yet
+            self.assertEqual({page: entry['state'] for page, entry in self.book(out).items()},
+                             {pages[2].id: 'sea', pages[7].id: 'failed'})
+        # Failures of the pages' own never stop it, however many.
+        with tempfile.TemporaryDirectory() as out:
+            code, _ = self.logged(out, pages, mock.Mock(side_effect=http(404)))
+            self.assertEqual((code, len(self.book(out))), (1, len(pages)))
+
+    def test_a_failed_retry_leaves_no_older_folder_of_the_page(self):
+        page, = self.many_pages(1)
+        with tempfile.TemporaryDirectory() as out:
+            old = Path(out) / atlas_page.page_root(page)   # a run killed between the rename and the ledger
+            (old / '1_1').mkdir(parents=True)
+            (old / 'plan.json').write_text('{}')
+            self.assertEqual(self.run_pages(out, [page], mock.Mock(side_effect=ValueError('bad source'))), 1)
+            self.assertFalse(old.exists())
+            self.assertEqual(self.book(out)[page.id]['state'], 'failed')
+
+    def test_the_published_reason_names_no_local_path(self):
+        page, = self.many_pages(1)
+        home = str(Path.home())
+        with tempfile.TemporaryDirectory() as out:
+            root = Path(out).resolve()
+            for said, kept in (
+                    (f"[Errno 2] No such file or directory: '{home}/some folder/x.png'", 'No such file or directory'),
+                    (f'cannot open {home}/proj.db: locked', 'locked'),
+                    ('cache:/Users/somebody/cache/1.png and file:///Volumes/disk/2.png', 'cache'),
+                    (f'{root}/work/page is odd', '<out>/work/page is odd'),
+                    ('tiles/atlas/v3/ec1/b0741/c0518/1_2/tile.json: 3/4 of https://host.example/a/b.png',
+                     'tiles/atlas/v3/ec1/b0741/c0518/1_2/tile.json: 3/4 of https://host.example/a/b.png')):
+                with self.subTest(said):
+                    self.run_pages(out, [page], mock.Mock(side_effect=ValueError(said)))
+                    reason = self.book(out)[page.id]['reason']
+                    self.assertIn(kept, reason)
+                    for leak in (home, str(root), '/Users', '/Volumes', 'folder', 'somebody', 'disk/2'):
+                        self.assertNotIn(leak, reason)
+
+    def test_no_unfinished_ledger_file_stays_in_the_upload(self):
+        page, = self.many_pages(1)
+        with tempfile.TemporaryDirectory() as out:
+            folder = Path(out) / 'tiles/atlas/v3/ec2'
+            seen = []
+
+            def killed(stream):   # what a kill at this moment would leave among the files to upload
+                seen.extend(p.name for p in folder.rglob('*.partial'))
+                raise OSError('killed')
+            with mock.patch('os.fsync', side_effect=killed), self.assertRaises(OSError):
+                self.run_pages(out, [page], self.SEA)
+            self.assertEqual((seen, list(Path(out).rglob('*.partial'))), ([], []))
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'ledger.json.123.partial').write_text('{')   # left by a killed run of an older version
+            self.run_pages(out, [page], self.SEA)
+            self.assertEqual(list(Path(out).rglob('*.partial')), [])
+
 
 if __name__ == '__main__':
     unittest.main()

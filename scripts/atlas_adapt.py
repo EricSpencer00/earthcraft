@@ -14,16 +14,22 @@ this was written, by at most 0.6%) a few are skipped. Tiles whose ground is not 
 
 It reads every shard of the dataset and writes only to local disk. A page in --out's ledger.json is not made again,
 so its folder can be uploaded and deleted while the run goes on. A page that fails is recorded as failed, made again
-by the next run, and the run exits 1.
+by the next run, and the run exits 1. A full disk, or OUTAGE_PAGES pages in a row lost to one outage, stops the run and
+fails no page. The output ends with the failed pages and their reasons. One process per --out.
 """
 import argparse
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import errno
+import fcntl
 from functools import lru_cache
 import io
 import json
 import math
+import os
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -39,6 +45,7 @@ import layers  # noqa: E402
 import regional_tiles  # noqa: E402
 from detail_anvil import block_bits, decode_states, encode_region, pack, state_compound  # noqa: E402
 from detail_anvil import AIR, FLUIDS, _heightmap_flags, block_name  # noqa: E402
+from hf_store import DiskGuardError, VerificationError, error_status, is_retryable  # noqa: E402
 from region_pack import unpack  # noqa: E402
 from region_records import atomic, records  # noqa: E402
 from tile_jobs import digest  # noqa: E402
@@ -47,7 +54,20 @@ VERSION = 'nearest-column-v1'
 TILE_M = atlas.TILE_M
 REACH_M = 1100         # a page's tiles stand at most a 512 m halo and one tile past its own ground
 CHUNK_CACHE = 6000     # decoded source chunks kept: a few tiles' worth
+OUTAGE_PAGES = 3       # pages in a row lost to one cause outside them before the run stops
 SEA, MISSING = -1, -2  # where a column comes from, when it is not a source tile
+
+
+class Stopped(RuntimeError):
+    """The run cannot go on, and no page is to blame."""
+
+
+class SourceChanged(ValueError):
+    """A file of a source page is not the one the dataset listed."""
+
+    def __init__(self, page, message):
+        super().__init__(message)
+        self.page = page
 
 
 class States:
@@ -103,18 +123,26 @@ class Sources:
         self.regions = OrderedDict()
         self.manifests = {}  # held by this object, so it goes when the page is done
 
+    def fetch(self, page, path):
+        try:
+            return self.read(path)
+        except Exception as error:
+            if isinstance(error, VerificationError) or error_status(error) == 404:
+                raise SourceChanged(self.pages[page], str(error)) from error
+            raise
+
     def manifest(self, page, tile):
         if (page, tile) not in self.manifests:
-            self.manifests[page, tile] = json.loads(self.read(f'{self.pages[page].root}/{tile}/tile.json'))
+            self.manifests[page, tile] = json.loads(self.fetch(page, f'{self.pages[page].root}/{tile}/tile.json'))
         return self.manifests[page, tile]
 
     def region(self, page, tile):
         key = (page, tile)
         if key not in self.regions:
             entry = next(f for f in self.manifest(page, tile)['files'] if f['role'] == 'region')
-            raw = self.read(entry['path'])
+            raw = self.fetch(page, entry['path'])
             if regional_tiles.sha_bytes(raw) != entry['sha256']:
-                raise ValueError(f'{entry["path"]} does not match its tile.json')
+                raise SourceChanged(self.pages[page], f'{entry["path"]} does not match its tile.json')
             self.regions[key] = records(unpack(raw) if entry['path'].endswith('.mcp') else raw)
             while len(self.regions) > 24:
                 self.regions.popitem(last=False)
@@ -385,7 +413,104 @@ def adapt_page(address, sources, plan, out, log=print):
     return done
 
 
-def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
+def forget(page, listing):
+    """Drop what the dataset said about a source page's files, so the next use looks them up again."""
+    for path in [path for path in listing if path.startswith(f'{page.root}/')]:
+        del listing[path]
+    page.published.cache_clear()
+
+
+def causes(error):
+    """The error and the errors behind it."""
+    while error is not None:
+        yield error
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+
+
+def disk_full(error):
+    return any(isinstance(e, DiskGuardError) or getattr(e, 'errno', None) in (errno.ENOSPC, errno.EDQUOT)
+               for e in causes(error))
+
+
+def outage(error):
+    """The cause outside the page, 'HTTP 503' or 'network', or None when the failure is the page's own."""
+    for e in causes(error):
+        if is_retryable(e):
+            return f'HTTP {error_status(e)}' if error_status(e) else 'network'
+    return None
+
+
+def reason_for(error, root):
+    """The error as the published ledger may show it: without this machine's paths."""
+    text = f'{type(error).__name__}: {error}'.replace(str(root), '<out>')
+    word = r"""[^\s'",;:)]+"""
+    return re.sub(rf"""(https?://{word}(?::{word})*)|(?<=')/[^']+|(?<=")/[^"]+"""
+                  rf"""|{re.escape(str(Path.home()))}(?:/{word})?|file:/+{word}|(?<![\w.<>/])/{word}""",
+                  lambda found: found[1] or '<path>', text)
+
+
+@contextmanager
+def only_run(out):
+    """Hold --out for this process. The lock is on the folder itself: no file to upload, and it ends with the process."""
+    out.mkdir(parents=True, exist_ok=True)
+    folder = os.open(out, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f'Another atlas_adapt.py run is using {out}. '
+                             'Wait for it, or give this one its own --out.') from None
+        yield
+    finally:
+        os.close(folder)
+
+
+def save_book(book, ledger, work):
+    """Replace the ledger in one step. It is written in work, so a kill leaves nothing beside the pages to upload."""
+    work.mkdir(parents=True, exist_ok=True)
+    book.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        atomic(work / book.name, json.dumps(ledger, indent=1, sort_keys=True).encode())
+        (work / book.name).replace(book)
+    finally:
+        drop_partials(book, work)
+
+
+def drop_partials(book, work):
+    for folder in (book.parent, work):
+        for left in folder.glob(f'{book.name}.*.partial'):
+            left.unlink()
+
+
+def make_page(address, pages, listing, dataset, plan_page, root, log):
+    """Build the page in root/work, move it into place and return its ledger entry."""
+    near = [page for page in pages if address in reached_pages(page)]
+    sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20, expected=listing.get(path)))
+    plan, entry = plan_page(address, root / 'work/terrain')
+    if entry is not None:
+        return entry
+    out = root / 'work/page'
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
+    done = adapt_page(address, sources, plan, out, log=log)
+    (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+    page = root / atlas_page.page_root(address)
+    page.parent.mkdir(parents=True, exist_ok=True)
+    out.rename(page)
+    # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
+    # No first_built_utc: moved ground is not new ground to monitor.py.
+    return {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
+
+
+def run(args, **kwargs):
+    if args.command == 'pages':
+        return _run(args, **kwargs)
+    with only_run(Path(args.out).resolve()):
+        return _run(args, **kwargs)
+
+
+def _run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
     dataset = dataset or atlas_page.reader(args.repo)
     archive = {'pages': {}}
     for name in ('breadth-ledger', 'ledger'):
@@ -402,42 +527,60 @@ def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
         wanted = [atlas_page.parse_page(page) for page in args.page]
     root = Path(args.out).resolve()
     work, book = root / 'work', root / layers.EARTH_LEDGER
+    drop_partials(book, work)
     ledger = (json.loads(book.read_text()) if book.exists() else atlas_page.read_json(dataset, layers.EARTH_LEDGER)
               or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}})
-    root.mkdir(parents=True, exist_ok=True)
-    failed = []
-    for address in wanted:
-        if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
-            continue
-        atlas_page._check_space(root, 0, atlas_page.BATCH_ARCHIVE_MIN_FREE)  # a full disk is the run's failure
-        try:
-            near = [page for page in pages if address in reached_pages(page)]
-            sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20, expected=listing.get(path)))
-            plan, entry = plan_page(address, work / 'terrain')
-            if entry is None:
-                out = work / 'page'
-                shutil.rmtree(out, ignore_errors=True)
-                out.mkdir(parents=True)
-                atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
-                done = adapt_page(address, sources, plan, out, log=log)
-                (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
-                page = root / atlas_page.page_root(address)
-                shutil.rmtree(page, ignore_errors=True)
-                page.parent.mkdir(parents=True, exist_ok=True)
-                out.rename(page)
-                # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
-                # No first_built_utc: moved ground is not new ground to monitor.py.
-                entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
-        except Exception as error:  # not done: the next run makes this page again
-            reason = f'{type(error).__name__}: {error}'.replace(str(root), '<out>')  # the ledger is published
-            entry = {'state': 'failed', 'reason': reason}
-            failed.append(address.id)
-        atlas_page.record_page(ledger, address, entry)
-        book.parent.mkdir(parents=True, exist_ok=True)
-        atomic(book, json.dumps(ledger, indent=1, sort_keys=True).encode())
-        log(json.dumps({'event': 'page_failed' if entry['state'] == 'failed' else 'page_adapted',
-                        'page': address.id, **entry}), flush=True)
-    return 1 if failed else 0
+    failed, left = False, {}  # left: pages not made for a cause outside them, which the ledger does not blame
+    last, row = None, 0
+    try:
+        for address in wanted:
+            if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
+                continue
+            atlas_page._check_space(root, 0, atlas_page.BATCH_ARCHIVE_MIN_FREE)
+            old = root / atlas_page.page_root(address)
+            if old.exists():  # finished by a run that was killed before it recorded the page
+                shutil.rmtree(old)
+            cause = None
+            try:
+                for again in (True, False):
+                    try:
+                        entry = make_page(address, pages, listing, dataset, plan_page, root, log)
+                        break
+                    except SourceChanged as change:
+                        forget(change.page, listing)
+                        if not again:
+                            raise
+                        log(json.dumps({'event': 'source_changed', 'page': address.id, 'source': change.page.root}),
+                            flush=True)
+            except Exception as error:  # not done: the next run makes this page again
+                if disk_full(error):
+                    raise
+                reason, cause = reason_for(error, root), outage(error)
+                entry = {'state': 'failed', 'reason': reason}
+            row = row + 1 if cause and cause == last else 1
+            last = cause
+            if cause:
+                left[address.id] = reason
+                if row == OUTAGE_PAGES:
+                    raise Stopped(f'{cause}, {row} pages in a row')
+                continue
+            failed = failed or entry['state'] == 'failed'
+            atlas_page.record_page(ledger, address, entry)
+            save_book(book, ledger, work)
+            log(json.dumps({'event': 'page_failed' if entry['state'] == 'failed' else 'page_adapted',
+                            'page': address.id, **entry}), flush=True)
+    except Exception as error:
+        log(json.dumps({'event': 'run_stopped', 'reason': reason_for(error, root)}), flush=True)
+        if disk_full(error):
+            raise Stopped(str(error)) from error
+        raise
+    finally:  # for a person to decide on: every page the ledger holds as failed, then those left
+        for page, entry in sorted(ledger['pages'].items()):
+            if entry.get('state') == 'failed':
+                log(json.dumps({'event': 'still_failed', 'page': page, 'reason': entry.get('reason')}), flush=True)
+        for page, reason in left.items():
+            log(json.dumps({'event': 'page_left', 'page': page, 'reason': reason}), flush=True)
+    return 1 if failed or left else 0
 
 
 def main(argv=None):
@@ -446,7 +589,10 @@ def main(argv=None):
     parser.add_argument('--page', action='append', help='a grid page (default: every page the archive reaches)')
     parser.add_argument('--repo', default='EricSpencer00/earthcraft')
     parser.add_argument('--out', default='runs/scratch/atlas-adapt')
-    return run(parser.parse_args(argv))
+    try:
+        return run(parser.parse_args(argv))
+    except Stopped:  # the run has said why
+        return 1
 
 
 if __name__ == '__main__':

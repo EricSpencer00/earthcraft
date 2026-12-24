@@ -1689,6 +1689,8 @@ def push_files(ctx, src, dest, include=(), exclude=()):
         for name in sorted(files):
             path = Path(directory) / name
             relative = path.relative_to(src).as_posix()
+            if fnmatch.fnmatch(name, 'ledger.json.*.partial'):  # a ledger write that was killed (region_records.atomic)
+                continue
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Refusing non-regular file: {relative}')
             if include and not any(fnmatch.fnmatch(relative, pattern) for pattern in include):

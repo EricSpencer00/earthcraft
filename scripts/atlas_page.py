@@ -388,13 +388,25 @@ def record_page(ledger, address, entry):
     ledger['schema'], ledger['updated_utc'] = LEDGER_SCHEMA, utc_now()
 
 
-def save_ledger(ledger, *, repo, scratch, python):
+def save_ledger(ledger, *, address, before, dataset, repo, scratch, python):
+    """Publish the page's entry in the newest published ledger, which ledger becomes: other writers' entries stay, also
+    one for this page that is not the entry this run started from (before)."""
+    entry = ledger['pages'][address.id]
+    ledger.update(read_json(dataset, LEDGER) or {})
+    if ledger['pages'].get(address.id) == before:
+        ledger['pages'][address.id] = entry
+    ledger['updated_utc'] = utc_now()
     staging = Path(scratch) / 'ledger'
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     (staging / 'ledger.json').write_text(json.dumps(ledger, indent=1, sort_keys=True))
     publish(staging, ATLAS_ROOT, repo=repo, scratch=Path(scratch) / 'hf', python=python)
     shutil.rmtree(staging, ignore_errors=True)
+
+
+def adapter_failed(dataset, address):
+    """True while the ledger leaves the page to atlas_adapt.py."""
+    return (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id, {}).get('state') == 'failed'
 
 
 # --------------------------------------------------------------------------
@@ -676,9 +688,10 @@ def page_tile_files(address, plan, dataset, *, cap=PAGE_ARCHIVE_CAP, expected=No
 
 
 def _check_space(directory, need, min_free):
+    from hf_store import DiskGuardError
     free = shutil.disk_usage(directory).free
     if free < need + min_free:
-        raise RuntimeError(f'Not enough free space to stage {need} bytes with {min_free} bytes left ({free} free)')
+        raise DiskGuardError(f'Not enough free space to stage {need} bytes with {min_free} bytes left ({free} free)')
 
 
 def build_batch_archive(batch, target, *, cap=BATCH_ARCHIVE_CAP, min_free=BATCH_ARCHIVE_MIN_FREE):
@@ -870,14 +883,16 @@ def run(args, log=print):
     work = Path(args.work).resolve()
     scratch = work / 'scratch'
     cache = work / 'terrain-sample-cache'
-    ledger = read_json(dataset, LEDGER) or {'schema': LEDGER_SCHEMA, 'pages': {}}
+    ledger = {'schema': LEDGER_SCHEMA, 'pages': {}}
     breadth = read_json(dataset, BREADTH_LEDGER)
     python = args.hf_python or sys.executable
     layout = atlas_layout()  # v3 unless EARTHCRAFT_ATLAS_LAYOUT=v4; a bad value stops the run before any page
     pages_seen = 0
     progress = {}  # page id -> open-stage counts after the last round that paused on it
     while time.time() < deadline - args.min_page_minutes * 60 and pages_seen < args.max_pages:
+        ledger = read_json(dataset, LEDGER) or ledger  # every time: the adapter may have failed a page since
         address = next_pages(ledger, seeds, 1, breadth)[0]
+        before = ledger['pages'].get(address.id)
         pages_seen += 1
         control = work / 'pages' / address.id.replace('/', '-')
         seed = next(((lon, lat) for _, lon, lat in seeds if atlas.address_for(lon, lat) == address), None)
@@ -885,7 +900,8 @@ def run(args, log=print):
                                   python=python, seed=seed, log=log)
         if skip is not None:
             record_page(ledger, address, skip)
-            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            save_ledger(ledger, address=address, before=before, dataset=dataset, repo=args.repo, scratch=scratch,
+                        python=python)
             log(json.dumps({'event': 'atlas_page_skipped', 'page': address.id, **skip}), flush=True)
             continue
         # A page with full-quality tiles is rebuilt at full quality: an LQ pass would replace them. Decided by
@@ -903,7 +919,8 @@ def run(args, log=print):
         if states and unfinished == 0 and foreign:
             record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles']), 'stages': states,
                                           'foreign_evidence_stages': foreign})
-            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            save_ledger(ledger, address=address, before=before, dataset=dataset, repo=args.repo, scratch=scratch,
+                        python=python)
             log(json.dumps({'event': 'atlas_page_suspect', 'page': address.id, 'foreign_evidence_stages': foreign,
                             'action': 'left active; stages were completed by evidence outside the page'}), flush=True)
             break
@@ -925,11 +942,13 @@ def run(args, log=print):
                                python=python)
             log(json.dumps({'event': 'atlas_page_complete', 'page': address.id, 'failed_stages': failed,
                             'detail': detailed}), flush=True)
-            save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+            save_ledger(ledger, address=address, before=before, dataset=dataset, repo=args.repo, scratch=scratch,
+                        python=python)
             shutil.rmtree(control, ignore_errors=True)
             continue
         record_page(ledger, address, {'state': 'active', 'tiles': len(plan['tiles']), 'stages': states})
-        save_ledger(ledger, repo=args.repo, scratch=scratch, python=python)
+        save_ledger(ledger, address=address, before=before, dataset=dataset, repo=args.repo, scratch=scratch,
+                    python=python)
         log(json.dumps({'event': 'atlas_page_paused', 'page': address.id, 'supervisor_exit': code,
                         'stages': states}), flush=True)
         # The supervisor stops whenever its lane runs dry, not only at the budget: keep going on this
@@ -1045,7 +1064,7 @@ def full_tiles(args, log=print):
     dataset = reader(args.repo)
     work = Path(args.work).resolve()
     scratch, control = work / 'scratch', work / 'control'
-    if (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id, {}).get('state') == 'failed':
+    if adapter_failed(dataset, address):
         log(json.dumps({'event': 'atlas_full_skipped', 'page': address.id, 'state': 'failed'}), flush=True)
         return 0
     plan, skip = prepare_page(address, control, work / 'terrain-sample-cache', dataset=dataset, repo=args.repo,
@@ -1178,6 +1197,9 @@ def breadth_page(args, log=print):
     dataset = reader(args.repo)
     work = Path(args.work).resolve()
     scratch = work / 'scratch'
+    if adapter_failed(dataset, address):
+        log(json.dumps({'event': 'atlas_breadth_skipped', 'page': address.id, 'state': 'failed'}), flush=True)
+        return 0
     plan, skip = patiently(lambda: prepare_page(
         address, work / 'control', work / 'terrain-sample-cache', dataset=dataset, repo=args.repo, scratch=scratch,
         python=sys.executable, log=log), 'plan', log=log)
@@ -1193,6 +1215,8 @@ def breadth_page(args, log=print):
                 break
             chunk = ids[start:start + BREADTH_CHUNK]
             try:
+                if adapter_failed(dataset, address):  # since the last chunk
+                    break
                 summary = contribution_build.build(address.id, chunk, work / 'contribution', repo=args.repo,
                                                    revision='breadth', log=log, deadline=deadline)
                 lost = 0

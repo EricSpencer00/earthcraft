@@ -422,6 +422,31 @@ class BreadthTests(unittest.TestCase):
         self.assertEqual(atlas_page.stale_parts(record), [])
         self.assertEqual(published, [atlas_page.BREADTH])
 
+    def test_breadth_does_not_build_a_page_the_adapter_failed(self):
+        page = 'ec2/x101/z1203'
+        ledger = {'pages': {}}
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, True)
+        args = mock.Mock(page=page, repo='r', work=work, budget_minutes=60, record=work / 'r.json')
+        plan = {'tiles': [{'id': f'{i}_0'} for i in range(3 * atlas_page.BREADTH_CHUNK)]}
+
+        def build(*a, **k):   # the adapter fails the page while its first chunk is built
+            ledger['pages'][page] = {'state': 'failed'}
+            return {'built': atlas_page.BREADTH_CHUNK, 'skipped': 0, 'failed': 0}
+        build = mock.Mock(side_effect=build)
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset({atlas_page.LEDGER: ledger})), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)) as prepare, \
+                mock.patch('contribution_build.build', build), mock.patch.object(atlas_page, 'publish') as publish:
+            self.assertEqual(atlas_page.breadth_page(args, log=lambda *a, **k: None), 0)
+            self.assertEqual((build.call_count, json.loads(args.record.read_text())['state']), (1, 'partial'))
+            for called in (prepare, build, publish):
+                called.reset_mock()
+            args.record.unlink()
+            self.assertEqual(atlas_page.breadth_page(args, log=lambda *a, **k: None), 0)   # failed since it was picked
+            for called in (prepare, build, publish):
+                called.assert_not_called()
+            self.assertFalse(args.record.exists())
+
 
 class StopTests(unittest.TestCase):
     def test_a_terminated_run_takes_its_supervisor_session_with_it(self):
@@ -532,6 +557,60 @@ class RunLoopTests(unittest.TestCase):
         self.assertEqual(generator.call_count, 3)   # moved, moved, then unchanged: stop
         self.assertEqual(restore.call_count, 3)     # every round looks for a journal; only a new machine finds one
         self.assertEqual(save.call_count, 1)        # handed over once, when the run leaves the page paused
+
+    def run_beside_another_writer(self, during, rounds, max_pages):
+        """atlas_page.run against one published ledger; during(pages, address) writes to it while a page is built."""
+        from types import SimpleNamespace
+        seeds = atlas_page.load_seeds(atlas_page.SEEDS)
+        published = {'pages': {}}
+        built = []
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        args = SimpleNamespace(budget_minutes=600, min_page_minutes=10, max_pages=max_pages, seeds=atlas_page.SEEDS,
+                               repo='test/repo', work=work, hf_python=None)
+        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, **atlas_page.versions()}
+
+        def prepare(address, *a, **k):
+            built.append(address)
+            return plan, None
+
+        def generate(*a, **k):
+            during(published['pages'], built)
+            return 0
+
+        def publish(folder, dest, **k):
+            published.clear()
+            published.update(json.loads((Path(folder) / 'ledger.json').read_text()))
+        reads = lambda ds, path: json.loads(json.dumps(published)) if path == atlas_page.LEDGER else None
+        with mock.patch.object(atlas_page, 'reader', return_value=None), \
+                mock.patch.object(atlas_page, 'read_json', side_effect=reads), \
+                mock.patch.object(atlas_page, 'prepare_page', side_effect=prepare), \
+                mock.patch.object(atlas_page, 'run_generator', side_effect=generate), \
+                mock.patch.object(atlas_page, 'open_stages', side_effect=rounds), \
+                mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
+                mock.patch.object(atlas_page, 'publish', side_effect=publish), \
+                mock.patch.object(atlas_page, 'restore_journal'), mock.patch.object(atlas_page, 'save_journal'):
+            atlas_page.run(args, log=lambda *_, **__: None)
+        return published['pages'], built, atlas_page.next_pages({'pages': {}}, seeds, 4)
+
+    def test_a_running_generator_skips_pages_failed_since_it_started_and_keeps_others_entries(self):
+        def adapter(pages, built):
+            order = atlas_page.next_pages({'pages': {}}, atlas_page.load_seeds(atlas_page.SEEDS), 4)
+            pages[order[1].id] = {'state': 'failed', 'reason': 'ValueError: bad source'}
+            pages[order[3].id] = {'state': 'sea'}
+        pages, built, order = self.run_beside_another_writer(adapter, [{'complete': 2}, {'complete': 2}], 2)
+        self.assertEqual(built, [order[0], order[2]])
+        self.assertEqual(pages[order[1].id], {'state': 'failed', 'reason': 'ValueError: bad source'})
+        self.assertEqual(pages[order[3].id], {'state': 'sea'})
+        self.assertEqual([pages[a.id]['state'] for a in built], ['complete', 'complete'])
+
+    def test_a_page_failed_while_it_is_built_stays_failed(self):
+        def adapter(pages, built):
+            if len(built) == 1:
+                pages[built[0].id] = {'state': 'failed', 'reason': 'ValueError: bad source'}
+        pages, built, order = self.run_beside_another_writer(adapter, [{'pending': 3}, {'complete': 2}], 2)
+        self.assertEqual(pages[order[0].id], {'state': 'failed', 'reason': 'ValueError: bad source'})
+        self.assertEqual(built, order[:2])
 
 
 class JournalHandoverTests(unittest.TestCase):
