@@ -13,7 +13,8 @@ this was written, by at most 0.6%) a few are skipped. Tiles whose ground is not 
   atlas_adapt.py run [--page ec2/x-1015/z-461 ...]  adapt whole pages into --out, laid out as the dataset
 
 It reads every shard of the dataset and writes only to local disk. A page in --out's ledger.json is not made again,
-so its folder can be uploaded and deleted while the run goes on.
+so its folder can be uploaded and deleted while the run goes on. A page that fails is recorded as failed, made again
+by the next run, and the run exits 1.
 """
 import argparse
 from collections import OrderedDict
@@ -39,7 +40,7 @@ import regional_tiles  # noqa: E402
 from detail_anvil import block_bits, decode_states, encode_region, pack, state_compound  # noqa: E402
 from detail_anvil import AIR, FLUIDS, _heightmap_flags, block_name  # noqa: E402
 from region_pack import unpack  # noqa: E402
-from region_records import records  # noqa: E402
+from region_records import atomic, records  # noqa: E402
 from tile_jobs import digest  # noqa: E402
 
 VERSION = 'nearest-column-v1'
@@ -100,10 +101,12 @@ class Sources:
         self.pages, self.read, self.states = pages, read, States()
         self.chunks = OrderedDict()
         self.regions = OrderedDict()
+        self.manifests = {}  # held by this object, so it goes when the page is done
 
-    @lru_cache(maxsize=4096)
     def manifest(self, page, tile):
-        return json.loads(self.read(f'{self.pages[page].root}/{tile}/tile.json'))
+        if (page, tile) not in self.manifests:
+            self.manifests[page, tile] = json.loads(self.read(f'{self.pages[page].root}/{tile}/tile.json'))
+        return self.manifests[page, tile]
 
     def region(self, page, tile):
         key = (page, tile)
@@ -390,31 +393,40 @@ def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
     work, book = root / 'work', root / layers.EARTH_LEDGER
     ledger = (json.loads(book.read_text()) if book.exists() else atlas_page.read_json(dataset, layers.EARTH_LEDGER)
               or {'schema': atlas_page.LEDGER_SCHEMA, 'pages': {}})
+    root.mkdir(parents=True, exist_ok=True)
+    failed = []
     for address in wanted:
         if ledger['pages'].get(address.id, {}).get('state') in ('active', 'complete'):
             continue
-        near = [page for page in pages if address in reached_pages(page)]
-        sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20))
-        plan, skip = plan_page(address, work / 'terrain')
-        if skip is None:
-            out = work / 'page'
-            shutil.rmtree(out, ignore_errors=True)
-            out.mkdir(parents=True)
-            atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
-            done = adapt_page(address, sources, plan, out, log=log)
-            (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
-            page = root / atlas_page.page_root(address)
-            shutil.rmtree(page, ignore_errors=True)
-            page.parent.mkdir(parents=True, exist_ok=True)
-            out.rename(page)
-            # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
-            # No first_built_utc: moved ground is not new ground to monitor.py.
-            entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
-        atlas_page.record_page(ledger, address, skip or entry)
+        atlas_page._check_space(root, 0, atlas_page.BATCH_ARCHIVE_MIN_FREE)  # a full disk is the run's failure
+        try:
+            near = [page for page in pages if address in reached_pages(page)]
+            sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20))
+            plan, entry = plan_page(address, work / 'terrain')
+            if entry is None:
+                out = work / 'page'
+                shutil.rmtree(out, ignore_errors=True)
+                out.mkdir(parents=True)
+                atlas_page._check_space(out, len(plan['tiles']) * 4 * 2**20, atlas_page.BATCH_ARCHIVE_MIN_FREE)
+                done = adapt_page(address, sources, plan, out, log=log)
+                (out / 'plan.json').write_text(json.dumps(plan, sort_keys=True))
+                page = root / atlas_page.page_root(address)
+                shutil.rmtree(page, ignore_errors=True)
+                page.parent.mkdir(parents=True, exist_ok=True)
+                out.rename(page)
+                # 'active': the generator adopts the adapted tiles, builds the rest and closes the page.
+                # No first_built_utc: moved ground is not new ground to monitor.py.
+                entry = {'state': 'active', 'tiles': len(plan['tiles']), 'adapted': len(done), 'first_built_utc': None}
+        except Exception as error:  # not done: the next run makes this page again
+            reason = f'{type(error).__name__}: {error}'.replace(str(root), '<out>')  # the ledger is published
+            entry = {'state': 'failed', 'reason': reason}
+            failed.append(address.id)
+        atlas_page.record_page(ledger, address, entry)
         book.parent.mkdir(parents=True, exist_ok=True)
-        book.write_text(json.dumps(ledger, indent=1, sort_keys=True))
-        log(json.dumps({'event': 'page_adapted', 'page': address.id, **(skip or entry)}), flush=True)
-    return 0
+        atomic(book, json.dumps(ledger, indent=1, sort_keys=True).encode())
+        log(json.dumps({'event': 'page_failed' if entry['state'] == 'failed' else 'page_adapted',
+                        'page': address.id, **entry}), flush=True)
+    return 1 if failed else 0
 
 
 def main(argv=None):

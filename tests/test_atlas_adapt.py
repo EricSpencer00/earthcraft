@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import weakref
 import zlib
 
 import nbtlib as n
@@ -227,6 +228,64 @@ class AdaptTests(unittest.TestCase):
         self.assertEqual((entry['state'], entry['adapted'], entry['first_built_utc']), ('active', 1, None))
         self.assertEqual((planned.call_count, publish.call_count), (1, 0))
 
+    def test_manifests_are_freed_with_their_sources(self):
+        sources = atlas_adapt.Sources(self.archive.pages, self.archive.read)
+        page, tile = self.report['used'][0]
+        self.assertIs(sources.manifest(page, tile), sources.manifest(page, tile))
+        held = weakref.ref(sources)
+        del sources
+        self.assertIsNone(held())   # a cache shared by the class kept every page's chunks for the whole run
+
+    def run_pages(self, out, addresses, plan_page):
+        read_json, reader = self.hub()
+        args = SimpleNamespace(command='run', page=[a.id for a in addresses], out=str(out))
+        with read_json:
+            return atlas_adapt.run(args, dataset=reader, plan_page=plan_page, log=lambda *a, **k: None)
+
+    def two_pages(self):
+        tx, tz = self.tile
+        return [grid.PageAddress(tx // 32 + i, tz // 32) for i in (0, 1)]
+
+    def test_a_failing_page_is_recorded_and_retried_while_the_others_go_on(self):
+        bad, good = self.two_pages()
+        broken, seen = {bad}, []
+
+        def plan_page(address, cache):
+            seen.append(address)
+            if address in broken:
+                raise ValueError('bad source')
+            return None, {'state': 'sea', 'reason': 'open ocean'}
+        with tempfile.TemporaryDirectory() as out:
+            book = Path(out) / 'tiles/atlas/v3/ec2/ledger.json'
+            self.assertEqual(self.run_pages(out, [bad, good], plan_page), 1)
+            pages = json.loads(book.read_text())['pages']
+            self.assertEqual((pages[bad.id]['state'], pages[bad.id]['reason']), ('failed', 'ValueError: bad source'))
+            self.assertEqual(pages[good.id]['state'], 'sea')
+            broken.clear()
+            seen.clear()
+            self.assertEqual(self.run_pages(out, [bad], plan_page), 0)
+            self.assertEqual(seen, [bad])
+            self.assertEqual(json.loads(book.read_text())['pages'][bad.id]['state'], 'sea')
+
+    def test_a_full_disk_stops_the_run_and_fails_no_page(self):
+        planned = mock.Mock()
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(atlas_adapt.shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
+            with self.assertRaisesRegex(RuntimeError, 'free space'):
+                self.run_pages(out, self.two_pages(), planned)
+        planned.assert_not_called()
+
+    def test_an_interrupted_ledger_write_leaves_the_last_ledger(self):
+        first, second = self.two_pages()
+        sea = lambda address, cache: (None, {'state': 'sea', 'reason': 'open ocean'})
+        with tempfile.TemporaryDirectory() as out:
+            book = Path(out) / 'tiles/atlas/v3/ec2/ledger.json'
+            self.run_pages(out, [first], sea)
+            before = book.read_bytes()
+            with mock.patch('os.replace', side_effect=OSError('killed')):
+                with self.assertRaises(OSError):
+                    self.run_pages(out, [second], sea)
+            self.assertEqual(book.read_bytes(), before)
 
 if __name__ == '__main__':
     unittest.main()
