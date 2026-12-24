@@ -132,8 +132,8 @@ Known limit: the Caspian and other below-sea-level water mapped as coastline get
   source ends, is **deferred**. Pages deferred for height before layers existed are retried.
 - Pages are taken in rings around `configs/atlas-seeds.json`, starting with San Francisco. Ring 0
   of every seed comes first, then ring 1, and so on.
-- `tiles/atlas/v3/ec2/ledger.json` records each page as `complete`, `sea`, `deferred` or `active`.
-  Any runner continues from it.
+- `tiles/atlas/v3/ec2/ledger.json` records each page as `complete`, `sea`, `deferred`, `active` or `failed`.
+  Any runner continues from it, leaving `failed` pages to `scripts/atlas_adapt.py`, which makes them again.
 
 ## Dataset layout
 

@@ -91,6 +91,17 @@ class AtlasPageTests(unittest.TestCase):
         with mock.patch.object(atlas_page, 'page_order', return_value=[first, fresh]):
             self.assertEqual(atlas_page.next_pages(ledger, seeds, 5), [fresh, first])
 
+    def test_the_generator_waits_for_a_page_the_adapter_failed(self):
+        seeds, first = [('sf', *SF)], atlas.address_for(*SF)
+        ledger = {'pages': {first.id: {'state': 'failed', 'reason': 'ValueError: bad source'}}}
+        self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        # A visitor's plan request must not publish a plan to build it from either.
+        args = mock.Mock(page=first.id, repo='r', dry_run=None, lonlat=None, work=str(self.cache))
+        with mock.patch.object(atlas_page, 'reader'), mock.patch.object(atlas_page, 'read_json', return_value=ledger), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=({'tiles': []}, None)) as planned:
+            atlas_page.prepare(args, log=lambda *a, **k: None)
+        planned.assert_not_called()
+
     def test_first_built_survives_a_rebuild(self):
         page, ledger = atlas.address_for(*SF), {}
         atlas_page.record_page(ledger, page, {'state': 'active'})
@@ -250,11 +261,11 @@ class VisitorPlanTests(unittest.TestCase):
 class FullTilesTests(unittest.TestCase):
     """atlas_page.py full: chosen tiles of a planned page through the detail lane's generator."""
 
-    def run_full(self, tiles, surveys=3):
+    def run_full(self, tiles, surveys=3, ledger=None):
         plan = {'tiles': [{'id': '1_12'}, {'id': '2_5'}]}
         args = mock.Mock(page='ec2/x-931/z-621', tiles=tiles, repo='r', work=tempfile.mkdtemp(), cache_cap='6GiB',
                          footprint_cap='14GiB', min_free='3GiB', tile_cap='4GiB')
-        with mock.patch.object(atlas_page, 'reader'), \
+        with mock.patch.object(atlas_page, 'reader'), mock.patch.object(atlas_page, 'read_json', return_value=ledger), \
                 mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
                 mock.patch.object(atlas_page, 'survey_hook', return_value={'surveys': surveys}), \
                 mock.patch('clean_templates.fetch'), \
@@ -268,6 +279,10 @@ class FullTilesTests(unittest.TestCase):
         self.assertEqual(command[command.index('--lane') + 1], 'base')
         for flag in atlas_page.DETAIL_FLAGS:
             self.assertIn(flag, command)
+
+    def test_a_page_the_adapter_failed_is_not_built(self):
+        ledger = {'pages': {'ec2/x-931/z-621': {'state': 'failed'}}}
+        self.assertEqual(self.run_full('1_12', ledger=ledger), (0, None))
 
     def test_no_lidar_publishes_nothing_and_unknown_tiles_are_refused(self):
         self.assertEqual(self.run_full('1_12', surveys=0), (0, None))
@@ -306,6 +321,11 @@ class BreadthTests(unittest.TestCase):
         breadth = {'ec2/x101/z1204': current, 'ec2/x101/z1205': {'state': 'partial', **atlas_page.versions()}}
         self.assertEqual(self.pick(ledger, breadth, skip=2),
                          ['ec2/x101/z1205', 'ec2/x101/z1206', 'ec2/x101/z1207'], 'the page left half built comes first')
+
+    def test_pick_leaves_pages_the_adapter_failed(self):
+        ledger = {'ec2/x101/z1200': {'state': 'failed'}, 'ec2/x101/z1201': {'state': 'failed'}}
+        breadth = {'ec2/x101/z1201': {'state': 'partial', **atlas_page.versions()}}
+        self.assertEqual(self.pick(ledger, breadth, skip=0, pages=2), ['ec2/x101/z1202', 'ec2/x101/z1203'])
 
     def test_builders_with_different_shares_never_pick_the_same_page(self):
         partial = {f'ec2/x101/z{1200 + i}': {'state': 'partial', **atlas_page.versions()} for i in range(2, 5)}

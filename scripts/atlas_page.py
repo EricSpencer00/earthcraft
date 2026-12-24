@@ -89,7 +89,8 @@ TERRAIN_VERSION = 'filled-v3'  # terrain model of a built page; older pages (nea
 SEA_M = -2.0               # a tile whose every sample is below this is sea: Minecraft generates it
 WEB_MERCATOR_LIMIT = 85.0
 WAY_INDEX = 'overture-ways'
-DONE_STATES = ('complete', 'empty', 'sea', 'deferred')
+# 'failed' is atlas_adapt.py's: it makes the page again, so the generator leaves it alone.
+DONE_STATES = ('complete', 'empty', 'sea', 'deferred', 'failed')
 # Pages once deferred because their ground stood above the overworld; layers now hold them.
 HEIGHT_DEFERRAL = 'building headroom'
 LANE_STAGES = (0, 1)       # the lq lane: sources and geometry
@@ -1044,6 +1045,9 @@ def full_tiles(args, log=print):
     dataset = reader(args.repo)
     work = Path(args.work).resolve()
     scratch, control = work / 'scratch', work / 'control'
+    if (read_json(dataset, LEDGER) or {}).get('pages', {}).get(address.id, {}).get('state') == 'failed':
+        log(json.dumps({'event': 'atlas_full_skipped', 'page': address.id, 'state': 'failed'}), flush=True)
+        return 0
     plan, skip = prepare_page(address, control, work / 'terrain-sample-cache', dataset=dataset, repo=args.repo,
                               scratch=scratch, python=sys.executable, log=log)
     if skip is not None:

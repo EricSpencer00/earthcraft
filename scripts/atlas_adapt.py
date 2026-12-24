@@ -337,8 +337,10 @@ def package(tile, plan, region, report, sources, root):
 # Published pages
 
 
-def published_pages(dataset, ledger):
-    """[SourcePage] of every page of the archive that holds tiles."""
+def published_pages(dataset, ledger, listing=None):
+    """[SourcePage] of every page of the archive that holds tiles. listing collects what the dataset said about their
+    files, so reading one asks nothing again."""
+    listing = {} if listing is None else listing
     pages = []
     roots = [f'{layers.EARTH_PAGES}/{page_id.split("/", 1)[1]}' for page_id, entry in sorted(ledger.get('pages', {}).items())
              if entry.get('state') in ('complete', 'active', 'partial')]
@@ -347,8 +349,16 @@ def published_pages(dataset, ledger):
     for root, plan in zip(roots, plans):
         if plan:
             paths = {f'{root}/{tile["id"]}/tile.json': tile['id'] for tile in plan['tiles']}
-            pages.append(SourcePage(root, plan, lambda paths=paths: [paths[p] for p in dataset.info(list(paths))]))
+            pages.append(SourcePage(root, plan, lambda root=root, paths=paths: _published(dataset, root, paths, listing)))
     return pages
+
+
+def _published(dataset, root, paths, listing):
+    """The tile ids of paths ({tile.json path: id}) that exist, looked up together with their region files."""
+    regions = [f'{root}/{tile}/region/{regional_tiles.packed_name(tile)}' for tile in paths.values()]
+    found = dataset.info([*paths, *regions])
+    listing.update(found)
+    return [paths[p] for p in found if p in paths]
 
 
 def reached_pages(source):
@@ -381,7 +391,8 @@ def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
     for name in ('breadth-ledger', 'ledger'):
         found = atlas_page.read_json(dataset, f'{layers.EARTH_PAGES}/{name}.json') or {}
         archive['pages'].update(found.get('pages', {}))
-    pages = published_pages(dataset, archive)
+    listing = {}
+    pages = published_pages(dataset, archive, listing)
     wanted = sorted(set().union(*(reached_pages(page) for page in pages)) if pages else set())
     if args.command == 'pages':
         for address in wanted:
@@ -401,7 +412,7 @@ def run(args, *, dataset=None, plan_page=atlas_page.plan_page, log=print):
         atlas_page._check_space(root, 0, atlas_page.BATCH_ARCHIVE_MIN_FREE)  # a full disk is the run's failure
         try:
             near = [page for page in pages if address in reached_pages(page)]
-            sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20))
+            sources = Sources(near, lambda path: dataset.read(path, limit=64 * 2**20, expected=listing.get(path)))
             plan, entry = plan_page(address, work / 'terrain')
             if entry is None:
                 out = work / 'page'

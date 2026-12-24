@@ -197,7 +197,7 @@ class AdaptTests(unittest.TestCase):
             return plans.get(folder) if name == 'plan.json' else \
                 ledgers.get(name[:-5]) if folder == 'tiles/atlas/v3/ec1' else None
         return mock.patch.object(atlas_page, 'read_json', read_json), SimpleNamespace(
-            read=lambda path, limit=None: self.archive.read(path), info=lambda paths: paths)
+            read=lambda path, limit=None, expected=None: self.archive.read(path), info=lambda paths: {p: p for p in paths})
 
     def test_pages_come_from_both_ledgers(self):
         read_json, reader = self.hub()
@@ -227,6 +227,36 @@ class AdaptTests(unittest.TestCase):
             entry = json.loads((Path(out) / 'tiles/atlas/v3/ec2/ledger.json').read_text())['pages'][address.id]
         self.assertEqual((entry['state'], entry['adapted'], entry['first_built_utc']), ('active', 1, None))
         self.assertEqual((planned.call_count, publish.call_count), (1, 0))
+
+    def test_metadata_is_looked_up_once_for_each_source_page(self):
+        read_json, _ = self.hub()
+        lookups = []
+
+        class Client:  # as hf_store.DatasetReader: a read with nothing known about the file asks for it first
+            def info(_, paths):
+                lookups.append(list(paths))
+                return {path: path for path in paths}
+
+            def read(client, path, limit=None, expected=None):
+                if expected is None:
+                    client.info([path])
+                else:
+                    self.assertEqual(expected, path)
+                return self.archive.read(path)
+        tx, tz = self.tile
+        address = grid.PageAddress(tx // 32, tz // 32)
+        plan = {'tiles': [{'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz, 'west': tx * 512, 'north': -tz * 512,
+                           'size': 512, 'world_offset_xz': [tx * 512, tz * 512]}],
+                'tile_prefix': atlas_page.page_root(address), 'frame': {'crs': grid.lobe_crs('north-america'), 'layer': 0}}
+        with tempfile.TemporaryDirectory() as out, read_json:
+            args = SimpleNamespace(command='run', page=[address.id], out=out)
+            try:
+                code = atlas_adapt.run(args, dataset=Client(), plan_page=lambda a, c: (plan, None),
+                                       log=lambda *a, **k: None)
+            finally:
+                regional_tiles.set_prefix('tiles/v2')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lookups), len(self.archive.pages))   # tile.json and region files together, none after
 
     def test_manifests_are_freed_with_their_sources(self):
         sources = atlas_adapt.Sources(self.archive.pages, self.archive.read)
