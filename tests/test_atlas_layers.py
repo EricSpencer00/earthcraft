@@ -56,6 +56,16 @@ class AtlasLayersTests(unittest.TestCase):
         tags = json.loads((self.out / 'data/minecraft/tags/function/tick.json').read_text())
         self.assertEqual(tags['values'], ['earthcraft:layers/tick'])
 
+    def test_each_game_version_keeps_its_own_dimension_type(self):
+        overlay = self.height / 'overlay_newer/data/minecraft/dimension_type'
+        overlay.mkdir(parents=True)
+        (overlay / 'overworld.json').write_text(json.dumps({'min_y': -2032, 'height': 4064, 'attributes': {}}))
+        atlas_layers.write_datapack(self.height, [], self.out)
+        base = json.loads((self.out / 'data/earthcraft/dimension_type/layer.json').read_text())
+        newer = json.loads((self.out / 'overlay_newer/data/earthcraft/dimension_type/layer.json').read_text())
+        self.assertNotIn('attributes', base)
+        self.assertIn('attributes', newer)
+
     def test_a_save_with_another_height_is_refused(self):
         (self.height / 'data/minecraft/dimension_type/overworld.json').write_text(
             json.dumps({'min_y': -64, 'height': 384}))

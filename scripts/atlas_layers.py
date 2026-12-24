@@ -73,19 +73,24 @@ def transfer_commands(pages):
 def write_datapack(height_pack, plans, out):
     height_pack, out = Path(height_pack), Path(out)
     pages = raised_pages(plans)
-    overworld = sorted(height_pack.rglob('overworld.json'))
-    if not overworld:
+    base = Path('data/minecraft/dimension_type/overworld.json')
+    if not (height_pack / base).is_file():
         raise ValueError(f'No overworld dimension type in {height_pack}')
+    # The base type and one per version overlay, each kept where the game version that reads it looks.
+    kinds = {}
+    for path in height_pack.rglob('overworld.json'):
+        kind = json.loads(path.read_text())
+        if (kind['min_y'], kind['height']) != (atlas_page.DIMENSION_MIN_Y, atlas_page.DIMENSION_HEIGHT):
+            raise ValueError('The save\'s overworld height differs from the atlas frame')
+        kinds[path.relative_to(height_pack).parents[3]] = kind
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     shutil.copy2(height_pack / 'pack.mcmeta', out / 'pack.mcmeta')
+    for overlay, kind in kinds.items():
+        (out / overlay / 'data/earthcraft/dimension_type').mkdir(parents=True)
+        (out / overlay / 'data/earthcraft/dimension_type/layer.json').write_text(json.dumps(kind, indent=1))
     data = out / 'data'
-    kind = json.loads(overworld[-1].read_text())
-    if (kind['min_y'], kind['height']) != (atlas_page.DIMENSION_MIN_Y, atlas_page.DIMENSION_HEIGHT):
-        raise ValueError('The save\'s overworld height differs from the atlas frame')
-    (data / 'earthcraft/dimension_type').mkdir(parents=True)
-    (data / 'earthcraft/dimension_type/layer.json').write_text(json.dumps(kind, indent=1))
     (data / 'earthcraft/dimension').mkdir(parents=True)
     for layer in range(1, atlas_page.MAX_LAYER + 1):
         # Air everywhere: a raised layer stands above the sea and holds only the pages built in it.
