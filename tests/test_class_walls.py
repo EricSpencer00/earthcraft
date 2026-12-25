@@ -33,31 +33,27 @@ if __name__ == '__main__':
 
 
 class WallColourTests(unittest.TestCase):
-    def test_switch_is_off_by_default(self):
-        from metric_world import WALL_COLOUR_ENV, wall_colour_enabled
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(WALL_COLOUR_ENV, None)
-            self.assertFalse(wall_colour_enabled())
+    """Wall colour is on by default (no switch): an unmapped building's wall takes its roof block."""
 
-    def test_switch_off_keeps_the_default_wall(self):
-        from metric_world import WALL_COLOUR_ENV, wall_block
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '0'}):
-            self.assertEqual(wall_block(1, 7, False), 1)
-
-    def test_switch_on_takes_the_roof_block_for_unmapped_buildings(self):
-        from metric_world import WALL_COLOUR_ENV, wall_block
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1'}):
+    def test_wall_takes_the_roof_block_for_unmapped_buildings(self):
+        from metric_world import wall_block
+        with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(wall_block(1, 7, False), 7)
 
     def test_mapped_material_and_missing_roof_colour_keep_the_default(self):
-        from metric_world import WALL_COLOUR_ENV, wall_block
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1'}):
+        from metric_world import wall_block
+        with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(wall_block(1, 7, True), 1)
             self.assertEqual(wall_block(1, None, False), 1)
 
+    def test_no_wall_colour_switch_is_left(self):
+        import metric_world
+        self.assertFalse(hasattr(metric_world, 'WALL_COLOUR_ENV'))
+        self.assertFalse(hasattr(metric_world, 'wall_colour_enabled'))
+
 
 class WallShadeTests(unittest.TestCase):
-    """Issue #158 wall shading: with EARTHCRAFT_WALL_SHADE=1 (and the wall-colour switch on) a wall takes
+    """Issue #158 wall shading: with EARTHCRAFT_WALL_SHADE=1 (wall colour is on by default) a wall takes
     a darker roof block than its roof, so the wall reads as a wall."""
 
     def palette(self):
@@ -81,18 +77,16 @@ class WallShadeTests(unittest.TestCase):
         self.assertEqual(roof, 'white_concrete')
         self.assertEqual(atlas_colour.wall_shade_block(median, palette), 'gray_concrete')
 
-    def test_shade_needs_both_switches(self):
-        from metric_world import WALL_COLOUR_ENV, WALL_SHADE_ENV, wall_block
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1', WALL_SHADE_ENV: '1'}):
+    def test_shade_needs_the_shade_switch(self):
+        from metric_world import WALL_SHADE_ENV, wall_block
+        with patch.dict(os.environ, {WALL_SHADE_ENV: '1'}):
             self.assertEqual(wall_block(1, 7, False, 9), 9)
             self.assertEqual(wall_block(1, 7, True, 9), 1)   # a mapped material still wins
             self.assertEqual(wall_block(1, None, False, 9), 1)
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1', WALL_SHADE_ENV: '0'}):
+        with patch.dict(os.environ, {WALL_SHADE_ENV: '0'}, clear=True):
             self.assertEqual(wall_block(1, 7, False, 9), 7)  # shade off: the roof block, as before
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '0', WALL_SHADE_ENV: '1'}):
-            self.assertEqual(wall_block(1, 7, False, 9), 1)  # wall colour off: the default block
 
     def test_shaded_block_is_used_only_when_no_shade_is_given(self):
-        from metric_world import WALL_COLOUR_ENV, WALL_SHADE_ENV, wall_block
-        with patch.dict(os.environ, {WALL_COLOUR_ENV: '1', WALL_SHADE_ENV: '1'}):
+        from metric_world import WALL_SHADE_ENV, wall_block
+        with patch.dict(os.environ, {WALL_SHADE_ENV: '1'}):
             self.assertEqual(wall_block(1, 7, False), 7)

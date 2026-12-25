@@ -76,16 +76,9 @@ CLASS_WALLS = {
 }
 
 
-# Wall colour from the building's own observed colour (issue #158, step 1 continued). With
-# EARTHCRAFT_WALL_COLOUR=1, a building with no mapped building:material takes the block its Sentinel-2
-# roof colour gives. Off by default: it changes the look of finished pages, like the other switches.
-WALL_COLOUR_ENV = 'EARTHCRAFT_WALL_COLOUR'
-
-
-def wall_colour_enabled():
-    return os.environ.get(WALL_COLOUR_ENV) == '1'
-
-
+# Wall colour from the building's own observed colour (issue #158, step 1 continued). A building with no
+# mapped building:material takes the block its Sentinel-2 roof colour gives. On by default: the switch was
+# settled on the 2026-12-25 detail pass (tiles 24_12 and 28_20 change, the rest are byte-identical).
 WALL_SHADE_ENV = 'EARTHCRAFT_WALL_SHADE'
 
 
@@ -94,10 +87,9 @@ def wall_shade_enabled():
 
 
 def wall_block(default_block, roof_block, mapped, shaded_block=None):
-    """The wall block id: the building's observed roof block when the wall-colour switch is on and no
-    material is mapped, else the default block. With the wall-shade switch on too, the wall takes the
-    darker shaded block instead, so it does not match its roof."""
-    if roof_block is None or mapped or not wall_colour_enabled():
+    """The wall block id: the building's observed roof block when no material is mapped, else the default block.
+    With the wall-shade switch on too, the wall takes the darker shaded block instead, so it does not match its roof."""
+    if roof_block is None or mapped:
         return default_block
     if shaded_block is not None and wall_shade_enabled():
         return shaded_block
