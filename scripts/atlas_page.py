@@ -490,13 +490,17 @@ def prepare_page(address, control, cache, *, dataset, repo, scratch, python, see
         log(json.dumps({'event': 'atlas_page_planned', 'page': address.id, 'tiles': len(plan['tiles']),
                         'vertical_offset_m': plan['frame']['vertical_offset_m'],
                         'seconds': round(time.time() - started, 1)}), flush=True)
-    if not (indexes / f'{WAY_INDEX}.sqlite').exists():
+    built = not (indexes / f'{WAY_INDEX}.sqlite').exists()
+    if built:
         import overture_ways
         started = time.time()
         receipt = overture_ways.build_index(way_window(plan), indexes / f'{WAY_INDEX}.sqlite', plan['frame']['crs'],
                                             log=log)
         log(json.dumps({'event': 'atlas_ways_indexed', 'page': address.id, 'ways': receipt['metadata']['ways'],
                         'seconds': round(time.time() - started, 1)}), flush=True)
+    # A plan the dataset does not have yet is published even when its index was built by an earlier attempt:
+    # that attempt's publish may have failed, and a retry that skipped it left every tile "not planned yet".
+    if built or published is None:
         staging = Path(scratch) / 'page-publish'
         shutil.rmtree(staging, ignore_errors=True)
         (staging / 'indexes').mkdir(parents=True)
