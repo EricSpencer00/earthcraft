@@ -76,22 +76,16 @@ CLASS_WALLS = {
 }
 
 
-# Wall colour from the building's own observed colour (issue #158, step 1 continued). A building with no
-# mapped building:material takes the block its Sentinel-2 roof colour gives. On by default: the switch was
-# settled on the 2026-12-25 detail pass (tiles 24_12 and 28_20 change, the rest are byte-identical).
-WALL_SHADE_ENV = 'EARTHCRAFT_WALL_SHADE'
-
-
-def wall_shade_enabled():
-    return os.environ.get(WALL_SHADE_ENV) == '1'
-
-
+# Wall colour from the building's own observed colour (issue #158). A building with no mapped building:material
+# takes a block from its Sentinel-2 roof colour, darkened so the wall reads as a wall and not as a flat roof-coloured
+# box. Wall colour was settled on the 2026-12-25 detail pass; wall shade on 2026-12-26 (tiles 24_12 and 28_20 change
+# with shade on, the other six are byte-identical), so both are on by default with no switch.
 def wall_block(default_block, roof_block, mapped, shaded_block=None):
-    """The wall block id: the building's observed roof block when no material is mapped, else the default block.
-    With the wall-shade switch on too, the wall takes the darker shaded block instead, so it does not match its roof."""
+    """The wall block id: the default block when a material is mapped or no roof colour was observed, else the
+    darker shaded block when one is given, else the observed roof block."""
     if roof_block is None or mapped:
         return default_block
-    if shaded_block is not None and wall_shade_enabled():
+    if shaded_block is not None:
         return shaded_block
     return roof_block
 
@@ -593,7 +587,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             block, median = atlas_colour.roof_block(colour[0], colour[1], b['mask'], palette)
             if block is not None:
                 b['roof_block'] = BLOCK[block]
-                shaded = BLOCK[atlas_colour.wall_shade_block(median, palette)] if wall_shade_enabled() else None
+                shaded = BLOCK[atlas_colour.wall_shade_block(median, palette)]
                 b['block'] = wall_block(b['block'], b['roof_block'], b.get('mapped', True), shaded)
                 coloured += 1
                 roof_cells += int(b['mask'].sum())
