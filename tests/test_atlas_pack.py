@@ -83,7 +83,7 @@ class AtlasBatchTest(unittest.TestCase):
             blobs[name] = blob
             parts.append({'name': name, 'tiles': [t for t, _ in batch], 'members': 2 * len(batch),
                           'bytes': len(blob), 'sha256': 'x', 'extra': 'dropped'})
-        index = atlas_pack.page_index('ec1/b0001/c0002', parts)
+        index = atlas_pack.page_index('ec2/x2/z1201', parts)
         self.assertEqual(index['schema'], atlas_pack.INDEX_SCHEMA)
         self.assertEqual(index['tiles'], 45)
         self.assertEqual(index['bytes'], sum(len(b) for b in blobs.values()))
@@ -92,7 +92,7 @@ class AtlasBatchTest(unittest.TestCase):
         name = atlas_pack.find_part(index, '38_7')
         self.assertEqual(read_tile(io.BytesIO(blobs[name]), '38_7'), dict(self.page())['38_7'])
         self.assertIsNone(atlas_pack.find_part(index, '99_7'))
-        self.assertEqual(index, atlas_pack.page_index('ec1/b0001/c0002', parts))
+        self.assertEqual(index, atlas_pack.page_index('ec2/x2/z1201', parts))
 
     def test_the_index_refuses_a_tile_in_two_batches(self):
         part = {'name': 'part-00000.zip', 'tiles': ['1_1'], 'members': 1, 'bytes': 1, 'sha256': 'x'}

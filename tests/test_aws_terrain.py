@@ -1,5 +1,8 @@
+import io
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 import numpy as np
 from pyproj import Transformer
@@ -12,6 +15,28 @@ from metric_chart import chart,geographic_centres
 
 
 class AwsTerrainTests(unittest.TestCase):
+    def test_a_missing_or_damaged_record_is_a_cache_miss(self):
+        image = io.BytesIO()
+        Image.new('RGB', (256, 256)).save(image, 'PNG')
+
+        def urlopen(url, timeout):
+            response = io.BytesIO(image.getvalue())
+            response.status, response.headers = 200, {}
+            return response
+        with tempfile.TemporaryDirectory() as folder, mock.patch('urllib.request.urlopen', side_effect=urlopen) as web:
+            cache = Path(folder)
+            path, record = aws_terrain.fetch_tile(cache, 1, 0, 0)
+            manifest = path.with_suffix('.json')
+            for damage in (None, b'', b'{"url": ', b'{}', b'[]', b'\xff\xfe'):
+                with self.subTest(damage=damage):
+                    manifest.unlink() if damage is None else manifest.write_bytes(damage)
+                    self.assertEqual(aws_terrain.fetch_tile(cache, 1, 0, 0)[1]['sha256'], record['sha256'])
+                    self.assertEqual(json.loads(manifest.read_text())['sha256'], record['sha256'])
+            self.assertEqual(web.call_count, 7)
+            path.write_bytes(b'changed')   # a whole record that does not match its file is still refused
+            with self.assertRaisesRegex(ValueError, 'cache mismatch'):
+                aws_terrain.fetch_tile(cache, 1, 0, 0)
+
     def test_documented_terrarium_encoding_and_negative_elevation(self):
         result=decode(np.array([[[137,219,68],[127,255,128],[128,0,0]]],np.uint8))
         np.testing.assert_array_equal(result,[[2523.265625,-.5,0]])

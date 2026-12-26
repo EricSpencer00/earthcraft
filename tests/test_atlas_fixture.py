@@ -14,10 +14,10 @@ class AtlasFixtureTest(unittest.TestCase):
     def test_fixture_matches_the_generator(self):
         committed = json.loads(atlas_fixture.FIXTURE.read_text())
         fresh = atlas_fixture.points()
-        self.assertEqual(committed['band_count'], fresh['band_count'])
+        self.assertEqual(committed['grid'], json.loads(json.dumps(fresh['grid'])))
         self.assertEqual(len(committed['points']), len(fresh['points']))
         for old, new in zip(committed['points'], fresh['points']):
-            for key in ('name', 'page', 'root', 'band', 'column', 'tile', 'envelope'):
+            for key in ('name', 'page', 'root', 'lobe', 'tile'):
                 self.assertEqual(old[key], new[key], (old['name'], key))
             for key in ('x', 'z'):
                 self.assertTrue(math.isclose(old[key], new[key], abs_tol=1e-6), (old['name'], key))

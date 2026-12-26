@@ -38,7 +38,7 @@ const context=await browser.newContext({viewport:{width:1440,height:1000},hasTou
 const emptyPacked=Buffer.alloc(16400);emptyPacked.write('ECRPACK1',0,'ascii');
 await context.route('https://huggingface.co/**',route=>{
   const request=route.request(),path=new URL(request.url()).pathname,json=(body,status=200)=>route.fulfill({status,headers:cors,body:JSON.stringify(body)});
-  if(path.endsWith('/ec1/ledger.json'))return json(LEDGER);
+  if(path.endsWith('/ec2/ledger.json'))return json(LEDGER);
   if(path.includes('/paths-info/'))return json(new URLSearchParams(request.postData()).getAll('paths').filter(p=>p.startsWith('tiles/v2/')).map(path=>({type:'file',path})));
   if(path.endsWith('.mcp'))return route.fulfill({status:206,body:emptyPacked,headers:{'Access-Control-Allow-Origin':'*','Content-Range':'bytes 0-16399/16400','Content-Type':'application/octet-stream'}});
   // The newest publication is New York's page, built 3 h ago: the map's "newest" is this one commit.
@@ -91,7 +91,7 @@ try{
   for(const [name,width,height] of [['desktop',1440,1000],['phone',390,844]]){
     const first=await browser.newContext({viewport:{width,height}}),opening=await first.newPage();watch(opening);
     await first.route('https://huggingface.co/**',async route=>{await new Promise(r=>setTimeout(r,1500));  // slower than the street map
-      return route.fulfill({status:route.request().url().endsWith('/ec1/ledger.json')?200:404,headers:cors,body:JSON.stringify(LEDGER)});});
+      return route.fulfill({status:route.request().url().endsWith('/ec2/ledger.json')?200:404,headers:cors,body:JSON.stringify(LEDGER)});});
     await opening.addInitScript(()=>{
       window.__opening={camera:new Set(),card:new Set()};
       const frame=()=>{const map=window.__earthcraftMap,card=document.getElementById('progress-card')?.getBoundingClientRect();
@@ -112,9 +112,9 @@ try{
   await ready();
   const tiles=chicago.tiles+1900;
   await expect(page.locator('#progress-line')).toHaveText(`${tiles.toLocaleString('en-US')} tiles · 1 building now · newest 3 h ago`);
-  for(const zoom of [6,11]){
+  for(const zoom of [6,11]){  // the middle of New York's page is harbour: close in, look at Brooklyn
     const colours={};
-    for(const [name,at] of Object.entries({chicago:[-87.75,41.87],newYork:middleOf(NEW_YORK),madrid:middleOf(MADRID)})){await look(at,zoom);colours[name]=await colourAt(at);}
+    for(const [name,at] of Object.entries({chicago:[-87.75,41.87],newYork:zoom<10?middleOf(NEW_YORK):[-73.95,40.65],madrid:middleOf(MADRID)})){await look(at,zoom);colours[name]=await colourAt(at);}
     assert.ok(greenish(colours.chicago)&&greenish(colours.newYork),`zoom ${zoom}: detailed is green ${JSON.stringify(colours)}`);
     assert.ok(colours.chicago.every((v,i)=>Math.abs(v-colours.newYork[i])<30),`zoom ${zoom}: Chicago and New York match ${JSON.stringify(colours)}`);
     assert.ok(amberish(colours.madrid),`zoom ${zoom}: basic is amber ${JSON.stringify(colours)}`);
@@ -200,7 +200,7 @@ try{
     const request=route.request(),path=new URL(request.url()).pathname;
     if(!path.includes('/paths-info/'))return route.fulfill({status:path.endsWith('/earthcraft')?200:401,headers:cors,body:'{}'});
     const asked=new URLSearchParams(request.postData()).getAll('paths');
-    return route.fulfill({status:200,headers:cors,body:JSON.stringify(asked.filter(p=>p.startsWith('tiles/atlas/v3/ec1/b0')&&geocoded.at(-1)==='Eiffel Tower').map(path=>({type:'file',path})))});
+    return route.fulfill({status:200,headers:cors,body:JSON.stringify(asked.filter(p=>p.startsWith('tiles/atlas/v3/ec2/x')&&geocoded.at(-1)==='Eiffel Tower').map(path=>({type:'file',path})))});
   });
   await search.route('**/progress/shards.json',route=>route.fulfill({status:200,headers:cors,body:'["EricSpencer00/earthcraft"]'}));  // as the Hub above
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:404,headers:cors,body:'Not found'}));
@@ -214,7 +214,7 @@ try{
   await expect(search.locator('#search-status')).toHaveText('Eiffel Tower, Avenue Gustave Eiffel is built.');
   const open=new URL(await search.locator('#search-open').getAttribute('href'),'http://x/');
   assert.equal(open.pathname,'/blocks.html');
-  assert.match(open.searchParams.get('base'),/^https:\/\/huggingface\.co\/datasets\/EricSpencer00\/earthcraft\/resolve\/main\/tiles\/atlas\/v3\/ec1\/b\d{4}\/c\d{4}\/-?\d+_-?\d+\/region\/$/);
+  assert.match(open.searchParams.get('base'),/^https:\/\/huggingface\.co\/datasets\/EricSpencer00\/earthcraft\/resolve\/main\/tiles\/atlas\/v3\/ec2\/x-?\d+\/z-?\d+\/-?\d+_-?\d+\/region\/$/);
   await expect(search.locator('#search-open')).toBeVisible();
   await search.locator('#search-open').click({trial:true});  // not covered by the details panel
   await expect(search.locator('.search-credit')).toContainText('OpenStreetMap Nominatim');
@@ -229,7 +229,7 @@ try{
   assert.deepEqual(geocoded,['Eiffel Tower','Lagos Island'],'one Nominatim request per search');
   // A finished page whose tile is missing offers a build in this browser. The worker is faked here;
   // tests/tile_worker_browser.mjs runs the real one. The gateway is faked: it starts a build.
-  const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-7');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
+  const lagos=await search.evaluate(async()=>{const {locate}=await import('./atlas.mjs?v=atlas-8');const l=locate(3.3947,6.4541);return {id:l.id,tile:l.tile.id};});
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({...VERSIONS,tiles:[{id:lagos.tile}]})}));

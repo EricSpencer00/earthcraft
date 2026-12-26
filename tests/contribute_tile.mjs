@@ -13,19 +13,19 @@ for(const [result,gateway,expected] of [
 
 const calls=[];
 const fetch=async(url,init)=>{calls.push({url,init});
-  if(url.endsWith('/v1/pages'))return Response.json(JSON.parse(init.body).page==='ec1/b0001/c0001'?{error:'Polar pages are not built.'}:{status:'planning'},
-    {status:JSON.parse(init.body).page==='ec1/b0001/c0001'?422:202});
+  if(url.endsWith('/v1/pages'))return Response.json(JSON.parse(init.body).page==='ec2/x1/z1201'?{error:'Polar pages are not built.'}:{status:'planning'},
+    {status:JSON.parse(init.body).page==='ec2/x1/z1201'?422:202});
   return Response.json({status:'building',tiles:3,ids:['0_0','1_1','5_9']},{status:202});
 };
-assert.deepEqual(await requestPlan({page:'ec1/b0376/c0680',lonlat:[3.39,6.45],gateway:G+'/',fetch}),{status:'planning'});
+assert.deepEqual(await requestPlan({page:'ec2/x-992/z299',lonlat:[3.39,6.45],gateway:G+'/',fetch}),{status:'planning'});
 assert.equal(calls[0].url,`${G}/v1/pages`);assert.equal(calls[0].init.credentials,'omit');
-assert.deepEqual(JSON.parse(calls[0].init.body),{page:'ec1/b0376/c0680',lonlat:[3.39,6.45]});
-await assert.rejects(requestPlan({page:'ec1/b0001/c0001',gateway:G,fetch}),/Polar pages/);
-await assert.rejects(requestPlan({page:'ec1/b0376/c0680',gateway:'',fetch}),/not running/);
+assert.deepEqual(JSON.parse(calls[0].init.body),{page:'ec2/x-992/z299',lonlat:[3.39,6.45]});
+await assert.rejects(requestPlan({page:'ec2/x1/z1201',gateway:G,fetch}),/Polar pages/);
+await assert.rejects(requestPlan({page:'ec2/x-992/z299',gateway:'',fetch}),/not running/);
 assert.deepEqual(await requestBuild({page:'p',tile:'t',gateway:''}),{status:'not-configured'});
-const sent=await requestBuild({page:'ec1/b0376/c0680',tile:'1_1',simple:true,gateway:G,fetch});
+const sent=await requestBuild({page:'ec2/x-992/z299',tile:'1_1',simple:true,gateway:G,fetch});
 assert.deepEqual(sent,{status:'building',tiles:3,ids:['0_0','1_1','5_9']});assert.equal(calls.at(-1).url,`${G}/v1/tiles`);
-assert.deepEqual(JSON.parse(calls.at(-1).init.body),{page:'ec1/b0376/c0680',tile:'1_1',simple:true},'only the tile name is sent');
+assert.deepEqual(JSON.parse(calls.at(-1).init.body),{page:'ec2/x-992/z299',tile:'1_1',simple:true},'only the tile name is sent');
 
 // The preview reads the built region from memory, through the same Range reader as the dataset.
 const region=new Uint8Array(readFileSync(new URL('./fixtures/gateway/water-tower-clean-r.0.0.mcp',import.meta.url)));

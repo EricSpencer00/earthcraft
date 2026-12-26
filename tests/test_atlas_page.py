@@ -49,14 +49,13 @@ class AtlasPageTests(unittest.TestCase):
     def test_parse_page_forms_agree(self):
         address = atlas.address_for(*SF)
         self.assertEqual(atlas_page.parse_page(address.id), address)
-        self.assertEqual(atlas_page.parse_page(address.id.removeprefix('ec1/')), address)
-        self.assertEqual(atlas_page.parse_page(f'{address.band},{address.column}'), address)
+        self.assertEqual(atlas_page.parse_page(address.id.removeprefix('ec2/')), address)
         with self.assertRaises(ValueError):
-            atlas_page.parse_page('ec1/b9999/c0000')
+            atlas_page.parse_page('ec2/x9999/z0')
 
     def test_page_root_is_an_accepted_tile_root(self):
         root = atlas_page.page_root(atlas.address_for(*SF))
-        self.assertEqual(root, 'tiles/atlas/v3/ec1/b0865/c0309')
+        self.assertEqual(root, 'tiles/atlas/v3/ec2/x-1133/z-605')
         try:
             self.assertEqual(regional_tiles.set_prefix(root), root)
             self.assertEqual(regional_tiles.tile_prefix('3_4'), root + '/3_4')
@@ -65,20 +64,6 @@ class AtlasPageTests(unittest.TestCase):
         finally:
             regional_tiles.set_prefix('tiles/v2')
         self.assertEqual(regional_tiles.tile_prefix('3_4'), 'tiles/v2/3_4')
-
-    def test_every_page_fits_the_world_border_on_a_region_grid(self):
-        for band in (0, atlas.BAND_COUNT // 2, atlas.BAND_COUNT - 1):
-            for column in (0, atlas.columns_in_band(band) - 1):
-                x, z = atlas_page.save_offset(atlas.PageAddress(band, column))
-                self.assertEqual((x % 512, z % 512), (0, 0))
-                self.assertLess(abs(x) + atlas_page.STRIDE_BLOCKS, atlas_page.WORLD_LIMIT)
-                self.assertLess(abs(z) + atlas_page.STRIDE_BLOCKS, atlas_page.WORLD_LIMIT)
-
-    def test_neighbouring_pages_never_share_a_placement(self):
-        a = atlas.address_for(*SF)
-        offsets = {tuple(atlas_page.save_offset(atlas.PageAddress(a.band + db, a.column + dc)))
-                   for db in (-1, 0, 1) for dc in (-1, 0, 1)}
-        self.assertEqual(len(offsets), 9)
 
     def test_page_order_starts_at_the_first_seed_and_never_repeats(self):
         seeds = [('sf', *SF), ('nyc', -74.0060, 40.7128)]
@@ -105,6 +90,17 @@ class AtlasPageTests(unittest.TestCase):
         self.assertNotIn(atlas_page.next_pages(ledger, seeds, 1, breadth)[0], (first, fresh))
         with mock.patch.object(atlas_page, 'page_order', return_value=[first, fresh]):
             self.assertEqual(atlas_page.next_pages(ledger, seeds, 5), [fresh, first])
+
+    def test_the_generator_waits_for_a_page_the_adapter_failed(self):
+        seeds, first = [('sf', *SF)], atlas.address_for(*SF)
+        ledger = {'pages': {first.id: {'state': 'failed', 'reason': 'ValueError: bad source'}}}
+        self.assertNotEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
+        # A visitor's plan request must not publish a plan to build it from either.
+        args = mock.Mock(page=first.id, repo='r', dry_run=None, lonlat=None, work=str(self.cache))
+        with mock.patch.object(atlas_page, 'reader'), mock.patch.object(atlas_page, 'read_json', return_value=ledger), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=({'tiles': []}, None)) as planned:
+            atlas_page.prepare(args, log=lambda *a, **k: None)
+        planned.assert_not_called()
 
     def test_first_built_survives_a_rebuild(self):
         page, ledger = atlas.address_for(*SF), {}
@@ -148,16 +144,17 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(atlas_page.next_pages(ledger, seeds, 1)[0], first)
 
     def test_plan_page_builds_land_tiles_on_the_sea_level_datum(self):
-        def fake_samples(address, frame, candidates, cache):
+        def fake_samples(lon, lat, candidates, cache):
             # west half land (0..120 m), east half sea
-            return {t['id']: ((0.0, 120.0) if t['tx'] < 17 else (-40.0, -5.0)) for t in candidates}
+            return {t['id']: ((0.0, 120.0) if t['tx'] < middle else (-40.0, -5.0)) for t in candidates}
         address = atlas.address_for(*SF)
+        middle = address.x * 32 + 17
         with mock.patch.object(atlas_page, 'sample_tiles', fake_samples):
             plan, skip = atlas_page.plan_page(address, self.cache, seed=SF)
         self.assertIsNone(skip)
         self.assertEqual(plan['tile_prefix'], atlas_page.page_root(address))
         self.assertEqual(plan['indexes'], {'ways': ['overture-ways'], 'footprints': None})
-        self.assertTrue(all(tile['tx'] < 17 for tile in plan['tiles']))   # sea tiles: Minecraft generates them
+        self.assertTrue(all(tile['tx'] < middle for tile in plan['tiles']))   # sea tiles: Minecraft generates them
         self.assertEqual(plan['water'], atlas_water.VERSION)
         frame = plan['frame']
         self.assertEqual(frame['vertical_offset_m'], 0)                    # y = metres above sea level
@@ -165,8 +162,7 @@ class AtlasPageTests(unittest.TestCase):
         self.assertEqual(frame['unbuilt_fill'], 'ocean-v1')
         self.assertEqual(plan['sea_level_y'], 0)
         self.assertGreater(plan['atlas']['terrain_sample']['sea_tiles_generated_by_minecraft'], 0)
-        self.assertEqual(frame['west'], plan['atlas']['envelope']['west'])
-        self.assertEqual(frame['north'], plan['atlas']['envelope']['north'])
+        self.assertEqual((frame['west'], frame['north']), (0, 0))           # the grid itself: a page has no frame
         tile = plan['tiles'][0]
         self.assertEqual(tile['west'], frame['west'] + tile['tx'] * 512)
         self.assertEqual(tile['north'], frame['north'] - tile['tz'] * 512)
@@ -175,7 +171,7 @@ class AtlasPageTests(unittest.TestCase):
     def test_every_page_shares_one_datum(self):
         address = atlas.address_for(*SF)
         for low, high in ((0.0, 80.0), (1500.0, 1700.0), (-3000.0, 300.0)):
-            fake = lambda a, f, c, cache: {t['id']: (low, high) for t in c}
+            fake = lambda lon, lat, c, cache: {t['id']: (low, high) for t in c}
             with mock.patch.object(atlas_page, 'sample_tiles', fake):
                 plan, skip = atlas_page.plan_page(address, self.cache)
             self.assertIsNone(skip)
@@ -183,12 +179,12 @@ class AtlasPageTests(unittest.TestCase):
 
     def test_plan_page_skips_open_water_and_defers_high_relief(self):
         address = atlas.address_for(*SF)
-        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (-900.0, -50.0) for t in c}):
+        with mock.patch.object(atlas_page, 'sample_tiles', lambda lon, lat, c, cache: {t['id']: (-900.0, -50.0) for t in c}):
             plan, skip = atlas_page.plan_page(address, self.cache)
         self.assertIsNone(plan)
         self.assertEqual(skip['state'], 'sea')
         self.assertIn('sea', atlas_page.DONE_STATES)
-        with mock.patch.object(atlas_page, 'sample_tiles', lambda a, f, c, cache: {t['id']: (100.0, 4500.0) for t in c}):
+        with mock.patch.object(atlas_page, 'sample_tiles', lambda lon, lat, c, cache: {t['id']: (100.0, 4500.0) for t in c}):
             plan, skip = atlas_page.plan_page(address, self.cache)
         self.assertIsNone(plan)
         self.assertEqual(skip['state'], 'deferred')
@@ -198,7 +194,7 @@ class AtlasPageTests(unittest.TestCase):
         address = atlas.address_for(*SF)
         cases = {(0.0, 1700.0): 0, (2202.0, 2446.0): 1, (2243.0, 3925.0): 2, (7000.0, 8849.0): 4}
         for (low, high), layer in cases.items():
-            fake = lambda a, f, c, cache: {t['id']: (low, high) for t in c}
+            fake = lambda lon, lat, c, cache: {t['id']: (low, high) for t in c}
             with mock.patch.object(atlas_page, 'sample_tiles', fake):
                 plan, skip = atlas_page.plan_page(address, self.cache)
             self.assertIsNone(skip, (low, high))
@@ -237,7 +233,7 @@ class VisitorPlanTests(unittest.TestCase):
     """plan-page.yml: a visitor's page is planned once, and planned again when its plan predates the layers."""
 
     def run_prepare(self, plan):
-        address = atlas_page.parse_page('ec1/b0896/c0488')
+        address = atlas_page.parse_page('ec2/x-931/z-621')
         files = {f'{atlas_page.page_root(address)}/plan.json': json.dumps(plan)} if plan else {}
 
         class Dataset:
@@ -265,11 +261,11 @@ class VisitorPlanTests(unittest.TestCase):
 class FullTilesTests(unittest.TestCase):
     """atlas_page.py full: chosen tiles of a planned page through the detail lane's generator."""
 
-    def run_full(self, tiles, surveys=3):
+    def run_full(self, tiles, surveys=3, ledger=None):
         plan = {'tiles': [{'id': '1_12'}, {'id': '2_5'}]}
-        args = mock.Mock(page='ec1/b0896/c0488', tiles=tiles, repo='r', work=tempfile.mkdtemp(), cache_cap='6GiB',
+        args = mock.Mock(page='ec2/x-931/z-621', tiles=tiles, repo='r', work=tempfile.mkdtemp(), cache_cap='6GiB',
                          footprint_cap='14GiB', min_free='3GiB', tile_cap='4GiB')
-        with mock.patch.object(atlas_page, 'reader'), \
+        with mock.patch.object(atlas_page, 'reader'), mock.patch.object(atlas_page, 'read_json', return_value=ledger), \
                 mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
                 mock.patch.object(atlas_page, 'survey_hook', return_value={'surveys': surveys}), \
                 mock.patch('clean_templates.fetch'), \
@@ -279,10 +275,14 @@ class FullTilesTests(unittest.TestCase):
 
     def test_runs_the_detail_generator_on_the_chosen_tiles_only(self):
         _, command = self.run_full('2_5,1_12')
-        self.assertEqual(command[command.index('--tiles') + 1], '1_12,2_5')
+        self.assertIn('--tiles=1_12,2_5', command)   # one word: an id can start with a minus
         self.assertEqual(command[command.index('--lane') + 1], 'base')
         for flag in atlas_page.DETAIL_FLAGS:
             self.assertIn(flag, command)
+
+    def test_a_page_the_adapter_failed_is_not_built(self):
+        ledger = {'pages': {'ec2/x-931/z-621': {'state': 'failed'}}}
+        self.assertEqual(self.run_full('1_12', ledger=ledger), (0, None))
 
     def test_no_lidar_publishes_nothing_and_unknown_tiles_are_refused(self):
         self.assertEqual(self.run_full('1_12', surveys=0), (0, None))
@@ -305,7 +305,7 @@ class BreadthTests(unittest.TestCase):
         return Dataset()
 
     def pick(self, ledger, breadth, skip, pages=3, share=(0, 1)):
-        order = [atlas_page.parse_page(f'ec1/b0100/c{i:04d}') for i in range(10)]
+        order = [atlas_page.parse_page(f'ec2/x101/z{1200 + i}') for i in range(10)]
         out = []
         with mock.patch.object(atlas_page, 'reader', return_value=self.dataset(
                 {atlas_page.LEDGER: {'pages': ledger}, atlas_page.BREADTH_LEDGER: {'pages': breadth}})), \
@@ -317,30 +317,35 @@ class BreadthTests(unittest.TestCase):
 
     def test_pick_leaves_the_runner_its_front_and_skips_pages_built_in_breadth(self):
         current = {'state': 'complete', **atlas_page.versions()}
-        ledger = {'ec1/b0100/c0000': current, 'ec1/b0100/c0001': {'state': 'complete'}}  # c0001 is stale: rebuilt last
-        breadth = {'ec1/b0100/c0004': current, 'ec1/b0100/c0005': {'state': 'partial', **atlas_page.versions()}}
+        ledger = {'ec2/x101/z1200': current, 'ec2/x101/z1201': {'state': 'complete'}}  # z1201 is stale: rebuilt last
+        breadth = {'ec2/x101/z1204': current, 'ec2/x101/z1205': {'state': 'partial', **atlas_page.versions()}}
         self.assertEqual(self.pick(ledger, breadth, skip=2),
-                         ['ec1/b0100/c0005', 'ec1/b0100/c0006', 'ec1/b0100/c0007'], 'the page left half built comes first')
+                         ['ec2/x101/z1205', 'ec2/x101/z1206', 'ec2/x101/z1207'], 'the page left half built comes first')
+
+    def test_pick_leaves_pages_the_adapter_failed(self):
+        ledger = {'ec2/x101/z1200': {'state': 'failed'}, 'ec2/x101/z1201': {'state': 'failed'}}
+        breadth = {'ec2/x101/z1201': {'state': 'partial', **atlas_page.versions()}}
+        self.assertEqual(self.pick(ledger, breadth, skip=0, pages=2), ['ec2/x101/z1202', 'ec2/x101/z1203'])
 
     def test_builders_with_different_shares_never_pick_the_same_page(self):
-        partial = {f'ec1/b0100/c{i:04d}': {'state': 'partial', **atlas_page.versions()} for i in range(2, 5)}
+        partial = {f'ec2/x101/z{1200 + i}': {'state': 'partial', **atlas_page.versions()} for i in range(2, 5)}
         picks = [self.pick({}, partial, skip=1, pages=10, share=atlas_page.parse_share(s)) for s in ('0/2', '1/4', '3/4')]
         everything = [page for pick in picks for page in pick]
-        self.assertEqual(sorted(everything), [f'ec1/b0100/c{i:04d}' for i in range(1, 10)])
+        self.assertEqual(sorted(everything), [f'ec2/x101/z{1200 + i}' for i in range(1, 10)])
         for bad in ('2/2', '-1/2', '1'):
             with self.assertRaises(ValueError):
                 atlas_page.parse_share(bad)
 
     def test_a_page_that_never_builds_stops_blocking_the_rest(self):
         stuck = {'state': 'partial', 'stuck': atlas_page.BREADTH_STUCK, **atlas_page.versions()}
-        self.assertNotIn('ec1/b0100/c0002', self.pick({}, {'ec1/b0100/c0002': stuck}, skip=0))
-        self.assertIn('ec1/b0100/c0002', self.pick({}, {'ec1/b0100/c0002': {**stuck, 'terrain': 'older'}}, skip=0))
+        self.assertNotIn('ec2/x101/z1202', self.pick({}, {'ec2/x101/z1202': stuck}, skip=0))
+        self.assertIn('ec2/x101/z1202', self.pick({}, {'ec2/x101/z1202': {**stuck, 'terrain': 'older'}}, skip=0))
 
     def run_page(self, build, tiles=400, before=None, minutes=60):
         plan = {'tiles': [{'id': f'{i}_0'} for i in range(tiles)]}
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, True)
-        args = mock.Mock(page='ec1/b0100/c0003', repo='r', work=work, budget_minutes=minutes, record=work / 'r.json')
+        args = mock.Mock(page='ec2/x101/z1203', repo='r', work=work, budget_minutes=minutes, record=work / 'r.json')
         path = f"{atlas_page.page_root(atlas_page.parse_page(args.page))}/{atlas_page.BREADTH}"
         with mock.patch.object(atlas_page, 'reader', return_value=self.dataset({path: before} if before else {})), \
                 mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)), \
@@ -390,7 +395,7 @@ class BreadthTests(unittest.TestCase):
             rows = [{'title': t, 'date': atlas_page.datetime.fromtimestamp(now - age, atlas_page.timezone.utc).isoformat()}
                     for age, t in commits]
             return mock.Mock(repos=['r'], get=lambda url: json.dumps(rows if url.endswith('p=0') else []).encode())
-        runner, other = f'Generate {atlas_page.ATLAS_ROOT}/b0001/c0001: 24 tile(s) 1_1', 'Archive tiles/atlas/v3/x'
+        runner, other = f'Generate {atlas_page.ATLAS_ROOT}/x1/z1201: 24 tile(s) 1_1', 'Archive tiles/atlas/v3/x'
         limit = atlas_page.FRONT_SILENCE
         self.assertEqual(atlas_page.front_silence(hub((60, other), (1500, runner)), now), 1500)
         self.assertEqual(atlas_page.front_silence(hub((60, other), (limit + 5, runner)), now), limit)
@@ -400,7 +405,7 @@ class BreadthTests(unittest.TestCase):
         plan = {'tiles': [{'id': f'{i}_0'} for i in range(atlas_page.BREADTH_CHUNK + 5)]}
         calls, published = [], []
         work = tempfile.mkdtemp()
-        args = mock.Mock(page='ec1/b0100/c0003', repo='r', work=work, budget_minutes=60, record=Path(work) / 'r.json')
+        args = mock.Mock(page='ec2/x101/z1203', repo='r', work=work, budget_minutes=60, record=Path(work) / 'r.json')
 
         def build(page, tiles, work, **kwargs):
             calls.append(len(tiles))
@@ -416,6 +421,31 @@ class BreadthTests(unittest.TestCase):
         self.assertEqual((record['state'], record['built'], record['skipped']), ('complete', len(plan['tiles']) - 2, 2))
         self.assertEqual(atlas_page.stale_parts(record), [])
         self.assertEqual(published, [atlas_page.BREADTH])
+
+    def test_breadth_does_not_build_a_page_the_adapter_failed(self):
+        page = 'ec2/x101/z1203'
+        ledger = {'pages': {}}
+        work = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, work, True)
+        args = mock.Mock(page=page, repo='r', work=work, budget_minutes=60, record=work / 'r.json')
+        plan = {'tiles': [{'id': f'{i}_0'} for i in range(3 * atlas_page.BREADTH_CHUNK)]}
+
+        def build(*a, **k):   # the adapter fails the page while its first chunk is built
+            ledger['pages'][page] = {'state': 'failed'}
+            return {'built': atlas_page.BREADTH_CHUNK, 'skipped': 0, 'failed': 0}
+        build = mock.Mock(side_effect=build)
+        with mock.patch.object(atlas_page, 'reader', return_value=self.dataset({atlas_page.LEDGER: ledger})), \
+                mock.patch.object(atlas_page, 'prepare_page', return_value=(plan, None)) as prepare, \
+                mock.patch('contribution_build.build', build), mock.patch.object(atlas_page, 'publish') as publish:
+            self.assertEqual(atlas_page.breadth_page(args, log=lambda *a, **k: None), 0)
+            self.assertEqual((build.call_count, json.loads(args.record.read_text())['state']), (1, 'partial'))
+            for called in (prepare, build, publish):
+                called.reset_mock()
+            args.record.unlink()
+            self.assertEqual(atlas_page.breadth_page(args, log=lambda *a, **k: None), 0)   # failed since it was picked
+            for called in (prepare, build, publish):
+                called.assert_not_called()
+            self.assertFalse(args.record.exists())
 
 
 class StopTests(unittest.TestCase):
@@ -478,7 +508,7 @@ class CompletionEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = sqlite3.connect(Path(tmp) / 'jobs.sqlite')
             db.execute('CREATE TABLE jobs (tile TEXT, stage INTEGER, state TEXT, evidence TEXT)')
-            root = 'tiles/atlas/ec1/b0865/c0309'
+            root = 'tiles/atlas/ec2/x-1133/z-605'
             db.executemany('INSERT INTO jobs VALUES (?,?,?,?)', [
                 ('1_1', 0, 'complete', root + '/1_1/receipts/sources.json'),
                 ('1_1', 1, 'complete', root + '/1_1/receipts/geometry.json'),
@@ -528,6 +558,60 @@ class RunLoopTests(unittest.TestCase):
         self.assertEqual(restore.call_count, 3)     # every round looks for a journal; only a new machine finds one
         self.assertEqual(save.call_count, 1)        # handed over once, when the run leaves the page paused
 
+    def run_beside_another_writer(self, during, rounds, max_pages):
+        """atlas_page.run against one published ledger; during(pages, address) writes to it while a page is built."""
+        from types import SimpleNamespace
+        seeds = atlas_page.load_seeds(atlas_page.SEEDS)
+        published = {'pages': {}}
+        built = []
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        args = SimpleNamespace(budget_minutes=600, min_page_minutes=10, max_pages=max_pages, seeds=atlas_page.SEEDS,
+                               repo='test/repo', work=work, hf_python=None)
+        plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, **atlas_page.versions()}
+
+        def prepare(address, *a, **k):
+            built.append(address)
+            return plan, None
+
+        def generate(*a, **k):
+            during(published['pages'], built)
+            return 0
+
+        def publish(folder, dest, **k):
+            published.clear()
+            published.update(json.loads((Path(folder) / 'ledger.json').read_text()))
+        reads = lambda ds, path: json.loads(json.dumps(published)) if path == atlas_page.LEDGER else None
+        with mock.patch.object(atlas_page, 'reader', return_value=None), \
+                mock.patch.object(atlas_page, 'read_json', side_effect=reads), \
+                mock.patch.object(atlas_page, 'prepare_page', side_effect=prepare), \
+                mock.patch.object(atlas_page, 'run_generator', side_effect=generate), \
+                mock.patch.object(atlas_page, 'open_stages', side_effect=rounds), \
+                mock.patch.object(atlas_page, 'foreign_evidence', return_value=0), \
+                mock.patch.object(atlas_page, 'publish', side_effect=publish), \
+                mock.patch.object(atlas_page, 'restore_journal'), mock.patch.object(atlas_page, 'save_journal'):
+            atlas_page.run(args, log=lambda *_, **__: None)
+        return published['pages'], built, atlas_page.next_pages({'pages': {}}, seeds, 4)
+
+    def test_a_running_generator_skips_pages_failed_since_it_started_and_keeps_others_entries(self):
+        def adapter(pages, built):
+            order = atlas_page.next_pages({'pages': {}}, atlas_page.load_seeds(atlas_page.SEEDS), 4)
+            pages[order[1].id] = {'state': 'failed', 'reason': 'ValueError: bad source'}
+            pages[order[3].id] = {'state': 'sea'}
+        pages, built, order = self.run_beside_another_writer(adapter, [{'complete': 2}, {'complete': 2}], 2)
+        self.assertEqual(built, [order[0], order[2]])
+        self.assertEqual(pages[order[1].id], {'state': 'failed', 'reason': 'ValueError: bad source'})
+        self.assertEqual(pages[order[3].id], {'state': 'sea'})
+        self.assertEqual([pages[a.id]['state'] for a in built], ['complete', 'complete'])
+
+    def test_a_page_failed_while_it_is_built_stays_failed(self):
+        def adapter(pages, built):
+            if len(built) == 1:
+                pages[built[0].id] = {'state': 'failed', 'reason': 'ValueError: bad source'}
+        pages, built, order = self.run_beside_another_writer(adapter, [{'pending': 3}, {'complete': 2}], 2)
+        self.assertEqual(pages[order[0].id], {'state': 'failed', 'reason': 'ValueError: bad source'})
+        self.assertEqual(built, order[:2])
+
 
 class JournalHandoverTests(unittest.TestCase):
     """A paused page's journal goes to the dataset and the next run's machine resumes from it."""
@@ -539,7 +623,7 @@ class JournalHandoverTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         from types import SimpleNamespace
-        self.address = SimpleNamespace(id='ec1/b0881/c1938', band=881, column=1938)
+        self.address = SimpleNamespace(id='ec2/x-1367/z-787', x=-1367, z=-787)
         self.remote = {}  # dataset path -> local file
         old = self.root / 'old-machine'
         old.mkdir()
@@ -760,13 +844,13 @@ class DetailLaneTests(unittest.TestCase):
         self.assertFalse(atlas_page.detail_due({'state': 'active'}, None, 'p1'))
 
     def test_pages_newest_first_with_their_record(self):
-        ledger = {'pages': {'ec1/b0865/c0309': {**self.CURRENT, 'updated_utc': '2026-12-18T01:00:00Z'},
-                            'ec1/b0885/c0544': {**self.CURRENT, 'updated_utc': '2026-12-18T02:00:00Z'},
-                            'ec1/b0885/c0547': {'state': 'active', 'updated_utc': '2026-12-18T03:00:00Z'}}}
+        ledger = {'pages': {'ec2/x-1133/z-605': {**self.CURRENT, 'updated_utc': '2026-12-18T01:00:00Z'},
+                            'ec2/x-887/z-619': {**self.CURRENT, 'updated_utc': '2026-12-18T02:00:00Z'},
+                            'ec2/x-885/z-620': {'state': 'active', 'updated_utc': '2026-12-18T03:00:00Z'}}}
         with mock.patch.object(atlas_page, 'read_json', side_effect=lambda ds, path: {'path': path}):
             pages = list(atlas_page.detail_pages(ledger, object()))
-        self.assertEqual([a.id for a, _, _ in pages], ['ec1/b0885/c0544', 'ec1/b0865/c0309'])
-        self.assertEqual(pages[0][2], {'path': 'tiles/atlas/v3/ec1/b0885/c0544/detail.json'})
+        self.assertEqual([a.id for a, _, _ in pages], ['ec2/x-887/z-619', 'ec2/x-1133/z-605'])
+        self.assertEqual(pages[0][2], {'path': 'tiles/atlas/v3/ec2/x-887/z-619/detail.json'})
 
     def test_detail_stages_counts_appearance(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -782,5 +866,5 @@ class DetailLaneTests(unittest.TestCase):
         # A breadth run whose records folder does not exist yet must still keep its record.
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'runs' / 'records' / 'record.json'
-            atlas_page.write_record(target, {'page': 'ec1/b0656/c1237', 'built': 256})
-            self.assertEqual(json.loads(target.read_text()), {'built': 256, 'page': 'ec1/b0656/c1237'})
+            atlas_page.write_record(target, {'page': 'ec2/x-107/z252', 'built': 256})
+            self.assertEqual(json.loads(target.read_text()), {'built': 256, 'page': 'ec2/x-107/z252'})

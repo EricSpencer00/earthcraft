@@ -15,7 +15,7 @@ PYTHON = '''#!/usr/bin/env bash
 case "$*" in
   *"-c "*) exec python3 "$@" ;;
   *"-m pip"*) exit 0 ;;
-  *breadth-pick*) echo '["ec1/b0001/c0001"]' ;;
+  *breadth-pick*) echo '["ec2/x1/z1201"]' ;;
   *" lane"*) cat lane ;;
   *breadth-index*) echo index >> log ;;
   *"breadth --page"*) echo breadth >> log

@@ -1,25 +1,24 @@
 // Structural checks on one atlas tile upload. Pure functions: no network, no secrets.
 // A runner rebuilds the tile from public data; these checks only keep malformed, oversized or misplaced uploads off the dataset.
-import {ATLAS_ROOT,BAND_COUNT,columnsInBand} from '../../dashboard/atlas.mjs';
+import {LATITUDE_LIMIT,pageBounds,pageRoot,parsePage as gridPage} from '../../dashboard/atlas.mjs';
 
 export const TILE_SCHEMA='earthcraft.generated-tile.v2';
 export const MAX_REGION_BYTES=24*2**20,MAX_JSON_BYTES=2**20,MAX_UPLOAD_BYTES=32*2**20;
 const PACK_MAGIC='ECRPACK1',CHUNKS=1024,PACK_HEADER=16+CHUNKS*12+CHUNKS*4,SECTOR=4096;
-const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/,TILE=/^(-?\d{1,4})_(-?\d{1,4})$/;
+const TILE=/^(-?\d{1,5})_(-?\d{1,5})$/;
 
 export class UploadError extends Error{
   constructor(message,status=422){super(message);this.status=status;}
 }
 const fail=(message,status)=>{throw new UploadError(message,status);};
 
-// 'ec1/b0865/c0309' -> {band, column, id, root}; polar bands are refused (their pages are deferred).
+// 'ec2/x-1133/z-605' -> {x, z, id, root}; polar pages are refused (they are deferred).
 export function parsePage(text){
-  const match=PAGE.exec(String(text||''));
-  if(!match)fail('page must look like ec1/b0865/c0309.');
-  const band=Number(match[1]),column=Number(match[2]);
-  if(band<=0||band>=BAND_COUNT-1)fail('Polar pages are not built.');
-  if(column>=columnsInBand(band))fail('That column is not in the band.');
-  return {band,column,id:String(text),root:`${ATLAS_ROOT}/b${match[1]}/c${match[2]}`};
+  const page=gridPage(String(text||''));
+  if(!page)fail('page must look like ec2/x-1133/z-605.');
+  const {south,north}=pageBounds(page);
+  if(Math.max(-south,north)>LATITUDE_LIMIT)fail('Polar pages are not built.');
+  return {...page,id:String(text),root:pageRoot(page)};
 }
 export function parseTile(text){
   const match=TILE.exec(String(text||''));

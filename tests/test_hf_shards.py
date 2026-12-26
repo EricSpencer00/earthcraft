@@ -40,12 +40,12 @@ class ShardHub(FakeHub):
         if repo not in self.repos:  # the Hub opens a repository with its default .gitattributes
             self.add_repo(repo, {'.gitattributes': b'*.zip filter=lfs diff=lfs merge=lfs -text\n'}, private=private)
 
-    def commit(self, repo, items, message, revision=None, create_pr=False):
+    def commit(self, repo, items, message, revision=None, create_pr=False, parent_commit=None):
         files = {path for path in self.repos[repo]['files'] if path != '.gitattributes'}
         adding = sum(1 for item in items if item.path_in_repo not in files and item.path_in_repo != '.gitattributes')
         if len(files) + adding > self.limit:
             raise FullError(len(files), adding)
-        return super().commit(repo, items, message, revision)
+        return super().commit(repo, items, message, revision, parent_commit)
 
 
 class ShardNamesTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class WriterTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def items(self, count, prefix='tiles/atlas/v3/ec1/b0880/c1547'):
+    def items(self, count, prefix='tiles/atlas/v3/ec2/x327/z-655'):
         result = []
         for index in range(count):
             path = self.root / 'owned' / f'{prefix.replace("/", "_")}-{index}.bin'
@@ -128,9 +128,9 @@ class WriterTests(unittest.TestCase):
         (src / 'ledger.json').write_text('{}')
         (src / 'plan.json').write_text('{}')
         self.hub.add_repo(REPO, {f'old/{i}.txt': b'x' for i in range(4)})
-        result = hs.push_files(self.ctx, src, 'tiles/atlas/v3/ec1')
+        result = hs.push_files(self.ctx, src, 'tiles/atlas/v3/ec2')
         self.assertEqual(result['repo'], SHARD2)
-        self.assertIn('tiles/atlas/v3/ec1/ledger.json', self.hub.repos[SHARD2]['files'])
+        self.assertIn('tiles/atlas/v3/ec2/ledger.json', self.hub.repos[SHARD2]['files'])
 
     def test_without_shards_a_full_dataset_still_fails(self):
         self.ctx.shards = False
@@ -172,23 +172,23 @@ class MultiOpener:
 class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.hub = FakeHub()
-        self.hub.add_repo(REPO, {'tiles/atlas/v3/ec1/ledger.json': b'{"old": 1}', 'tiles/a/tile.json': b'A'})
-        self.hub.add_repo(SHARD2, {'tiles/atlas/v3/ec1/ledger.json': b'{"new": 2}', 'tiles/b/tile.json': b'B'})
+        self.hub.add_repo(REPO, {'tiles/atlas/v3/ec2/ledger.json': b'{"old": 1}', 'tiles/a/tile.json': b'A'})
+        self.hub.add_repo(SHARD2, {'tiles/atlas/v3/ec2/ledger.json': b'{"new": 2}', 'tiles/b/tile.json': b'B'})
         self.opener = MultiOpener(self.hub)
         self.reader = hs.DatasetReader(REPO, opener=self.opener, token='',
                                        retry=hs.Retry(attempts=2, sleep=lambda _s: None))
 
     def test_paths_are_found_in_the_newest_shard_that_has_them(self):
         self.assertEqual(self.reader.repos(), [REPO, SHARD2])
-        info = self.reader.info(['tiles/atlas/v3/ec1/ledger.json', 'tiles/a/tile.json', 'tiles/b/tile.json',
+        info = self.reader.info(['tiles/atlas/v3/ec2/ledger.json', 'tiles/a/tile.json', 'tiles/b/tile.json',
                                  'tiles/c/tile.json'])
-        self.assertEqual(info['tiles/atlas/v3/ec1/ledger.json'].repo, SHARD2)
+        self.assertEqual(info['tiles/atlas/v3/ec2/ledger.json'].repo, SHARD2)
         self.assertEqual(info['tiles/a/tile.json'].repo, REPO)
         self.assertEqual(info['tiles/b/tile.json'].repo, SHARD2)
         self.assertNotIn('tiles/c/tile.json', info)
 
     def test_reads_and_downloads_come_from_the_shard_that_holds_the_file(self):
-        self.assertEqual(json.loads(self.reader.read('tiles/atlas/v3/ec1/ledger.json')), {'new': 2})
+        self.assertEqual(json.loads(self.reader.read('tiles/atlas/v3/ec2/ledger.json')), {'new': 2})
         self.assertEqual(self.reader.read('tiles/a/tile.json'), b'A')
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'b.json'
@@ -197,9 +197,9 @@ class ReaderTests(unittest.TestCase):
 
     def test_a_pinned_commit_reads_the_dataset_itself(self):
         sha = self.hub.repos[REPO]['sha']
-        info = self.reader.info(['tiles/atlas/v3/ec1/ledger.json', 'tiles/b/tile.json'], sha)
-        self.assertEqual(set(info), {'tiles/atlas/v3/ec1/ledger.json'})
-        self.assertEqual(json.loads(self.reader.read('tiles/atlas/v3/ec1/ledger.json', revision=sha)), {'old': 1})
+        info = self.reader.info(['tiles/atlas/v3/ec2/ledger.json', 'tiles/b/tile.json'], sha)
+        self.assertEqual(set(info), {'tiles/atlas/v3/ec2/ledger.json'})
+        self.assertEqual(json.loads(self.reader.read('tiles/atlas/v3/ec2/ledger.json', revision=sha)), {'old': 1})
 
     def test_the_shard_list_is_looked_up_once(self):
         self.reader.info(['tiles/a/tile.json'])
@@ -207,11 +207,26 @@ class ReaderTests(unittest.TestCase):
         probes = [url for url in self.opener.requests if '/revision/main' in url]
         self.assertEqual(len(probes), 2, 'shard-2 found, shard-3 missing, then cached')
 
+    def test_a_commit_between_the_listing_and_the_download_is_read_again(self):
+        files, stream, changed = self.hub.repos[SHARD2]['files'], self.reader._stream, []
+
+        def commit_first(path, *args):
+            if not changed:
+                changed.append(True)
+                files[path] = b'{"new": 33}'
+            return stream(path, *args)
+        with mock.patch.object(self.reader, '_stream', commit_first):
+            self.assertEqual(self.reader.read('tiles/atlas/v3/ec2/ledger.json'), b'{"new": 33}')
+        stale = self.reader.info(['tiles/b/tile.json'])['tiles/b/tile.json']
+        files['tiles/b/tile.json'] = b'BB'
+        with self.assertRaises(hs.VerificationError):   # a listing the caller holds is still binding
+            self.reader.read('tiles/b/tile.json', expected=stale)
+
     def test_shards_off_reads_one_dataset(self):
         reader = hs.DatasetReader(REPO, opener=self.opener, token='', shards=False,
                                   retry=hs.Retry(attempts=2, sleep=lambda _s: None))
         self.assertEqual(reader.repos(), [REPO])
-        self.assertEqual(json.loads(reader.read('tiles/atlas/v3/ec1/ledger.json')), {'old': 1})
+        self.assertEqual(json.loads(reader.read('tiles/atlas/v3/ec2/ledger.json')), {'old': 1})
 
 
 class AttributesFullError(Exception):
@@ -239,7 +254,7 @@ DEFAULT = '*.zip filter=lfs diff=lfs merge=lfs -text\n# Image files\n*.png filte
 
 class AttributesTests(unittest.TestCase):
     def test_compaction_keeps_rules_it_does_not_cover(self):
-        text = (DEFAULT + 'tiles/atlas/v3/ec1/b1/c1/0_0/region/r.0.0.mcp filter=lfs diff=lfs merge=lfs -text\n'
+        text = (DEFAULT + 'tiles/atlas/v3/ec2/b1/c1/0_0/region/r.0.0.mcp filter=lfs diff=lfs merge=lfs -text\n'
                 'tiles/v2/1_1/world.sqlite filter=lfs diff=lfs merge=lfs -text\n'
                 'tiles/v2/1_1/big.json filter=lfs diff=lfs merge=lfs -text\n')
         after = hs.compact_gitattributes(text)
@@ -277,7 +292,7 @@ class MonitorShardTests(unittest.TestCase):
         commits = {
             f'{monitor.HF_DATASET}-shard-2': [{'title': f'Open shard 2 of {monitor.HF_DATASET} [hf_store]'}],
             monitor.HF_DATASET: [{'title': 'Generate tiles/v2: 8 tile(s)', 'id': 'old-layer'},
-                                 {'title': 'Generate tiles/atlas/v3/ec1/b0001/c0001: 8 tile(s)', 'id': 'base'}],
+                                 {'title': 'Generate tiles/atlas/v3/ec2/x1/z1201: 8 tile(s)', 'id': 'base'}],
         }
         def fetch(url, headers=None):
             return next(value for repo, value in commits.items() if f'/datasets/{repo}/commits' in url)
@@ -285,7 +300,7 @@ class MonitorShardTests(unittest.TestCase):
                 mock.patch.object(monitor, 'fetch_json', side_effect=fetch):
             repo, commit, error = monitor.newest_tile_commit()
         self.assertEqual((repo, commit['id'], error), (monitor.HF_DATASET, 'base', None))
-        commits[f'{monitor.HF_DATASET}-shard-2'].insert(0, {'title': 'Generate tiles/atlas/v3/ec1/b0001/c0002: 1 tile(s)', 'id': 'new'})
+        commits[f'{monitor.HF_DATASET}-shard-2'].insert(0, {'title': 'Generate tiles/atlas/v3/ec2/x2/z1201: 1 tile(s)', 'id': 'new'})
         with mock.patch.object(monitor, 'dataset_repos', return_value=list(commits)), \
                 mock.patch.object(monitor, 'fetch_json', side_effect=fetch):
             repo, commit, _ = monitor.newest_tile_commit()

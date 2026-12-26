@@ -151,7 +151,7 @@ class AttributionTests(unittest.TestCase):
     def test_photo_sources_are_credited_only_when_a_measured_wall_used_them(self):
         old = regional_tiles.PREFIX
         try:
-            regional_tiles.PREFIX = 'tiles/atlas/v3/ec1/b0865/c0309'
+            regional_tiles.PREFIX = 'tiles/atlas/v3/ec2/x-1134/z-605'
             unused = json.dumps({'street_photos': {'searched': {'panoramax': 12}, 'photos': [{'source': 'Panoramax'}]}})
             used = json.dumps({'measured_walls': {'osm/1': {'photos': [{'photo_source': 'Panoramax', 'id': 'a'}]}}})
             names = lambda text: [e['source'].split()[0] for e in regional_tiles.attribution(text)]

@@ -69,7 +69,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p out
-          for page in ec1/b0940/c0817 ec1/b0654/c1238 ec1/b0879/c0392; do
+          for page in ec2/x-179/z-759 ec2/x-107/z254 ec2/x-1041/z-601; do
             name=$(echo "$page" | tr / -)
             PYTHONPATH=scripts python scripts/browser_build.py plan --page "$page" --cache cache --out "out/$name-native.json" | tee "out/$name-native.txt"
             node tests/pyodide_parity.mjs plan --page "$page" --cache cache --out "out/$name-pyodide.json" | tee "out/$name-pyodide.txt"
@@ -101,7 +101,7 @@ jobs:
           repos = ['EricSpencer00/earthcraft'] + [f'EricSpencer00/earthcraft-shard-{n}' for n in range(2, 6)]
           for repo in repos:
               try:
-                  rows = json.load(urllib.request.urlopen(f'{hub}/api/datasets/{repo}/tree/main/tiles/atlas/v3/ec1/b0894/c0467'))
+                  rows = json.load(urllib.request.urlopen(f'{hub}/api/datasets/{repo}/tree/main/tiles/atlas/v3/ec2/x-954/z-616'))
               except Exception as error:
                   print(repo, error); continue
               tiles = [r['path'] for r in rows if r['type'] == 'directory' and '_' in r['path'].rsplit('/', 1)[-1]]
@@ -153,8 +153,8 @@ jobs:
           hub = browser_build.HubReader()
           page, tile = os.environ.get('PAGE'), os.environ.get('TILE')
           if not (page and tile):
-              _, raw = hub.find('tiles/atlas/v3/ec1/ledger.json')
-              ledger = json.loads(raw)
+              _, raw = hub.find('tiles/atlas/v3/ec2/ledger.json')
+              ledger = json.loads(raw or b'{}')  # none before the first page of the grid
               states = {}
               for entry in ledger.get('pages', {}).values():
                   states[entry.get('state')] = states.get(entry.get('state'), 0) + 1
@@ -218,13 +218,13 @@ jobs:
         run: |
           set -o pipefail
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.pick.outputs.page }}" \
-            --tile "${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
+            --tile="${{ steps.pick.outputs.tile }}" --work native --cache cache --palette out/palette.json \
             --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Fetch the published tile
         if: steps.pick.outputs.tile != ''
         run: |
           PYTHONPATH=scripts python scripts/browser_build.py published --page "${{ steps.pick.outputs.page }}" \
-            --tile "${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
+            --tile="${{ steps.pick.outputs.tile }}" --out out/published | tee out/published.txt
           PYTHONPATH=scripts python scripts/browser_build.py chunks out/published/region/*.mcp | tee -a out/published.txt
       - name: Build in Pyodide
         if: steps.pick.outputs.tile != ''
@@ -323,7 +323,7 @@ jobs:
           cp -R any/control native-control
           mkdir -p native && mv native-control native/control
           /usr/bin/time -v env PYTHONPATH=scripts python scripts/browser_build.py build --page "${{ steps.plan.outputs.page }}" \
-            --tile "${{ steps.plan.outputs.tile }}" --work native --cache cache --palette dashboard/py/texture-palette.json \
+            --tile="${{ steps.plan.outputs.tile }}" --work native --cache cache --palette dashboard/py/texture-palette.json \
             --export out/native-tile 2> >(tee out/native-time.txt >&2) | tee out/native-build.txt
       - name: Build in Pyodide
         run: |
