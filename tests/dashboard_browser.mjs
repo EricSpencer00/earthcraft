@@ -233,25 +233,30 @@ try{
   await search.unroute('https://huggingface.co/**/ledger.json');
   await search.route('https://huggingface.co/**/ledger.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({pages:{[lagos.id]:{state:'complete'}}})}));
   await search.route('https://huggingface.co/**/plan.json',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({...VERSIONS,tiles:[{id:lagos.tile}]})}));
-  const requests=[];
+  const requests=[],refusals=[];
+  await search.route('**/v1/pages',route=>route.fulfill({status:200,headers:cors,body:JSON.stringify({status:'known'})}));
   await search.route('**/v1/tiles',route=>{requests.push({url:route.request().url(),body:JSON.parse(route.request().postData())});
+    if(refusals.length)return route.fulfill({status:409,headers:cors,body:JSON.stringify({error:refusals.shift()})});
     return route.fulfill({status:202,headers:cors,body:JSON.stringify({status:'building',tiles:17,ids:Array.from({length:17},(_,i)=>`${i}_${i}`)})});});
-  await search.evaluate(()=>{
+  const fakeWorker=()=>{
     window.builds=[];
     window.Worker=class{constructor(url){window.builds.push(String(url));}
       postMessage(job){window.builds.push(job);
-        setTimeout(()=>this.onmessage({data:{type:'progress',text:'Building the terrain…'}}),10);
+        setTimeout(()=>this.onmessage({data:{type:'progress',text:'Building the terrain…',phase:'building'}}),10);
         // The live view's first layer: a 2 x 2 ground grid (int16 tops, int16 water, uint8 surface).
         const ground=new Uint8Array(20);new Int16Array(ground.buffer,8,4).fill(-32768);
         setTimeout(()=>this.onmessage({data:{type:'stage',name:'ground',meta:{size:2,cell:256,palette:['air','bedrock','stone']},bytes:ground}}),20);
         setTimeout(()=>this.onmessage({data:{type:'done',files:{'region/r.0.0.mcp':new Uint8Array(4)},summary:{chunks:1024}}}),40);}};
-  });
+  };
+  await search.evaluate(fakeWorker);
   await search.locator('#location-query').fill('Lagos Island');
   await search.locator('#location-query').press('Enter');
   // The builder card: the place, one action, then a preview only this visitor sees. Nothing is sent until
   // they add it, and then only the tile's name.
   await expect(search.locator('#build-card')).toBeVisible();
   await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
+  await search.evaluate(()=>{const line=document.querySelector('#build-eta');window.said=[];
+    new MutationObserver(()=>window.said.push(line.textContent)).observe(line,{childList:true,characterData:true,subtree:true});});
   await search.locator('#build-start').click();
   await expect(search.locator('#build-title')).toHaveText('Lagos Island, Lagos');
   await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');
@@ -263,12 +268,36 @@ try{
   assert.match(builds[0],/tile-worker\.mjs\?v=/);
   assert.deepEqual(builds[1],{page:lagos.id,tile:lagos.tile,revision:'site'});
   assert.deepEqual(requests,[],'nothing sent before the visitor adds it');
+  assert.match((await search.evaluate(()=>window.said))[0],/^Estimate: about 50 s left · 0:00 elapsed · from a typical build$/);
+  await expect(search.locator('#build-eta')).toBeHidden();
+  // The built tile is kept until it is sent or discarded: after closing the card, and after reloading the page, the
+  // same place offers to add it and builds nothing.
+  const again=async()=>{await search.locator('#location-query').fill('Lagos Island');await search.locator('#location-query').press('Enter');
+    await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');await expect(search.locator('#build-send')).toBeVisible();
+    await expect(search.locator('#build-kept')).toHaveText('Kept on this device until you add it or discard it.');await expect(search.locator('#build-start')).toBeHidden();};
+  await search.locator('#build-close').click();await expect(search.locator('#build-card')).toBeHidden();
+  await again();assert.equal((await search.evaluate(()=>window.builds)).length,2,'nothing is built twice');
+  await search.reload();await expect(search.locator('body')).toHaveAttribute('data-basemap','ready',{timeout:45000});await again();
+  // Discarding asks once more, then the offer to build comes back.
+  await search.locator('#build-discard').click();await expect(search.locator('#build-discard')).toContainText('Press again');
+  await search.locator('#build-discard').click();
+  await expect(search.locator('#build-lede')).toHaveText('Not built yet. Your browser can build it now.');await expect(search.locator('#build-result')).toBeHidden();
+  await search.evaluate(fakeWorker);await search.locator('#build-start').click();
+  await expect(search.locator('#build-lede')).toHaveText('Only you can see this.');
+  // A page whose plan went out of date refuses the tile: the card says so and the tile stays.
+  refusals.push('That page needs a fresh plan first.');
+  await search.locator('#build-send').click();
+  await expect(search.locator('#build-privacy')).toContainText('has to be mapped again');
+  await expect(search.locator('#build-send')).toHaveText('Try adding it again');await expect(search.locator('#build-kept')).toContainText('Kept on this device');
+  await again();requests.length=0;
+  // Once the gateway takes it, it is no longer kept here: the place says it is being added.
   await search.locator('#build-send').click();
   await expect(search.locator('#build-privacy')).toHaveText('Built with 16 other tiles of this area.');
   await search.locator('#build-more').click();
   await expect(search.locator('#build-privacy')).toHaveText('17 more tiles of this area on their way.');
   assert.deepEqual(requests.map(r=>r.body),[{page:lagos.id,tile:lagos.tile,simple:true},{page:lagos.id,more:true}],'only names, never blocks');
   assert.ok(requests.every(r=>r.url==='https://ericspencer.us/earthcraft/api/v1/tiles'));
+  assert.equal(await search.evaluate(async()=>(await (await import('./kept-tiles.mjs?v=kept-1')).keptTiles().list()).length),0,'a sent tile is let go');
   const a11y=await new AxeBuilder({page:search}).include('.location-search').include('#build-card').analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[],'search form accessibility');
   await search.close();

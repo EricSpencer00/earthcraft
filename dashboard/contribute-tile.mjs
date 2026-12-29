@@ -2,7 +2,7 @@
 // Adding it to the world sends only the tile's name: the gateway (gateway/README.md) has a runner rebuild
 // it from public inputs among random decoy tiles of its page, so no blocks leave the browser.
 export const GATEWAY_URL='https://ericspencer.us/earthcraft/api';  // gateway/ (Cloudflare Worker on the site's zone)
-export const WORKER_URL='./tile-worker.mjs?v=tile-worker-3';
+export const WORKER_URL='./tile-worker.mjs?v=tile-worker-4';
 // Which tiles a visitor may build: the page is planned (its plan and map index are published) and the
 // tile is in the plan but not on the dataset; or the page is not planned yet and the gateway can have
 // it planned first (requestPlan).
@@ -24,12 +24,13 @@ export async function requestPlan({page,lonlat,gateway=GATEWAY_URL,fetch:fetcher
 }
 
 let worker=null;
-// onStage gets the tile as it takes shape ({name, meta, bytes}: ground, buildings, trees, chunks).
+// onStage gets the tile as it takes shape ({name, meta, bytes}: ground, roads, buildings, trees, chunks); onProgress a
+// sentence and the phase it belongs to (tile-worker.mjs), or 'restart' when everything starts again.
 export function buildTile({page,tile,revision='site',onStage=()=>{}},onProgress=()=>{},makeWorker=()=>new Worker(WORKER_URL,{type:'module'})){
   const attempt=()=>new Promise((resolve,reject)=>{
     worker??=makeWorker();
     worker.onmessage=({data})=>{
-      if(data.type==='progress')onProgress(data.text);
+      if(data.type==='progress')onProgress(data.text,data.phase);
       else if(data.type==='stage')onStage(data);
       else if(data.type==='done')resolve(data);
       else if(data.type==='error'){
@@ -43,7 +44,7 @@ export function buildTile({page,tile,revision='site',onStage=()=>{}},onProgress=
   return attempt().catch(error=>{
     // Python in WebAssembly now and then dies on its own; the same tile builds in a fresh worker.
     if(!error.crashed)throw error;
-    onProgress('Python stopped. Starting it again…');
+    onProgress('Python stopped. Starting it again…','restart');
     return attempt();
   });
 }
@@ -73,6 +74,31 @@ export const isSimple=files=>Object.entries(files).some(([name,bytes])=>name.end
 // planned atlas tile not yet at full quality where LiDAR can reach.
 export const fullBuildable=(result,gateway=GATEWAY_URL)=>Boolean(gateway)&&!result?.located?.frame&&result?.lidar===true
   &&(result.status==='outdated'||result.status==='published'&&!result.full);
+
+// The gateway builds a tile only from a current plan. Plans go out of date when the generator changes, also between a
+// visitor's build and their send, so this refusal means the page is planned again first, not that the tile is lost.
+export const needsPlanFirst=answer=>answer?.status==='refused'&&answer.httpStatus===409&&/fresh plan|not planned/i.test(answer.error||'');
+
+// Send a built tile (requestBuild), waiting for its page to be planned again when the gateway asks for that.
+// planned() resolves true once the page's plan is current; onWait is told when the wait starts. Resolves with the
+// gateway's answer; 'waiting' when no plan came in time. The tile is the caller's to keep until 'building'.
+export async function sendTile({page,tile,simple,lonlat,planned,onWait=()=>{},gateway=GATEWAY_URL,fetch,
+  pollMs=PLAN_POLL_MS,waitMs=PLAN_WAIT_MS,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
+  const ask=()=>requestBuild({page,tile,simple,gateway,...(fetch&&{fetch})});
+  const answer=await ask();
+  if(!needsPlanFirst(answer))return answer;
+  const plan=await requestPlan({page,lonlat,gateway,...(fetch&&{fetch})});
+  // 'known': the builders own this page and plan it themselves, at a time nobody can promise. 'planned': the gateway
+  // already has a current plan. Only 'planning' is worth waiting for here.
+  if(plan.status==='planning'){
+    onWait();
+    let ready=false;
+    for(let waited=0;!ready&&waited<waitMs;waited+=pollMs){await sleep(pollMs);ready=await planned().catch(()=>false);}
+    if(!ready)return {status:'waiting'};
+  }else if(plan.status!=='planned')return {status:'waiting'};
+  const again=await ask();
+  return needsPlanFirst(again)?{status:'waiting'}:again;
+}
 
 // A tile ({page, tile, simple}), with quality 'full' a full-quality rebuild of it, or, with more, another
 // batch of random tiles of the page.

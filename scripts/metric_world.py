@@ -49,7 +49,7 @@ BLOCK = {name: i for i, name in enumerate(PALETTE)}
 LEAF_CODES = [BLOCK[key] for key in atlas_canopy.LEAVES]
 OUTPUT_FREE_SPACE_RESERVE = 20 * 1024**3
 # A browser build (browser_build.py) sets this to watch the tile take shape: observe(stage, **values) with the
-# ground, the buildings, the trees, then the chunks written. Nothing it receives changes the world.
+# ground, the roads, the buildings, the trees, then the chunks written. Nothing it receives changes the world.
 observe = None
 
 
@@ -413,6 +413,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
     buildings, skipped = [], []
     ways = json.loads((source/'osm-ways.json').read_text())
     polygons = []
+    road_kinds, road_cells = [], np.zeros((size,size), np.int32)  # which road (1-based) laid each cell, for observe
     for way in ways:
         tags = way['tags']
         x, y = transformer.transform(*zip(*way['coordinates']))
@@ -444,6 +445,9 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
                 road = LineString(coords).buffer(width/2, cap_style='flat')
                 mask = rasterize([(road,1)], out_shape=(size,size), transform=Affine.identity()).astype(bool)
                 surface[mask] = BLOCK['gray_concrete']
+                if mask.any():
+                    road_kinds.append(tags['highway'])
+                    road_cells[mask] = len(road_kinds)
     parts = [geom for way,geom in polygons if building_tag({'building:part':way['tags'].get('building:part')})]
     footprint_union = np.zeros((size,size),bool)
     for way,geom in polygons:
@@ -604,6 +608,8 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         road_mask,road_report=load_ground_materials(point_source,meta,elevation,footprint_union)
         if road_mask is not None:surface[road_mask]=BLOCK['gray_concrete']
     _observe('ground', ground=ground, surface=surface, water=None if water_surface is None else water_surface + offset)
+    # A road cell a later way covered (a park, a river) is no longer road.
+    _observe('roads', cells=np.where(surface==BLOCK['gray_concrete'], road_cells, 0), kinds=road_kinds)
     _observe('buildings', buildings=buildings)
     lidar_report = None
     if surface_source is not None:
@@ -632,7 +638,7 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
         else:
             flooded_now = np.zeros((size, size), bool)
         tree_cells, tree_codes, trees_receipt = canopy_trees(source, meta, ground, surface, footprint_union, flooded_now)
-        _observe('trees', cells=tree_cells, codes=tree_codes)
+        _observe('trees', cells=tree_cells, codes=tree_codes, count=trees_receipt['trees_planted'])
     max_y = int(ground.max())
     if tree_cells is not None and len(tree_cells):
         max_y = max(max_y, int(tree_cells[:, 1].max()))

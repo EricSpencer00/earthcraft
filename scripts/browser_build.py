@@ -226,13 +226,21 @@ def fetch_way_index(hub, page, root, indexes, plan=None):
 
 
 CELL = 2  # metres per cell of the live view's grids
+MAJOR_ROADS = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary'}
+MINOR_ROADS = {'footway', 'path', 'pedestrian', 'cycleway', 'steps', 'track', 'bridleway', 'corridor'}
+
+
+def road_class(highway):
+    """3 a main road, 2 a street, 1 a path: how brightly the live view draws it."""
+    return 3 if highway.removesuffix('_link') in MAJOR_ROADS else 1 if highway in MINOR_ROADS else 2
 
 
 def watcher(send, cell=CELL):
     """metric_world.observe for a browser: each stage as send(name, meta, bytes), on a cell-metre grid.
 
-    ground: int16 top y, int16 water y (-32768 dry), uint8 surface block; buildings: int16 roof y (0 none),
-    uint8 wall block; trees: int16 crown top y (0 none), uint8 leaf block; chunks: counts only."""
+    ground: int16 top y, int16 water y (-32768 dry), uint8 surface block; roads: uint8 road_class (0 none);
+    buildings: int16 roof y (0 none), uint8 wall block; trees: int16 crown top y (0 none), uint8 leaf block;
+    chunks: counts only. It only reads what it is given, so a watched build writes the same bytes."""
     import numpy as np
     import metric_world
 
@@ -250,6 +258,12 @@ def watcher(send, cell=CELL):
             send('ground', {'size': top.shape[0], 'cell': cell, 'palette': metric_world.PALETTE},
                  top.tobytes() + grid(water, np.max).astype(np.int16).tobytes()
                  + v['surface'][::cell, ::cell][:top.shape[0], :top.shape[0]].astype(np.uint8).tobytes())
+        elif stage == 'roads' and v['kinds']:
+            classes = np.array([0, *map(road_class, v['kinds'])], np.uint8)
+            roads = grid(classes[v['cells']], np.max)
+            if roads.any():
+                send('roads', {'size': roads.shape[0], 'count': len(np.unique(v['cells'][v['cells'] > 0]))},
+                     roads.tobytes())
         elif stage == 'buildings':
             n = None
             for b in v['buildings']:
@@ -271,7 +285,7 @@ def watcher(send, cell=CELL):
             x, z = cells[:, 0] // cell, cells[:, 2] // cell
             np.maximum.at(top, (z, x), cells[:, 1].astype(np.int16))
             block[z, x] = codes
-            send('trees', {'size': n}, top.tobytes() + block.tobytes())
+            send('trees', {'size': n, 'count': v['count']}, top.tobytes() + block.tobytes())
         elif stage == 'chunks':
             send('chunks', {'done': v['done'], 'total': v['total']}, b'')
     return observe

@@ -4,8 +4,9 @@
 // (.github/workflows/browser-build.yml). Nothing here holds a token or writes to the dataset.
 //
 // Messages in:  {page, tile, revision}
-// Messages out: {type:'progress', text}, {type:'stage', name, meta, bytes} (the tile taking shape: ground, buildings,
-// trees, chunks; browser_build.watcher), {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message, crashed}
+// Messages out: {type:'progress', text, phase} (phase: boot, building, or the PHASES that just ended), {type:'stage',
+// name, meta, bytes} (the tile taking shape: ground, roads, buildings, trees, chunks; browser_build.watcher),
+// {type:'done', files:{name: Uint8Array}, summary}, {type:'error', message, crashed}
 // (crashed: Python itself died; this worker is finished and a new one can build the tile)
 export const PYODIDE_VERSION='314.0.8';
 export const PYODIDE_URL=`https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
@@ -13,7 +14,7 @@ export const PACKAGES=['numpy','pyproj','shapely','pillow','rasterio','affine','
 const SCRIPTS='./py/earthcraft-py.zip',PALETTE='./py/texture-palette.json';
 
 const post=(message,transfer)=>self.postMessage(message,transfer||[]);
-const progress=text=>post({type:'progress',text});
+const progress=(text,phase)=>post({type:'progress',text,phase});
 
 // Python's urllib cannot open sockets in WebAssembly; browser_build.install_fetch routes it here.
 // Synchronous XMLHttpRequest is allowed in workers, which keeps the generator's code unchanged.
@@ -29,7 +30,7 @@ function fetchSync(py,url){
 let ready=null;
 async function boot(){
   const started=performance.now(),seconds=()=>Math.round((performance.now()-started)/1000);
-  progress('Loading Python in this browser…');
+  progress('Loading Python in this browser…','boot');
   const {loadPyodide}=await import(`${PYODIDE_URL}pyodide.mjs`);
   const py=await loadPyodide({indexURL:PYODIDE_URL});
   progress('Loading the geometry libraries…');
@@ -56,7 +57,7 @@ self.onmessage=async({data})=>{
   try{
     ready??=boot();
     const py=await ready;
-    progress(`Building tile ${data.tile} of page ${data.page}…`);
+    progress(`Building tile ${data.tile} of page ${data.page}…`,'building');
     py.globals.set('page',String(data.page));py.globals.set('tile',String(data.tile));
     py.globals.set('revision',String(data.revision||'browser'));
     py.globals.set('stage',(name,meta,data)=>{
@@ -65,7 +66,7 @@ self.onmessage=async({data})=>{
       post({type:'stage',name,meta:JSON.parse(meta),bytes},[bytes.buffer]);
     });
     py.globals.set('report',text=>{
-      try{const event=JSON.parse(text);const phase=PHASES[event.event]||PHASES[event.name];if(phase)progress(phase);}catch{}
+      try{const event=JSON.parse(text);const phase=PHASES[event.event]?event.event:event.name;if(PHASES[phase])progress(PHASES[phase],phase);}catch{}
     });
     const result=py.runPython(`
 import json, shutil

@@ -37,7 +37,7 @@ again every 30 seconds and builds the tile once the plan is there.
 ## Deploy (Workers Free plan)
 
 `.github/workflows/gateway-deploy.yml` deploys the Worker on every change to
-`gateway/` on main, and on demand from the Actions tab. It needs these repository
+`gateway/`, or to a site module it bundles, on main, and on demand from the Actions tab. It needs these repository
 secrets:
 
 | Secret | What it is |
