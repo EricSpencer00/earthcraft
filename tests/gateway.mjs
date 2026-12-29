@@ -224,4 +224,13 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.9'})).status,429,'global page limit');
   assert.equal((await ask({page:PAGE,tile:TILE},{path:'/v1/tiles',state:{plan},ip:'198.51.100.8'})).status,202,'tiles count apart');
 }
+{
+  // The Worker bundles these site modules, so a change to one has to deploy it: a gateway on older versions refuses
+  // every tile built with the current ones.
+  const {readdirSync,readFileSync}=await import('node:fs'),at=path=>new URL(`../${path}`,import.meta.url);
+  const bundled=new Set(readdirSync(at('gateway/src')).flatMap(name=>[...readFileSync(at(`gateway/src/${name}`),'utf8').matchAll(/from '\.\.\/\.\.\/(dashboard\/[\w-]+\.mjs)'/g)].map(m=>m[1])));
+  const deploy=readFileSync(at('.github/workflows/gateway-deploy.yml'),'utf8');
+  assert.ok(bundled.has('dashboard/atlas-versions.mjs'));
+  for(const path of bundled)assert.ok(deploy.includes(`- ${path}\n`),`gateway-deploy.yml does not run when ${path} changes`);
+}
 console.log('gateway passed');

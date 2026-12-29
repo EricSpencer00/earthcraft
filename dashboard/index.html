@@ -14,8 +14,8 @@
   <link rel="modulepreload" href="./assets/vendor/maplibre/maplibre-gl-shared.mjs">
   <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>
   <link rel="stylesheet" href="./assets/vendor/maplibre/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=build-15">
-  <script src="./app.js?v=build-25" type="module"></script>
+  <link rel="stylesheet" href="./style.css?v=build-16">
+  <script src="./app.js?v=build-26" type="module"></script>
   <script src="./nav.mjs?v=nav-1" type="module"></script>
 </head>
 <body data-panel="closed" data-section="cell">
@@ -32,7 +32,7 @@
       <form id="location-search" class="location-search" role="search"><label class="sr-only" for="location-query">Place, address or latitude, longitude</label><input id="location-query" type="search" maxlength="200" placeholder="Search a place or address" autocomplete="off"><button type="submit">Find</button><p id="search-status" role="status"></p><a id="search-open" hidden>Open this tile in 3D</a></form>
     </div>
     <div id="map-tip" class="map-tip" aria-hidden="true" hidden></div>
-    <section id="build-card" class="build-card" aria-labelledby="build-title" hidden><button id="build-close" class="build-close" type="button" aria-label="Close">×</button><h2 id="build-title"></h2><p id="build-lede"></p><canvas id="build-live" class="build-preview" role="img" aria-label="The tile taking shape as your browser builds it" hidden></canvas><ol id="build-steps" class="build-steps"></ol><button id="build-start" class="build-start" type="button">Build this place</button><div id="build-result" hidden><canvas id="build-preview" class="build-preview" role="img" aria-label="3D view of the tile you built"></canvas><p id="build-privacy"></p><button id="build-send" class="build-start" type="button">Add to the world</button><button id="build-more" class="build-start" type="button" hidden>Add more of this area</button></div></section>
+    <section id="build-card" class="build-card" aria-labelledby="build-title" hidden><button id="build-close" class="build-close" type="button" aria-label="Close">×</button><h2 id="build-title"></h2><p id="build-lede"></p><canvas id="build-live" class="build-preview build-live" role="img" aria-label="The tile taking shape as your browser builds it" hidden></canvas><ol id="build-steps" class="build-steps"></ol><p id="build-eta" class="build-eta" hidden></p><button id="build-start" class="build-start" type="button">Build this place</button><div id="build-result" hidden><canvas id="build-preview" class="build-preview" role="img" aria-label="3D view of the tile you built"></canvas><p id="build-kept"></p><p id="build-privacy"></p><button id="build-send" class="build-start" type="button">Add to the world</button><button id="build-more" class="build-start" type="button" hidden>Add more of this area</button><button id="build-discard" class="build-discard" type="button" hidden>Discard this tile</button></div></section>
     <div class="map-controls" aria-label="Map controls"><button id="zoom-in" type="button" aria-label="Zoom in">+</button><button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button><button id="zoom-reset" type="button" aria-label="Show the whole world">World</button></div>
     <section id="progress-card" class="progress-card" aria-labelledby="progress-title">
       <h2 id="progress-title"><span id="progress-count">Places built</span></h2>

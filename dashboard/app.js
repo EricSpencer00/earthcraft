@@ -9,7 +9,9 @@ import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
 import {loadProgress,tour,ago} from './atlas-progress.mjs?v=progress-10';
 import {newestPublication} from './pipeline.mjs';
 import {builtLayer,readArea,mercatorX,mercatorY,TILE_PX} from './built-map.mjs?v=built-1';
-import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-8';
+import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,sendTile,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-9';
+import {buildEta,describeEta,timeLeft,loadTimes,saveTimes} from './build-eta.mjs?v=eta-1';
+import {keptTiles} from './kept-tiles.mjs?v=kept-1';
 
 const $=id=>document.getElementById(id);
 new ResizeObserver(entries=>{document.documentElement.style.setProperty('--tools-height',entries[0].target.getBoundingClientRect().height+'px');}).observe(document.querySelector('.map-tools'));
@@ -132,9 +134,10 @@ function outline(located){
   const corner=located.frame?(x,z)=>at((tx+x)*size,(tz+z)*size):(x,z)=>at(located.envelope.west+(tx+x)*size,located.envelope.north-(tz+z)*size);
   return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[corner(0,0),corner(1,0),corner(1,1),corner(0,1),corner(0,0)]]}};
 }
-// Squares drawn over the map: the tile under the pointer, the one open in the panel, the ones being built.
-const SQUARES={hover:{'line-color':'ink','line-width':1.5},chosen:{'line-color':'ink','line-width':2.5},target:{'line-color':'amber','line-width':2.5,'line-dasharray':[2,1]}};
-const squares={hover:[],chosen:[],target:[]};
+// Squares drawn over the map: the tile under the pointer, the one open in the panel, the ones being built,
+// and the ones built here and not added yet.
+const SQUARES={hover:{'line-color':'ink','line-width':1.5},chosen:{'line-color':'ink','line-width':2.5},target:{'line-color':'amber','line-width':2.5,'line-dasharray':[2,1]},kept:{'line-color':'green','line-width':2.5,'line-dasharray':[2,1]}};
+const squares={hover:[],chosen:[],target:[],kept:[]};
 function square(id,tiles){
   if(!tiles.length&&!squares[id].length)return;
   squares[id]=tiles.map(outline);
@@ -160,8 +163,11 @@ async function answerAt(lng,lat,name,token,clicked=false){
     const result=await lookupTile(lng,lat,atlasData);
     if(token!==searchToken)return;
     closeTile();
-    if(result.status!=='published'&&result.located?.tile&&sentRecently(result.located)){showResult(`${name} is being added. It joins the map within the hour.`);showTarget(result.located);return;}
-    const shown=['published','outdated'].includes(result.status),build=buildable(result)?{located:result.located,name:/^-?\d/.test(name)&&placeLabel(lng,lat)||name,status:result.status,lonlat:[lng,lat],result}:null;
+    // A tile built here and not added yet is offered as it is, whatever the map says about the place.
+    const mine=result.located?.tile&&!result.located.frame&&!building?await kept.find(result.located.id,result.located.tile.id):null;
+    if(token!==searchToken)return;
+    if(result.status!=='published'&&!mine&&result.located?.tile&&sentRecently(result.located)){showResult(`${name} is being added. It joins the map within the hour.`);showTarget(result.located);return;}
+    const shown=['published','outdated'].includes(result.status),build=mine||buildable(result)?{located:result.located,name:/^-?\d/.test(name)&&placeLabel(lng,lat)||name,status:result.status,lonlat:[lng,lat],result,mine}:null;
     // A click on a built tile answers in the panel alone; a search also answers under the box.
     if(clicked&&shown&&!build)showResult('');else showResult(describe(result,name),result.href||null,build);
     if(shown)showTile(result,lng,lat,name);
@@ -341,19 +347,38 @@ function showTarget(located,ids=[]){
 function openBuildCard(build){
   if(building)return;
   pendingBuild=build;
-  const {name,status,located}=build;
+  $('build-card').hidden=false;$('build-eta').hidden=true;$('build-steps').replaceChildren();
+  showTarget(build.located);
+  if(geoMap&&build.located){const [lng,lat]=build.lonlat;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
+  if(build.mine)return showBuilt(build.mine,build.result.status==='published');
+  const {name,status}=build;
   const outdated=status==='outdated';
   $('build-title').textContent=name;
   $('build-lede').textContent=outdated?`Built without ${lacking(build.result.stale).join(' or ')}. Your browser can rebuild it with them.`
     :'Not built yet. Your browser can build it now.';
-  $('build-steps').replaceChildren();$('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent=outdated?'Rebuild it':'Build it';builtTile=null;
-  $('build-card').hidden=false;
-  showTarget(located);
-  if(geoMap&&located){const [lng,lat]=build.lonlat;geoMap.easeTo({center:[lng,lat],zoom:Math.max(geoMap.getZoom(),13),duration:300});}
+  $('build-result').hidden=true;$('build-start').hidden=false;$('build-start').disabled=false;$('build-start').textContent=outdated?'Rebuild it':'Build it';builtTile=null;
+}
+// Tiles built here stay on this device until they are added or discarded (kept-tiles.mjs).
+const kept=keptTiles();
+const drawKept=async()=>square('kept',(await kept.list()).map(tile=>tile.located));
+// A finished tile, just built or kept from before: its blocks, and the choice to add it or discard it.
+function showBuilt(tile,published=false){
+  builtTile=tile;
+  const send=$('build-send'),discard=$('build-discard');
+  $('build-title').textContent=tile.name;
+  $('build-lede').textContent=published?'This place is in the world now. Your own build is still here.':'Only you can see this.';
+  $('build-privacy').textContent=published?'':`Adding it publishes it with ${tile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
+  $('build-kept').textContent=tile.stored===false?'Kept only while this tab is open: this browser has no room to store it.':'Kept on this device until you add it or discard it.';
+  send.hidden=published;send.disabled=false;send.textContent='Add to the world';
+  discard.hidden=false;discard.disabled=false;discard.textContent='Discard this tile';delete discard.dataset.sure;
+  $('build-start').hidden=true;$('build-more').hidden=true;$('build-result').hidden=false;
+  const {tx,tz}=tile.located.tile;
+  // The whole tile, the same square the map outlines.
+  showCell($('build-preview'),{area:[tx*512,tz*512,512],...localSource(tile.files)}).catch(error=>console.warn(error));
 }
 function closeBuildCard(){if(building)return;pendingBuild=null;$('build-card').hidden=true;showTarget(null);}
 let liveModule=null;
-const liveView=()=>liveModule??=import('./build-live.mjs?v=live-1');
+const liveView=()=>liveModule??=import('./build-live.mjs?v=live-2');
 function buildSteps(names){
   const list=$('build-steps');list.replaceChildren(...names.map(name=>{const li=document.createElement('li');li.textContent=name;li.append(document.createElement('small'));return li;}));
   return (index,state,note='')=>{const li=list.children[index];if(!li)return;li.dataset.state=state;li.querySelector('small').textContent=note;};
@@ -367,7 +392,7 @@ $('build-close').onclick=closeBuildCard;
 $('build-start').onclick=async()=>{
   if(!pendingBuild||building)return;
   let {located,name,status,lonlat,result:found}=pendingBuild;
-  building=true;builtTile=null;$('build-start').hidden=true;$('build-close').disabled=true;$('build-result').hidden=true;
+  building=true;builtTile=null;let finished=null;$('build-start').hidden=true;$('build-close').disabled=true;$('build-result').hidden=true;
   const planFirst=needsPlan(found)||status==='unplanned';
   const names=planFirst?['Map the area','Build the blocks']:['Build the blocks'];
   const step=buildSteps(names);let at=0,stop=()=>{};
@@ -386,46 +411,66 @@ $('build-start').onclick=async()=>{
       located=result.located;step(0,'done');at=1;
     }
     step(at,'active','Starting…');
-    // The tile takes shape on screen as the generator makes each layer (build-live.mjs).
-    const canvas=$('build-live'),notes={ground:'Laying the ground',buildings:m=>`Raising ${number(m.count)} buildings`,trees:'Planting trees',
-      chunks:m=>`Writing chunks · ${number(m.done)} of ${number(m.total)}`};
-    let live=null,shown=false;
+    // The tile takes shape on screen as the generator makes each layer (build-live.mjs), with the time left.
+    const canvas=$('build-live'),line=$('build-eta'),notes={ground:'Laying the ground',roads:m=>`Scanning ${number(m.count)} roads`,
+      buildings:m=>`Raising ${number(m.count)} buildings`,trees:m=>m.count?`Planting ${number(m.count)} trees`:'Planting trees',chunks:m=>`Writing chunks · ${number(m.done)} of ${number(m.total)}`};
+    const seconds=()=>performance.now()/1000,eta=buildEta({history:loadTimes(),now:seconds()});
+    canvas.hidden=false;$('build-card').dataset.live='';
+    const live=liveView().then(module=>module.liveBuild(canvas,{page:located.id,tile:located.tile.id,lonlat}))
+      .catch(error=>{console.warn(error);canvas.hidden=true;delete $('build-card').dataset.live;return null;});
+    const tell=()=>{const reading=eta.read(seconds());line.textContent=describeEta(reading);live.then(view=>view?.eta(timeLeft(reading)));};
+    tell();line.hidden=false;const timer=setInterval(tell,500);
     const onStage=message=>{
-      if(!shown){shown=true;canvas.hidden=false;}
-      live??=liveView().then(module=>module.liveBuild(canvas)).catch(error=>{console.warn(error);canvas.hidden=true;return null;});
+      if(message.name==='chunks')eta.chunks(message.meta.done,message.meta.total,seconds());
       live.then(view=>view?.stage(message));
       const note=notes[message.name];if(note)step(at,'active',typeof note==='function'?note(message.meta):note);
     };
-    let built;
+    const onProgress=(text,phase)=>{
+      eta.phase(phase,seconds());step(at,'active',text);
+      live.then(view=>{if(phase==='restart')view?.restart();view?.note(text);});
+    };
     try{
-      built=await buildTile({page:located.id,tile:located.tile.id,onStage},text=>step(at,'active',text));
+      const built=await buildTile({page:located.id,tile:located.tile.id,onStage},onProgress);
+      saveTimes(eta.times());
+      // Kept before anything else can go wrong; only sending or discarding it removes it.
+      finished={located,name,lonlat,simple:isSimple(built.files),files:built.files};
+      finished.stored=await kept.keep(finished);void drawKept();
+      step(at,'active',`${number(built.summary.chunks)} chunks`);
       // Let the last layers finish appearing before the finished blocks replace them (at most 8 s).
-      if(live)await Promise.race([live.then(view=>view?.settled()),new Promise(resolve=>setTimeout(resolve,8000))]);
-    }finally{live?.then(view=>view?.dispose());canvas.hidden=true;}
-    step(at,'done',`${number(built.summary.chunks)} chunks`);
-    builtTile={located,name,simple:isSimple(built.files)};
-    $('build-title').textContent=name;
-    $('build-lede').textContent='Only you can see this.';
-    $('build-privacy').textContent=`Adding it publishes it with ${builtTile.simple?SIMPLE_DECOYS:DECOYS} random tiles from across this area, so it cannot be traced to you.`;
-    $('build-send').hidden=false;$('build-send').disabled=false;$('build-more').hidden=true;$('build-result').hidden=false;
-    // The whole tile, the same square the map outlines.
-    showCell($('build-preview'),{area:[located.tile.tx*512,located.tile.tz*512,512],...localSource(built.files)}).catch(error=>console.warn(error));
+      await Promise.race([live.then(view=>view?.settled()),new Promise(resolve=>setTimeout(resolve,8000))]);
+      step(at,'done',`${number(built.summary.chunks)} chunks`);
+    }finally{clearInterval(timer);line.hidden=true;live.then(view=>view?.dispose());canvas.hidden=true;delete $('build-card').dataset.live;}
+    showBuilt(finished);
   }catch(error){step(at,'failed',error.message);$('build-lede').textContent='';$('build-start').hidden=false;$('build-start').textContent='Try again';}
   finally{stop();building=false;$('build-close').disabled=false;}
 };
 $('build-send').onclick=async()=>{
   if(!builtTile||building)return;
-  const {located,simple}=builtTile;
-  building=true;$('build-send').disabled=true;$('build-close').disabled=true;
+  const tile=builtTile,{located,simple,lonlat}=tile;
+  building=true;$('build-send').disabled=true;$('build-close').disabled=true;$('build-discard').disabled=true;
   try{
-    const sent=await requestBuild({page:located.id,tile:located.tile.id,simple});
+    // The page may need planning again before the gateway takes the tile: wait for that here, as a build does.
+    const sent=await sendTile({page:located.id,tile:located.tile.id,simple,lonlat,
+      planned:async()=>!needsPlan(await lookupTile(lonlat[0],lonlat[1],atlasData)),
+      onWait:()=>{$('build-privacy').textContent='This area is being mapped again first. Your tile is added as soon as that is done, usually within minutes. Keep this tab open, or come back later: the tile stays on this device.';}});
+    if(sent.status==='waiting')throw Error('This area has to be mapped again before the tile can be added. The tile stays here; come back later to add it.');
     if(sent.status!=='building')throw Error(sent.status==='not-configured'?'Adding tiles is not open yet.':sent.error);
-    $('build-send').hidden=true;$('build-more').hidden=false;$('build-more').disabled=false;
+    await kept.remove(located.id,located.tile.id);void drawKept();
+    $('build-send').hidden=true;$('build-discard').hidden=true;$('build-kept').textContent='';$('build-more').hidden=false;$('build-more').disabled=false;
     $('build-lede').textContent='Being added. It joins the map within the hour.';rememberSent(located);
     $('build-privacy').textContent=sent.tiles?`Built with ${sent.tiles-1} other tiles of this area.`:'';
-    builtTile.ids=sent.ids;showTarget(located,builtTile.ids);
-  }catch(error){$('build-privacy').textContent=error.message;$('build-send').disabled=false;}
-  finally{building=false;$('build-close').disabled=false;}
+    tile.ids=sent.ids;showTarget(located,tile.ids);
+  }catch(error){$('build-privacy').textContent=error.message;$('build-send').disabled=false;$('build-send').textContent='Try adding it again';}
+  finally{building=false;$('build-close').disabled=false;$('build-discard').disabled=false;}
+};
+// Discarding asks once more: the tile is gone from this device after it.
+$('build-discard').onclick=async()=>{
+  if(!builtTile||building)return;
+  const discard=$('build-discard'),{located}=builtTile;
+  if(!('sure' in discard.dataset)){discard.dataset.sure='';discard.textContent='Discard it? Press again to delete it from this device';return;}
+  await kept.remove(located.id,located.tile.id);void drawKept();builtTile=null;
+  // Back to the offer to build it, where there is one.
+  if(pendingBuild&&buildable(pendingBuild.result))openBuildCard({...pendingBuild,mine:null});else closeBuildCard();
 };
 // Another batch of random tiles of the same page: more of the area fills in, built by a runner, not this device.
 $('build-more').onclick=async()=>{
@@ -476,3 +521,4 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>layer?.
 setPanel(false,'cell');
 startMap();
 refreshProgress();
+void drawKept();

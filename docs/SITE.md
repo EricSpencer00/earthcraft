@@ -15,10 +15,27 @@ fonts are vendored under `dashboard/assets/`.
   and flies to each place, newest first. A click opens the 512 m tile there in the details panel.
   `nav.mjs` folds the nav on every page into a Menu button under 600 px.
   When a visitor builds a tile in their browser, the build card draws it as the
-  generator makes it (`build-live.mjs`): the ground is laid, buildings rise, trees
-  appear, then a line follows the chunks being written. Each layer is the
-  generator's own data, sent by `metric_world.observe` through
-  `browser_build.watcher` and the tile worker; the finished blocks replace it.
+  generator makes it (`build-live.mjs`), in the style of a surveillance film: a radar
+  sweep while the inputs load, the ground spreads out from the middle, a line scans the
+  roads, buildings rise, trees appear, then the writer's line crosses the tile and
+  leaves the blocks' own colours behind it. The readouts over it (`build-hud.mjs`) are
+  the build's own figures: counts, heights, chunks written, the tile's coordinates, the
+  time in UTC. Counts run up as a layer is revealed; their totals come from the
+  generator. With reduced motion each layer appears at once, without sweeps. Each layer
+  is the generator's own data, sent by `metric_world.observe` through
+  `browser_build.watcher` and the tile worker, and watching changes no output byte
+  (`tests/test_browser_watch.py`); the finished blocks replace it.
+  The card also estimates the time left (`build-eta.mjs`), from this browser's last
+  eight builds (kept in its local storage) or a typical build, then from this build's
+  own pace and the rate chunks are written at. It is always labelled an estimate, says
+  what it is based on, and reads "finishing" once it runs out. It covers the build in
+  the browser, not the mapping of a new area before it.
+  A built tile stays on the visitor's device (`kept-tiles.mjs`, IndexedDB, 256 MB)
+  until they add it to the world or discard it: closing the card, building elsewhere
+  or reloading the page keeps it, outlined in green on the map, and its place offers
+  to add it without building again. When there is no room, nothing older is dropped and
+  the card says the new tile lasts only as long as the tab. If the page's plan went out
+  of date meanwhile, adding the tile asks for a fresh plan first and waits for it.
 - `blocks.html` — the 3D block viewer. It reads region files straight from the
   dataset with HTTP Range requests and decodes the chunks in the browser.
   Block colours come from `block-colors.mjs`; no Minecraft textures are used.
@@ -104,6 +121,8 @@ node tests/anvil.mjs              # decoder and mesher
 node tests/view_cache.mjs         # cache matches the pinned revision
 node tests/dashboard_browser.mjs  # map (needs @playwright/test)
 node tests/blocks_browser.mjs     # 3D viewer
+node tests/build_eta.mjs          # time left on a build in the browser
+node tests/kept_tiles.mjs         # built tiles kept until sent
 node tests/pipeline.mjs           # publication and telemetry semantics
 node tests/pipeline_browser.mjs   # pipeline UI and accessibility
 ```

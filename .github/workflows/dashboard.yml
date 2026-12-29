@@ -21,6 +21,8 @@ on:
       - gateway/**
       - tests/gateway.mjs
       - tests/contribute_tile.mjs
+      - tests/build_eta.mjs
+      - tests/kept_tiles.mjs
       - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
@@ -45,6 +47,8 @@ on:
       - gateway/**
       - tests/gateway.mjs
       - tests/contribute_tile.mjs
+      - tests/build_eta.mjs
+      - tests/kept_tiles.mjs
       - tests/fixtures/gateway/**
       - tests/fixtures/anvil/**
       - .github/workflows/dashboard.yml
@@ -83,6 +87,8 @@ jobs:
           node tests/atlas_progress.mjs
           node tests/gateway.mjs
           node tests/contribute_tile.mjs
+          node tests/build_eta.mjs
+          node tests/kept_tiles.mjs
           node tests/frame.mjs
           node tests/view_cache.mjs
           node tests/dashboard_browser.mjs

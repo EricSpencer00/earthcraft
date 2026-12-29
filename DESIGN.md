@@ -11,6 +11,9 @@ This records the existing dashboard, rather than introducing a new brand.
   aligned rows and tabular numerals, not a grid of metric cards.
 - The pipeline view pairs an actual block excerpt with a chronological
   publication list. At narrow widths those sections stack in reading order.
+- The live build is the one dark surface: a survey display inside the build card's
+  canvas, teal for what is known and amber for what is being worked on. Its figures
+  are the build's own, and the card repeats them as text.
 - Visible focus and 44-pixel actions follow dashboard/style.css conventions.
 
 For the pipeline addition, an actual data-driven block preview replaces the

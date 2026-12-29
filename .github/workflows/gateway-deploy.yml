@@ -14,6 +14,12 @@ on:
     branches: [main]
     paths:
       - gateway/**
+      # Site modules the Worker bundles (tests/gateway.mjs checks this list): when the current versions change, a
+      # gateway left behind refuses every tile with "needs a fresh plan".
+      - dashboard/atlas-versions.mjs
+      - dashboard/atlas.mjs
+      - dashboard/contribute-tile.mjs
+      - dashboard/layers.mjs
       - .github/workflows/gateway-deploy.yml
   workflow_dispatch:
 
