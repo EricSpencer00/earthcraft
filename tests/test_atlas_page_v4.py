@@ -66,11 +66,11 @@ class LayoutSwitchTests(unittest.TestCase):
 
     def test_v3_roots_are_unchanged_and_v4_sits_beside_them(self):
         address = atlas.address_for(*SF)
-        self.assertEqual(atlas_page.ATLAS_ROOT, 'tiles/atlas/v3/ec1')
-        self.assertEqual(atlas_page.LEDGER, 'tiles/atlas/v3/ec1/ledger.json')
-        self.assertEqual(atlas_page.page_root(address), 'tiles/atlas/v3/ec1/b0865/c0309')
-        self.assertEqual(atlas_page.page_archive_root(address), 'tiles/atlas/v4/ec1/b0865/c0309')
-        self.assertEqual(atlas_page.page_archive_path(address), 'tiles/atlas/v4/ec1/b0865/c0309/index.json')
+        self.assertEqual(atlas_page.ATLAS_ROOT, 'tiles/atlas/v3/ec2')
+        self.assertEqual(atlas_page.LEDGER, 'tiles/atlas/v3/ec2/ledger.json')
+        self.assertEqual(atlas_page.page_root(address), 'tiles/atlas/v3/ec2/x-1133/z-605')
+        self.assertEqual(atlas_page.page_archive_root(address), 'tiles/atlas/v4/ec2/x-1133/z-605')
+        self.assertEqual(atlas_page.page_archive_path(address), 'tiles/atlas/v4/ec2/x-1133/z-605/index.json')
 
 
 class BatchArchiveTests(unittest.TestCase):
@@ -172,7 +172,7 @@ class WritePageArchiveTests(unittest.TestCase):
             staged = {p.name: p.read_bytes() for p in Path(src).iterdir()}
             commits.append((dest, staged))
         summary = self.write(publish, BATCH_ARCHIVE_TILES=1)
-        root = 'tiles/atlas/v4/ec1/b0865/c0309'
+        root = 'tiles/atlas/v4/ec2/x-1133/z-605'
         self.assertEqual([(dest, sorted(staged)) for dest, staged in commits],
                          [(root, ['part-00000.zip']), (root, ['part-00001.zip']), (root, ['index.json'])])
         index = json.loads(commits[-1][1]['index.json'])
@@ -204,7 +204,7 @@ class WritePageArchiveTests(unittest.TestCase):
                    BATCH_ARCHIVE_TILES=1)
         digests = {name: sha(data) for commit in first for name, data in commit.items() if name.startswith('part-')}
         self.assertEqual(sorted(digests), ['part-00000.zip', 'part-00001.zip'])
-        root = 'tiles/atlas/v4/ec1/b0865/c0309'
+        root = 'tiles/atlas/v4/ec2/x-1133/z-605'
         self.dataset.info = lambda paths: {p: SimpleNamespace(sha256=digests[p[len(root) + 1:]])
                                            for p in paths if p[len(root) + 1:] in digests}
         sent = []
@@ -257,7 +257,7 @@ class RunLoopLayoutTests(unittest.TestCase):
                                repo='test/repo', work=work.name, hf_python=None)
         plan = {'tiles': [{'id': '1_1'}], 'frame': {'vertical_offset_m': 0}, 'water': 'w', 'terrain': 't', 'cover': 'c', 'canopy': 'k', 'colour': 's'}
         ledgers = []
-        archive = {'path': 'tiles/atlas/v4/ec1/x/index.json', 'sha256': 'f' * 64, 'tiles': 1, 'bytes': 9,
+        archive = {'path': 'tiles/atlas/v4/ec2/x/index.json', 'sha256': 'f' * 64, 'tiles': 1, 'bytes': 9,
                    'parts': 1}
         with mock.patch.dict('os.environ', environ, clear=False), \
                 mock.patch.object(atlas_page, 'reader', return_value=None), \
@@ -288,7 +288,7 @@ class RunLoopLayoutTests(unittest.TestCase):
         entry, write, _ = self.run_one_page({atlas_page.LAYOUT_ENV: 'v4'})
         write.assert_called_once()
         self.assertEqual(entry['state'], 'complete')
-        self.assertEqual(entry['archive'], {'path': 'tiles/atlas/v4/ec1/x/index.json', 'sha256': 'f' * 64,
+        self.assertEqual(entry['archive'], {'path': 'tiles/atlas/v4/ec2/x/index.json', 'sha256': 'f' * 64,
                                             'tiles': 1, 'bytes': 9, 'parts': 1})
         self.assertEqual(entry['terrain'], 't')  # no terrain-version change: finished pages are not made stale
 
@@ -345,8 +345,8 @@ class ArchiveCommandTests(unittest.TestCase):
         self.assertEqual((code, commits), (2, []))
 
     def test_the_command_is_on_the_parser(self):
-        args = atlas_page.build_parser().parse_args(['archive', '--page', 'ec1/b0865/c0309'])
-        self.assertEqual((args.command, args.page), ('archive', 'ec1/b0865/c0309'))
+        args = atlas_page.build_parser().parse_args(['archive', '--page', 'ec2/x-1133/z-605'])
+        self.assertEqual((args.command, args.page), ('archive', 'ec2/x-1133/z-605'))
 
 
 if __name__ == '__main__':

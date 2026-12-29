@@ -3,7 +3,7 @@
 // (MapLibre's protocol hook), opaque; the layer's opacity lets the streets through. Edges round to whole pixels, so
 // neighbours meet without seams, and far out a page is never thinner than MIN_PX, so it can still be seen.
 import {frameInverse,frameForward} from './frame.mjs?v=frame-3';
-import {FRAME,FRAME_TILE_M} from './atlas-lookup.mjs?v=lookup-13';
+import {FRAME,FRAME_TILE_M} from './atlas-lookup.mjs?v=lookup-14';
 
 export const TILE_PX=512,MIN_PX=5;
 const RANK={building:0,basic:1,built:2};  // the better state is painted last, so it wins where squares touch
@@ -33,21 +33,22 @@ export async function readArea(data){
   return {name:data.name,time:Date.parse(data.at),tiles:data.tiles,rects,at,bounds:rects.reduce((b,r)=>[Math.min(b[0],r[0]),Math.min(b[1],r[1]),Math.max(b[2],r[2]),Math.max(b[3],r[3])],[1,1,0,0])};
 }
 
-// A polygon feature (a page, or a tile of one) -> the same upright Mercator box.
+// A polygon feature (a page, or a tile of one) -> its upright Mercator box, its state and its own outline: the grid
+// turns away from north, so close in a square is painted by its outline and far out by its box.
 export function boxOf(feature){
-  let w=1,n=1,e=0,s=0;
-  for(const [lng,lat] of feature.geometry.coordinates[0]){const x=mercatorX(lng),y=mercatorY(lat);w=Math.min(w,x);e=Math.max(e,x);n=Math.min(n,y);s=Math.max(s,y);}
-  return [w,n,e,s,feature.properties.state];
+  const ring=feature.geometry.coordinates[0].map(([lng,lat])=>[mercatorX(lng),mercatorY(lat)]),xs=ring.map(p=>p[0]),ys=ring.map(p=>p[1]);
+  return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys),feature.properties.state,ring];
 }
 
-// The boxes to paint on map tile z/x/y: [[left, top, right, bottom, state], ...] in its pixels, in painting order.
+// The boxes to paint on map tile z/x/y: [[left, top, right, bottom, state, outline or null], ...] in its pixels, in painting order.
 export function boxesIn(rects,z,x,y,min=MIN_PX){
   const scale=TILE_PX*2**z,left=x*TILE_PX,top=y*TILE_PX,out=[];
-  for(const [w,n,e,s,state] of rects){
+  for(const [w,n,e,s,state,ring] of rects){
     let x0=Math.round(w*scale-left),y0=Math.round(n*scale-top),x1=Math.round(e*scale-left),y1=Math.round(s*scale-top);
+    const outline=ring&&x1-x0>=2*min&&y1-y0>=2*min?ring.map(([px,py])=>[Math.round(px*scale-left),Math.round(py*scale-top)]):null;
     if(x1-x0<min){x0=Math.round((w+e)/2*scale-left-min/2);x1=x0+min;}
     if(y1-y0<min){y0=Math.round((n+s)/2*scale-top-min/2);y1=y0+min;}
-    if(x1>0&&y1>0&&x0<TILE_PX&&y0<TILE_PX)out.push([x0,y0,x1,y1,state]);
+    if(x1>0&&y1>0&&x0<TILE_PX&&y0<TILE_PX)out.push([x0,y0,x1,y1,state,outline]);
   }
   return out.sort((a,b)=>RANK[a[4]]-RANK[b[4]]);
 }
@@ -58,8 +59,11 @@ export function builtLayer(maplibre,map,{colors,opacity}){
   maplibre.addProtocol('built',async({url})=>{
     const [z,x,y]=url.split('/').slice(-3).map(Number),canvas=new OffscreenCanvas(TILE_PX,TILE_PX),ctx=canvas.getContext('2d'),fill=colors();
     // A tile of Chicago is smaller than a pixel far out; it gets one pixel, a page MIN_PX.
-    for(const [x0,y0,x1,y1,state] of [...boxesIn(pages,z,x,y),...boxesIn(tiles,z,x,y,1),...(area?boxesIn(area.rects,z,x,y,1):[])]){
-      ctx.fillStyle=fill[state];ctx.fillRect(x0,y0,x1-x0,y1-y0);
+    for(const [x0,y0,x1,y1,state,outline] of [...boxesIn(pages,z,x,y),...boxesIn(tiles,z,x,y,1),...(area?boxesIn(area.rects,z,x,y,1):[])]){
+      ctx.fillStyle=ctx.strokeStyle=fill[state];
+      if(!outline){ctx.fillRect(x0,y0,x1-x0,y1-y0);continue;}
+      ctx.beginPath();for(const [px,py] of outline)ctx.lineTo(px,py);
+      ctx.closePath();ctx.fill();ctx.stroke();   // the stroke covers the soft edge between neighbours
     }
     return {data:await (await canvas.convertToBlob()).arrayBuffer()};
   });

@@ -29,7 +29,7 @@ itself when the Hub refuses a commit as over the limit. Nothing already
 published moves.
 
 A file lives in one shard only, except small files that are rewritten (such as
-`tiles/atlas/v3/ec1/ledger.json`), whose newest copy is in the newest shard. To
+`tiles/atlas/v3/ec2/ledger.json`), whose newest copy is in the newest shard. To
 read a path, look in the newest shard first, then the older ones, down to the
 main dataset. `DatasetReader` in `hf_store.py` does this; a pinned commit is a
 commit of one repository, so read it from that repository only.
@@ -56,14 +56,15 @@ published, so each keeps its version number.
 
 | Name | Path | What it holds |
 | --- | --- | --- |
-| Earth | `tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/` | Whole-Earth atlas pages; `ledger.json` lists every page. Being built. |
+| Earth | `tiles/atlas/v3/ec2/xPX/zPZ/<tx>_<tz>/` | Whole-Earth atlas pages; `ledger.json` lists every page. Being built. |
+| Earth, per-page frames | `tiles/atlas/v3/ec1/bBBBB/cCCCC/<tx>_<tz>/` | An archive: each page has its own frame, so tiles of two pages do not line up. |
 | Chicago | `tiles/v2/<tx>_<tz>/` | The Chicago frame, with LiDAR, trees and facades. Scan upgrades keep the base build under `lq/`. |
 | Lake | `lake/v1/` | Lake Michigan bathymetry; the site builds lake tiles from it. |
 | Legacy | `tiles/v1/` | Frozen tar packages, read only by the installer. |
 
 Each tile folder holds `tile.json`, its region data and how it was made. Tile
 commits are titled `Generate <path>: <n> tile(s) <ids>`; an Earth commit names
-its page, as in `Generate tiles/atlas/v3/ec1/b0885/c0544: 24 tile(s) ...`.
+its page, as in `Generate tiles/atlas/v3/ec2/x-887/z-619: 24 tile(s) ...`.
 Commits before 2026-12-18 title Earth tiles `Generate tiles/v2` too.
 
 ## detail/

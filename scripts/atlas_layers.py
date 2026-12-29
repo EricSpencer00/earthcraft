@@ -5,10 +5,10 @@ atlas_page.py puts a page whose ground stands too high for the overworld (y -203
 range and y = metres above sea level - 2048 k. Its region files go to dimensions/earthcraft/layer_k/
 inside the same save, so there is still one save and every layer keeps one datum.
 
-Pages sit in their own 18,432-block slots, so a raised page owns its slot in every dimension. Each
-tick the transfer moves a player who enters that slot into the page's layer, at the same x and z,
+A page is a 16,384-block square of the one grid, and a raised page owns its square in every dimension. Each
+tick the transfer moves a player who enters that square into the page's layer, at the same x and z,
 keeping their height in metres where the layer reaches it and landing them on the ground where it
-does not; a player who leaves the slot goes back to the overworld the same way.
+does not; a player who leaves the square goes back to the overworld the same way.
 
   atlas_layers.py datapack --height-pack SAVE/datapacks/earthcraft_height --plans PLAN.json... --out DIR
 
@@ -23,27 +23,28 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_page  # noqa: E402
+import global_projection as atlas  # noqa: E402
 
 PACK = 'earthcraft_layers'
 TAG = 'earthcraft_in_layer_page'
 
 
 def raised_pages(plans):
-    """[(layer, x, z)] for each raised page: its layer and the corner of its save slot."""
+    """[(layer, x, z)] for each raised page: its layer and the north-west block."""
     pages = {}
     for plan in plans:
         layer = plan.get('layer', {}).get('index', 0)
         if layer:
-            x, z = plan['atlas']['save_offset_blocks']
-            pages[plan['atlas']['page_id']] = (layer, int(x), int(z))
+            page = plan['atlas']
+            pages[page['page_id']] = (layer, page['x'] * atlas.PAGE_M, page['z'] * atlas.PAGE_M)
     return sorted(pages.values())
 
 
 def transfer_commands(pages):
-    """The tick function: overworld <-> layer for each raised page's slot."""
+    """The tick function: overworld <-> layer for each raised page's square."""
     step, bottom = atlas_page.LAYER_STEP_M, atlas_page.DIMENSION_MIN_Y
     top = bottom + atlas_page.DIMENSION_HEIGHT - 2
-    size = atlas_page.STRIDE_BLOCKS - 1
+    size = atlas.PAGE_M - 1
     full = f'y={bottom},dy={atlas_page.DIMENSION_HEIGHT - 1},dx={size},dz={size}'
     land = f'spreadplayers ~ ~ 0 1 under {top} false @s'
     lines = []
@@ -56,7 +57,7 @@ def transfer_commands(pages):
             lines.append(f'execute in minecraft:overworld as @a[x={x},z={z},dx={size},dz={size},y={low},'
                          f'dy={top - low}] at @s in {dimension} run tp @s ~ ~-{shift} ~')
         lines.append(f'execute in minecraft:overworld as @a[x={x},z={z},{full}] at @s in {dimension} run {land}')
-    # Then mark who stands in a slot of their own layer, and send everyone else in a layer back down.
+    # Then mark who stands in a square of their own layer, and send everyone else in a layer back down.
     lines.append(f'tag @a remove {TAG}')
     for layer, x, z in pages:
         lines.append(f'execute in {atlas_page.layer_dimension(layer)} run tag @a[x={x},z={z},{full}] add {TAG}')
@@ -72,19 +73,24 @@ def transfer_commands(pages):
 def write_datapack(height_pack, plans, out):
     height_pack, out = Path(height_pack), Path(out)
     pages = raised_pages(plans)
-    overworld = sorted(height_pack.rglob('overworld.json'))
-    if not overworld:
+    base = Path('data/minecraft/dimension_type/overworld.json')
+    if not (height_pack / base).is_file():
         raise ValueError(f'No overworld dimension type in {height_pack}')
+    # The base type and one per version overlay, each kept where the game version that reads it looks.
+    kinds = {}
+    for path in height_pack.rglob('overworld.json'):
+        kind = json.loads(path.read_text())
+        if (kind['min_y'], kind['height']) != (atlas_page.DIMENSION_MIN_Y, atlas_page.DIMENSION_HEIGHT):
+            raise ValueError('The save\'s overworld height differs from the atlas frame')
+        kinds[path.relative_to(height_pack).parents[3]] = kind
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     shutil.copy2(height_pack / 'pack.mcmeta', out / 'pack.mcmeta')
+    for overlay, kind in kinds.items():
+        (out / overlay / 'data/earthcraft/dimension_type').mkdir(parents=True)
+        (out / overlay / 'data/earthcraft/dimension_type/layer.json').write_text(json.dumps(kind, indent=1))
     data = out / 'data'
-    kind = json.loads(overworld[-1].read_text())
-    if (kind['min_y'], kind['height']) != (atlas_page.DIMENSION_MIN_Y, atlas_page.DIMENSION_HEIGHT):
-        raise ValueError('The save\'s overworld height differs from the atlas frame')
-    (data / 'earthcraft/dimension_type').mkdir(parents=True)
-    (data / 'earthcraft/dimension_type/layer.json').write_text(json.dumps(kind, indent=1))
     (data / 'earthcraft/dimension').mkdir(parents=True)
     for layer in range(1, atlas_page.MAX_LAYER + 1):
         # Air everywhere: a raised layer stands above the sea and holds only the pages built in it.

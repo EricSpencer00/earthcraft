@@ -109,14 +109,13 @@ def tile_coords(tile):
     return int(match[1]), int(match[2])
 
 
-TILE_PREFIX = re.compile(r'tiles/v2|tiles/atlas/(v[23]/)?ec1/b\d{4}/c\d{4}')
+TILE_PREFIX = re.compile(r'tiles/v2|tiles/atlas/v3/ec2/x-?\d{1,4}/z-?\d{1,4}')
 
 
 def set_prefix(prefix):
     """Publish under another tile root: tiles/v2 (the Chicago frame) or one atlas page's root.
 
-    Tile ids are region coordinates in their own frame, so each atlas page (its own local
-    projection) needs its own root to keep ids from colliding."""
+    Earth tile ids are region coordinates of the one grid; a page root only groups them."""
     global PREFIX
     if not TILE_PREFIX.fullmatch(str(prefix)):
         raise ValueError(f'Unknown tile root: {prefix!r}')
@@ -310,13 +309,14 @@ LAYER_KEYS = ('canopy', 'colour', 'cover', 'terrain', 'water')
 
 
 def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, frame_sha256, generator,
-                 prefixes=None, baselines=(), notes=None, plan=None):
+                 prefixes=None, baselines=(), notes=None, plan=None, credits=None):
     """Write tiles/v2/<tile>/ under root/package and return the Package (nothing uploaded yet).
 
     receipts: {stage: receipt dict as generated}. delivered: world directory
     whose region is installed (None when the pass changes nothing installable).
     lq: the LQ world of the same pass, published as the upgrade baseline when
-    the delivered quality is a scan quality.
+    the delivered quality is a scan quality. credits: the attribution, when the
+    receipts do not name the sources themselves (atlas_adapt.py).
     """
     tile_id = tile['id']
     rx, rz = tile_coords(tile_id)
@@ -402,7 +402,8 @@ def package_tile(tile, root, *, receipts, delivered=None, lq=None, plan_sha256, 
                                            'manifest': f'{base}/lq/earthcraft.json'}]
                                          if any(sub for sub, _ in worlds) else []),
         'plan_sha256': plan_sha256, 'frame_sha256': frame_sha256, 'generator': generator,
-        'attribution': attribution(json.dumps(receipts, default=str) + used_sources(root)), 'path_conventions': PATH_CONVENTIONS,
+        'attribution': credits or attribution(json.dumps(receipts, default=str) + used_sources(root)),
+        'path_conventions': PATH_CONVENTIONS,
         'privacy': 'Generator-only regions: no players, entities, block entities or scheduled ticks (audited).',
         'notes': [redact_local_paths(mapping.text(note)) for note in notes or []]}
     if plan and 'terrain' in plan:  # an atlas page: say which terrain, water, land cover, trees and colour it holds

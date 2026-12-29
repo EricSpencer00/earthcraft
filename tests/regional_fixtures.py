@@ -133,7 +133,7 @@ def fake_tile_pass(tile, root, cache_root, *, scan=True):
     return receipts, delivered, lq
 
 
-PAGE = 'tiles/atlas/v3/ec1/b0885/c0544'  # the page every fixture plan builds
+PAGE = 'tiles/atlas/v3/ec2/x-887/z-619'  # the page every fixture plan builds
 
 
 def plan_for(tiles):

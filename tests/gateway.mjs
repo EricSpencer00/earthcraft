@@ -5,7 +5,7 @@ import {checkPackedRegion,UploadError} from '../gateway/src/checks.mjs';
 import {pickDecoys,buildSet,DECOYS,SIMPLE_DECOYS} from '../gateway/src/decoys.mjs';
 import {VERSIONS} from '../dashboard/atlas-versions.mjs';
 
-const SITE='https://ericspencer.us',PAGE='ec1/b0865/c0309',ROOT='tiles/atlas/v3/ec1/b0865/c0309',TILE='7_-2';
+const SITE='https://ericspencer.us',PAGE='ec2/x-1134/z-605',ROOT='tiles/atlas/v3/ec2/x-1134/z-605',TILE='7_-2';
 const BASE='EricSpencer00/earthcraft',SHARD2=`${BASE}-shard-2`;
 
 // A packed region holding one zlib chunk record (region_pack.py layout).
@@ -39,7 +39,7 @@ function fakeServices(state,dispatched=[]){
       return Response.json(asked.filter(p=>state.published?.[m[1]]?.includes(p)).map(path=>({type:'file',path})));
     }
     if((m=u.pathname.match(/^\/datasets\/([^/]+\/[^/]+)\/resolve\/main\/(.+)$/))){
-      if(m[2]==='tiles/atlas/v3/ec1/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
+      if(m[2]==='tiles/atlas/v3/ec2/ledger.json'&&state.ledger&&m[1]===BASE)return Response.json(state.ledger);
       if(m[2].endsWith('/tile.json'))return state.published?.[m[1]]?.includes(m[2])
         ?Response.json({layers:state.stale?.includes(m[2])?{...VERSIONS,canopy:null}:VERSIONS,
           quality:state.full?.includes(m[2])?'scan-points-and-roof':'LQ'}):new Response('',{status:404});
@@ -136,7 +136,7 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
     [{},{},409,/not planned/],
     [{plan:{...plan,canopy:null,colour:null}},{},409,/fresh plan/],
     [{plan:{...VERSIONS,tile_prefix:ROOT,tiles:[{id:'8_-2'}]}},{},409,/open sea/],
-    [{plan},{page:'ec1/b0000/c0000'},422,/Polar/],
+    [{plan},{page:'ec2/x0/z1200'},422,/Polar/],
     [{plan},{tile:'7-2'},422,/tile must/],
     [{plan,githubStatus:404},{},502,/GitHub/],
   ];
@@ -157,7 +157,7 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
     assert.equal(full.status,409);assert.match(full.body.error,/full quality/);
     const lq=await send(environment(),{page:PAGE,tile:TILE},{state:{plan,published:{[BASE]:[tilePath]},stale:[tilePath],full:[tilePath]}});
     assert.equal(lq.status,409);assert.match(lq.body.error,/built at full quality/);
-    const paris=await send(environment(),{page:'ec1/b0940/c0817',tile:'1_1',quality:'full'},{state:{plan}});
+    const paris=await send(environment(),{page:'ec2/x-179/z-759',tile:'1_1',quality:'full'},{state:{plan}});
     assert.equal(paris.status,409);assert.match(paris.body.error,/LiDAR/);
   }
   // A tile built before the current trees and colour is built again.
@@ -200,28 +200,28 @@ async function send(env,body,{path='/v1/tiles',state={plan},ip='203.0.113.9',ori
   // Asked again while it is planned: no second workflow run, and no visitor quota spent.
   assert.deepEqual([(await ask({page:PAGE})).status,dispatched.length],[202,1]);
   // Already planned, already skipped, or in the runner's ledger: nothing to start.
-  assert.equal((await ask({page:'ec1/b0865/c0310'},{state:{published:{[SHARD2]:['tiles/atlas/v3/ec1/b0865/c0310/plan.json']}}})).body.status,'planned');
-  assert.equal((await ask({page:'ec1/b0865/c0311'},{state:{published:{[BASE]:['tiles/atlas/v3/ec1/b0865/c0311/skip.json']}}})).body.status,'planned');
-  assert.equal((await ask({page:'ec1/b0865/c0312'},{state:{ledger:{pages:{'ec1/b0865/c0312':{state:'complete'}}}}})).body.status,'known');
+  assert.equal((await ask({page:'ec2/x-1133/z-604'},{state:{published:{[SHARD2]:['tiles/atlas/v3/ec2/x-1133/z-604/plan.json']}}})).body.status,'planned');
+  assert.equal((await ask({page:'ec2/x-1132/z-604'},{state:{published:{[BASE]:['tiles/atlas/v3/ec2/x-1132/z-604/skip.json']}}})).body.status,'planned');
+  assert.equal((await ask({page:'ec2/x-1131/z-604'},{state:{ledger:{pages:{'ec2/x-1131/z-604':{state:'complete'}}}}})).body.status,'known');
   assert.equal(dispatched.length,1);
-  // A plan made before the current trees and colour (ec1/b0896/c0488, Detroit) is planned again.
-  const stalePage='ec1/b0865/c0316',stalePath=`tiles/atlas/v3/${stalePage}/plan.json`;
+  // A plan made before the current trees and colour (ec2/x-931/z-621, Detroit) is planned again.
+  const stalePage='ec2/x-1127/z-603',stalePath=`tiles/atlas/v3/${stalePage}/plan.json`;
   const fresh=environment(),staleRuns=[];
   const replanned=await send(fresh,{page:stalePage},{path:'/v1/pages',state:{published:{[SHARD2]:[stalePath]},stalePlan:true},dispatched:staleRuns});
   assert.deepEqual([replanned.body.status,staleRuns.length],['planning',1]);
   assert.equal((await send(fresh,{page:stalePage},{path:'/v1/pages',state:{published:{[SHARD2]:[stalePath]}},ip:'198.51.100.11'})).body.status,'planned');
   // Bad input, other origins, no token.
-  assert.equal((await ask({page:'ec1/b0000/c0001'})).status,422);
+  assert.equal((await ask({page:'ec2/x1/z1200'})).status,422);
   assert.equal((await ask({page:PAGE,lonlat:[500,1]})).status,422);
-  assert.equal((await ask({page:'ec1/b0865/c0313'},{origin:'https://evil.example'})).status,403);
-  assert.equal((await ask({page:'ec1/b0865/c0313'},{environmentOverride:{...env,GH_TOKEN:''}})).status,503);
+  assert.equal((await ask({page:'ec2/x-1130/z-604'},{origin:'https://evil.example'})).status,403);
+  assert.equal((await ask({page:'ec2/x-1130/z-604'},{environmentOverride:{...env,GH_TOKEN:''}})).status,503);
   // A refused dispatch releases the page so it can be asked for again (the attempt still counts).
-  assert.equal((await ask({page:'ec1/b0865/c0313'},{state:{githubStatus:404}})).status,502);
-  assert.equal((await ask({page:'ec1/b0865/c0313'},{ip:'198.51.100.8'})).status,202);
+  assert.equal((await ask({page:'ec2/x-1130/z-604'},{state:{githubStatus:404}})).status,502);
+  assert.equal((await ask({page:'ec2/x-1130/z-604'},{ip:'198.51.100.8'})).status,202);
   // Hourly limits for pages, separate from tiles.
-  assert.equal((await ask({page:'ec1/b0865/c0314'},{ip:'198.51.100.8'})).status,202);
-  assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.8'})).status,429);
-  assert.equal((await ask({page:'ec1/b0865/c0315'},{ip:'198.51.100.9'})).status,429,'global page limit');
+  assert.equal((await ask({page:'ec2/x-1129/z-603'},{ip:'198.51.100.8'})).status,202);
+  assert.equal((await ask({page:'ec2/x-1128/z-603'},{ip:'198.51.100.8'})).status,429);
+  assert.equal((await ask({page:'ec2/x-1128/z-603'},{ip:'198.51.100.9'})).status,429,'global page limit');
   assert.equal((await ask({page:PAGE,tile:TILE},{path:'/v1/tiles',state:{plan},ip:'198.51.100.8'})).status,202,'tiles count apart');
 }
 console.log('gateway passed');

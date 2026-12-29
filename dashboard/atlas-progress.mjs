@@ -1,31 +1,23 @@
 // What the builders have finished, read live from the page ledgers they publish (newest shard first).
-import {pageBounds} from './atlas.mjs?v=atlas-7';
-import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-13';
-import {EARTH_BREADTH} from './layers.mjs?v=layers-4';
+import {pageRing,parsePage} from './atlas.mjs?v=atlas-8';
+import {atlasReader,LEDGER} from './atlas-lookup.mjs?v=lookup-14';
+import {EARTH_BREADTH} from './layers.mjs?v=layers-5';
 import {staleParts} from './atlas-versions.mjs?v=versions-2';
 
-const PAGE=/^ec1\/b(\d{4})\/c(\d{4})$/;
 // Pages the map draws, and what each means to a visitor. Sea, empty and deferred pages have nothing to show.
 // A complete page built before the current trees or colour (atlas-versions.mjs) is 'basic', never plain 'built'.
 export const SHOWN={complete:'built',active:'building',partial:'building'};
 export const pageState=entry=>entry?.state==='complete'&&staleParts(entry).length?'basic':SHOWN[entry?.state];
 
-export function address(id){
-  const m=PAGE.exec(String(id));
-  return m?{band:Number(m[1]),column:Number(m[2])}:null;
-}
-
 // One polygon per built or building page, in longitude/latitude.
 export function pagesGeoJSON(ledger){
   const features=[];
   for(const [id,entry] of Object.entries(ledger?.pages||{})){
-    const page=address(id),state=pageState(entry);
+    const page=parsePage(id),state=pageState(entry);
     if(!page||!state)continue;
-    let b;
-    try{b=pageBounds(page);}catch{continue;}
     const at=Date.parse(entry.updated_utc);
     features.push({type:'Feature',properties:{id,state,tiles:Number(entry.tiles)||0,at:Number.isFinite(at)?at:0},geometry:{type:'Polygon',
-      coordinates:[[[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]]]}});
+      coordinates:[pageRing(page)]}});
   }
   return {type:'FeatureCollection',features};
 }
@@ -33,7 +25,7 @@ export function pagesGeoJSON(ledger){
 // Built and building pages, each with its centre: the map's "fly to" order. The page of the newest publication
 // (newestId, from pipeline.mjs newestPublication) comes first, then the rest newest first; pages being built come last.
 export function tour(collection,newestId=null){
-  return collection.features.map(f=>{const [[w,s],,[e,n]]=f.geometry.coordinates[0];return {...f.properties,center:[(w+e)/2,(s+n)/2]};})
+  return collection.features.map(f=>{const [a,,c]=f.geometry.coordinates[0];return {...f.properties,center:[(a[0]+c[0])/2,(a[1]+c[1])/2]};})
     .sort((a,b)=>(a.state==='building')-(b.state==='building')||(b.id===newestId)-(a.id===newestId)||b.at-a.at);
 }
 

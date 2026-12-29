@@ -85,7 +85,7 @@ HF_DATASET = "EricSpencer00/earthcraft"
 HF_API = f"https://huggingface.co/api/datasets/{HF_DATASET}"
 HF_RESOLVE = f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main"
 SHARD_SUFFIX = "-shard-"  # hf_store.py opens <dataset>-shard-2, -3, ... when one reaches 1,000,000 files
-TILE_DIR_RE = re.compile(rf"(?:{re.escape(layers.EARTH)}/b\d+/c\d+|{re.escape(layers.CHICAGO)})/-?\d+_-?\d+")
+TILE_DIR_RE = re.compile(rf"(?:{re.escape(layers.EARTH)}/x-?\d+/z-?\d+|{re.escape(layers.CHICAGO)})/-?\d+_-?\d+")
 
 
 def dataset_repos() -> List[str]:

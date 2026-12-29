@@ -6,14 +6,12 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 # What starts a script: workflows, the host scripts, the site's tile worker, or a person following the docs.
-ENTRIES = ('atlas_page', 'browser_build', 'client_jar', 'contribution_build', 'cook_assessor_index',
+ENTRIES = ('atlas_page', 'atlas_adapt', 'browser_build', 'client_jar', 'contribution_build', 'cook_assessor_index',
            'hf_install', 'hf_store', 'monitor',
            'public_tree_check', 'regional_generate', 'regional_supervisor', 'site_cache', 'world_templates',
            'clean_templates', 'detail_apply', 'detail_points', 'detail_render', 'osm_json_to_kml', 'overture_ways')
 # Known gaps, each a row in docs/LEDGER.md. Remove a name when its gap closes; never add one to land dead code.
-KNOWN = {'atlas_layers', 'atlas_glo30.read_points', 'atlas_pack.find_part', 'atlas_pack.pack_tiles',
-         'global_projection.main', 'global_projection.atlas_summary', 'global_projection.geographic_coordinates',
-         'global_projection.rebase_coordinates', 'global_projection.transpose_position'}
+KNOWN = {'atlas_layers', 'atlas_glo30.read_points', 'atlas_pack.find_part', 'atlas_pack.pack_tiles'}
 
 
 def unreached():

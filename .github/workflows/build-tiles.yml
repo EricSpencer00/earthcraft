@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       page:
-        description: "Atlas page, e.g. ec1/b0376/c0680"
+        description: "Atlas page, e.g. ec2/x-992/z299"
         required: true
       tiles:
         description: "Comma-separated tile ids on that page, sorted"
@@ -30,8 +30,8 @@ jobs:
     steps:
       - name: Check the inputs
         run: |
-          [[ "$PAGE" =~ ^ec1/b[0-9]{4}/c[0-9]{4}$ ]] || { echo "::error::Not an atlas page: $PAGE"; exit 1; }
-          [[ "$TILES" =~ ^-?[0-9]{1,3}_-?[0-9]{1,3}(,-?[0-9]{1,3}_-?[0-9]{1,3}){0,63}$ ]] || { echo "::error::Not a tile list"; exit 1; }
+          [[ "$PAGE" =~ ^ec2/x-?[0-9]{1,4}/z-?[0-9]{1,4}$ ]] || { echo "::error::Not an atlas page: $PAGE"; exit 1; }
+          [[ "$TILES" =~ ^-?[0-9]{1,5}_-?[0-9]{1,5}(,-?[0-9]{1,5}_-?[0-9]{1,5}){0,63}$ ]] || { echo "::error::Not a tile list"; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -44,5 +44,5 @@ jobs:
           HF_TOKEN: ${{ secrets.ATLAS_HF_TOKEN || secrets.GATEWAY_HF_TOKEN }}
         run: |
           [ -n "$HF_TOKEN" ] || { echo "::error::Neither ATLAS_HF_TOKEN nor GATEWAY_HF_TOKEN is set."; exit 1; }
-          python scripts/contribution_build.py --page "$PAGE" --tiles "$TILES" --work "$RUNNER_TEMP/contribution" \
+          python scripts/contribution_build.py --page "$PAGE" --tiles="$TILES" --work "$RUNNER_TEMP/contribution" \
             --revision "contribution-${GITHUB_SHA::12}"

@@ -6,7 +6,7 @@
 import * as THREE from './assets/vendor/three/three.module.min.js';
 import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
-import {CHICAGO} from './layers.mjs?v=layers-4';
+import {CHICAGO} from './layers.mjs?v=layers-5';
 import {archiveFetch} from './atlas-range.mjs';
 
 export const WATER_TOWER_BLOCK=[32,33];// Inherited frame: easting 0, northing 0 → X 32, Z 33.

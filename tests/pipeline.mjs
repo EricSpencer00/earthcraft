@@ -5,14 +5,14 @@ import {parseViewerParams,partFetch,autoFloor,MIN_Y,areaWindow,windowChunks,wind
 
 const revision='a'.repeat(40),date='2026-10-18T12:00:00Z';
 const batches=publications([
-  {id:'b'.repeat(40),date:'2026-10-18T11:00:00Z',title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 1 tile(s) 1_2: batch 1 (8 files) [hf_store]'},
-  {id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 2 tile(s) -136_68, -130_68: batch 1 (16 files) [hf_store]'},
+  {id:'b'.repeat(40),date:'2026-10-18T11:00:00Z',title:'Generate tiles/atlas/v3/ec2/x-887/z-619: 1 tile(s) 1_2: batch 1 (8 files) [hf_store]'},
+  {id:revision,date,title:'Generate tiles/atlas/v3/ec2/x-887/z-619: 2 tile(s) -136_68, -130_68: batch 1 (16 files) [hf_store]'},
   {id:'c'.repeat(40),date,title:'Update status'},
-  {id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 1 tile(s) ../../private: batch 1'},
+  {id:revision,date,title:'Generate tiles/atlas/v3/ec2/x-887/z-619: 1 tile(s) ../../private: batch 1'},
   {id:'d'.repeat(40),date,title:'Generate tiles/v2: 3 tile(s) 1_2, 3_4, 5_6: batch 1 [hf_store]'},
 ]);
 assert.equal(batches.length,2);assert.equal(batches[0].revision,revision);assert.deepEqual(batches[0].tiles,['-136_68','-130_68']);
-assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 7 tile(s) 27_30, 1_12 ...: batch 1 (35 files, 3.7 MiB) [hf_store]'}]).map(b=>[b.count,b.tiles]),[[7,['27_30','1_12']]]);
+assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec2/x-887/z-619: 7 tile(s) 27_30, 1_12 ...: batch 1 (35 files, 3.7 MiB) [hf_store]'}]).map(b=>[b.count,b.tiles]),[[7,['27_30','1_12']]]);
 assert.deepEqual(publications({commits:[]}),[]);assert.throws(()=>publications({oops:[]}),/unavailable/);
 const now=Date.parse(date);
 assert.deepEqual(pace(batches,now),{state:'recent',label:'Publishing',hour:3,complete:false});
@@ -20,10 +20,10 @@ assert.equal(pace(batches,now+3*3600000).state,'stale');
 assert.equal(pace(batches,now+3*3600000).hour,0);
 assert.equal(pace([],now).state,'unknown');
 assert.equal(pace(batches,now+3700000).complete,true);
-assert.deepEqual(activePage({pages:{'ec1/b0881/c1540':{state:'active',stages:{complete:2100,pending:78}},'ec1/b0881/c1541':{state:'complete'}}}),{id:'ec1/b0881/c1540',share:96});
-assert.equal(activePage({pages:{'ec1/b0881/c1541':{state:'complete'}}}),null);
+assert.deepEqual(activePage({pages:{'ec2/x323/z-654':{state:'active',stages:{complete:2100,pending:78}},'ec2/x324/z-654':{state:'complete'}}}),{id:'ec2/x323/z-654',share:96});
+assert.equal(activePage({pages:{'ec2/x324/z-654':{state:'complete'}}}),null);
 assert.equal(ageLabel(now,now+120000),'2 min ago');
-const manifest={schema:'earthcraft.generated-tile.v2',tile:'-136_68',region:{x:-136,z:68},files:[{role:'region',path:'tiles/atlas/v3/ec1/b0885/c0544/-136_68/region/r.-136.68.mca',bytes:4202496,sha256:'f'.repeat(64)}]};
+const manifest={schema:'earthcraft.generated-tile.v2',tile:'-136_68',region:{x:-136,z:68},files:[{role:'region',path:'tiles/atlas/v3/ec2/x-887/z-619/-136_68/region/r.-136.68.mca',bytes:4202496,sha256:'f'.repeat(64)}]};
 const source=tileSource(manifest,batches[0]);assert.deepEqual([source.x,source.z],[-69376,35072]);
 assert.ok(source.base.includes(revision));assert.ok(source.href.includes('layout=flat'));
 assert.throws(()=>tileSource({...manifest,region:{x:1,z:2}},batches[0]),/match/);
@@ -35,12 +35,12 @@ assert.throws(()=>new RegionClient({base:source.base,layout:'other'}),/layout/);
 const q=parseViewerParams(new URL(source.href,'http://localhost').search);
 assert.equal(q.layout,'flat');assert.deepEqual(q.center,[-136*32+16,68*32+16]);
 assert.throws(()=>parseViewerParams('?layout=unknown'),/layout/);
-const packedSource=tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/atlas/v3/ec1/b0885/c0544/-136_68/region/r.-136.68.mcp',bytes:501564}]},batches[0]);
+const packedSource=tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/atlas/v3/ec2/x-887/z-619/-136_68/region/r.-136.68.mcp',bytes:501564}]},batches[0]);
 assert.equal(parseViewerParams(new URL(packedSource.href,'http://localhost').search).layout,'flat-packed');
 assert.equal(packedSource.layout,'flat-packed');  // the in-page preview reads the same packed file
 assert.equal(source.layout,'flat');
 // The "Open tile" link points at the v4 part when the tile has one, and at the v3 folder otherwise (issue #157).
-const partUrl='https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-3/resolve/main/tiles/atlas/v4/ec1/b0865/c0310/part-00000.zip';
+const partUrl='https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-3/resolve/main/tiles/atlas/v4/ec2/x-1133/z-604/part-00000.zip';
 const viaPart=withArchive(packedSource,{layout:'v4',url:partUrl});
 const pq=parseViewerParams(new URL(viaPart.href,'http://localhost').search);
 assert.deepEqual(pq.archive,{url:partUrl,tile:'-136_68'});assert.equal(pq.layout,'flat-packed');assert.equal(pq.base,packedSource.base);
@@ -64,7 +64,7 @@ assert.equal(partFetch(null),undefined);
 // viewer's folder and a read the part cannot answer all go to the v3 folder (issue #157).
 {
   const seen=[],indexUrl=new URL('index.json',partUrl).href,neighbourPart=new URL('part-00001.zip',partUrl).href;
-  const sha='0'.repeat(64),index={schema:'earthcraft-atlas-v4-index-1',page:'ec1/b0865/c0310',tiles:2,bytes:2,parts:[
+  const sha='0'.repeat(64),index={schema:'earthcraft-atlas-v4-index-1',page:'ec2/x-1133/z-604',tiles:2,bytes:2,parts:[
     {name:'part-00000.zip',tiles:['-136_68'],members:1,bytes:1,sha256:sha},{name:'part-00001.zip',tiles:['-135_68'],members:1,bytes:1,sha256:sha}]};
   const fetcher=async target=>{seen.push(String(target));return String(target)===indexUrl?new Response(JSON.stringify(index),{status:200}):new Response('v3 bytes',{status:200});};
   const read=partFetch({url:partUrl,tile:'-136_68'},fetcher,packedSource.base);
@@ -78,14 +78,14 @@ assert.equal(partFetch(null),undefined);
   assert.ok(!seen.some(u=>u.includes('/part-')));
 }
 assert.ok(new RegionClient({base:packedSource.base,layout:'flat-packed'}).url(-136,68).endsWith('/region/r.-136.68.mcp'));
-assert.throws(()=>tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/atlas/v3/ec1/b0885/c0544/-136_68/region/r.-136.68.mcz'}]},batches[0]),/unavailable/);
+assert.throws(()=>tileSource({...manifest,files:[{...manifest.files[0],path:'tiles/atlas/v3/ec2/x-887/z-619/-136_68/region/r.-136.68.mcz'}]},batches[0]),/unavailable/);
 // Atlas tiles live in page folders on the newest shard.
-const ledger={pages:{'ec1/b0886/c1074':{state:'complete',tiles:1089,updated_utc:'2026-12-14T16:40:00+00:00'},'ec1/b0886/c1078':{state:'active',tiles:1089,updated_utc:'2026-12-14T17:00:00+00:00'},
-  'ec1/b0001/c0001':{state:'complete',tiles:5,updated_utc:'2026-12-10T00:00:00+00:00'},'ec1/b0002/c0002':{state:'deferred'},'../x':{state:'active'}}};
+const ledger={pages:{'ec2/x-101/z-649':{state:'complete',tiles:1089,updated_utc:'2026-12-14T16:40:00+00:00'},'ec2/x-98/z-647':{state:'active',tiles:1089,updated_utc:'2026-12-14T17:00:00+00:00'},
+  'ec2/x1/z1201':{state:'complete',tiles:5,updated_utc:'2026-12-10T00:00:00+00:00'},'ec2/x2/z1202':{state:'deferred'},'../x':{state:'active'}}};
 assert.deepEqual(atlasTiles(ledger),{pages:2,tiles:1094});
 assert.equal(feedUrl('EricSpencer00/earthcraft-shard-2'),'https://huggingface.co/api/datasets/EricSpencer00/earthcraft-shard-2/commits/main?limit=100');
-const atlasBatch=publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0886/c1078: 1 tile(s) 27_30: batch 1 (5 files) [hf_store]'}])[0];
-const folder='tiles/atlas/v3/ec1/b0886/c1078/27_30',atlasManifest={schema:'earthcraft.generated-tile.v2',tile:'27_30',region:{x:27,z:30},files:[{role:'region',path:`${folder}/region/r.27.30.mcp`,bytes:492464,sha256:'f'.repeat(64)}]};
+const atlasBatch=publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec2/x-98/z-647: 1 tile(s) 27_30: batch 1 (5 files) [hf_store]'}])[0];
+const folder='tiles/atlas/v3/ec2/x-98/z-647/27_30',atlasManifest={schema:'earthcraft.generated-tile.v2',tile:'27_30',region:{x:27,z:30},files:[{role:'region',path:`${folder}/region/r.27.30.mcp`,bytes:492464,sha256:'f'.repeat(64)}]};
 const atlasSource=tileSource(atlasManifest,atlasBatch,'27_30',{repo:'EricSpencer00/earthcraft-shard-2',folder});
 assert.equal(atlasSource.base,`https://huggingface.co/datasets/EricSpencer00/earthcraft-shard-2/resolve/${revision}/${folder}/region/`);assert.equal(atlasSource.layout,'flat-packed');
 assert.throws(()=>tileSource(atlasManifest,atlasBatch,'27_30',{folder:'tiles/atlas/v3/../27_30'}),/Invalid/);
@@ -114,6 +114,6 @@ assert.equal(parseViewerParams('?floor=-400').floor,-400);
 assert.equal(parseViewerParams('?floor=-9999').floor,MIN_Y);
 
 // Earth commits name their page root, so the tile folder needs no ledger guess.
-const earth=publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/b0885/c0544: 3 tile(s) 1_2, 3_4, 5_6: batch 1 (15 files) [hf_store]'}])[0];
-assert.equal(earth.root,'tiles/atlas/v3/ec1/b0885/c0544');assert.equal(earth.count,3);
-assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec1/../x: 1 tile(s) 1_2'}]),[]);
+const earth=publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec2/x-887/z-619: 3 tile(s) 1_2, 3_4, 5_6: batch 1 (15 files) [hf_store]'}])[0];
+assert.equal(earth.root,'tiles/atlas/v3/ec2/x-887/z-619');assert.equal(earth.count,3);
+assert.deepEqual(publications([{id:revision,date,title:'Generate tiles/atlas/v3/ec2/../x: 1 tile(s) 1_2'}]),[]);

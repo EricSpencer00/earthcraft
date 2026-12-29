@@ -1,5 +1,5 @@
 // Small in-panel 3D view of a selected map cell. Loaded on demand (pulls in three.js).
-import {ChunkViewer,installControls,autoFloor,areaWindow,radiusWindow,windowCenter,windowChunks,windowBounds} from './chunk-viewer.mjs?v=part-3';
+import {ChunkViewer,installControls,autoFloor,areaWindow,radiusWindow,windowCenter,windowChunks,windowBounds} from './chunk-viewer.mjs?v=part-4';
 import {RegionClient,hfRegionBase,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
 import {BlockWorld,BlockRegistry,prepareChunk,meshChunk} from './chunk-mesh.mjs?v=blocks-2';
 

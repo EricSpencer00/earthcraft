@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {readArea,boxOf,boxesIn,mercatorX,mercatorY,MIN_PX,TILE_PX} from '../dashboard/built-map.mjs';
 import {locateInFrame} from '../dashboard/atlas-lookup.mjs';
-import {pageBounds} from '../dashboard/atlas.mjs';
+import {pageRing} from '../dashboard/atlas.mjs';
 
 const data=JSON.parse(readFileSync(new URL('../dashboard/chicago.json',import.meta.url))),area=await readArea(data);
 assert.equal(area.rects.length,data.tiles);assert.equal(area.rects.filter(r=>r[4]==='built').length,data.detailed_tiles);
@@ -25,12 +25,17 @@ for(let z=6;z<15;z++)for(const r of row){
 }
 
 // Pages: seen from far out, and the better state on top.
-const page=(id,state)=>{const b=pageBounds(id);return {properties:{state},geometry:{coordinates:[[[b.west,b.south],[b.east,b.south],[b.east,b.north],[b.west,b.north],[b.west,b.south]]]}};};
-const pages=[page({band:865,column:309},'built'),page({band:865,column:310},'basic'),page({band:866,column:309},'building')].map(boxOf);
+const page=(id,state)=>({properties:{state},geometry:{coordinates:[pageRing(id)]}});
+const pages=[page({x:-1133,z:-605},'built'),page({x:-1132,z:-605},'basic'),page({x:-1133,z:-606},'building')].map(boxOf);
 const far=boxesIn(pages,1,0,0);
 assert.equal(far.length,3);assert.ok(far.every(b=>b[2]-b[0]===MIN_PX&&b[3]-b[1]===MIN_PX));
 assert.deepEqual(far.map(b=>b[4]),['building','basic','built']);
 assert.equal(boxesIn(pages,1,1,1).length,0);
 const near=boxesIn(pages.slice(0,1),12,Math.floor(pages[0][0]*2**12),Math.floor(pages[0][1]*2**12));
 assert.ok(near[0][2]-near[0][0]>TILE_PX);
+// Close in, a page is its own turned outline, and two pages share the corners of their common edge.
+const zoom=12,at=[Math.floor(pages[0][2]*2**zoom),Math.floor((pages[0][1]+pages[0][3])/2*2**zoom)];
+const [west,east]=[pages[0],pages[1]].map(p=>boxesIn([p],zoom,...at)[0][5]);
+assert.deepEqual([west[1],west[2]],[east[0],east[3]]);assert.notEqual(west[0][1],west[1][1]);
+assert.equal(far[0][5],null);
 console.log('Built map: Chicago tiles, seams, far view and painting order passed');

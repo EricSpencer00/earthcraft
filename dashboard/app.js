@@ -3,12 +3,12 @@
 import {parseCoordinates} from './location-search.mjs?v=places-2';
 import {geocoder} from './geocode.mjs?v=geocode-2';
 import {frameInverse} from './frame.mjs?v=frame-3';
-import {atlasReader,lookupTile,locateInFrame,describe,resolveUrl,FRAME} from './atlas-lookup.mjs?v=lookup-13';
-import {pageInverse,locate} from './atlas.mjs?v=atlas-7';
+import {atlasReader,lookupTile,locateInFrame,describe,resolveUrl,FRAME} from './atlas-lookup.mjs?v=lookup-14';
+import {tileRing,locate} from './atlas.mjs?v=atlas-8';
 import {staleParts,lacking} from './atlas-versions.mjs?v=versions-2';
-import {loadProgress,tour,ago} from './atlas-progress.mjs?v=progress-10';
+import {loadProgress,tour,ago} from './atlas-progress.mjs?v=progress-12';
 import {newestPublication} from './pipeline.mjs';
-import {builtLayer,readArea,mercatorX,mercatorY,TILE_PX} from './built-map.mjs?v=built-1';
+import {boxOf,builtLayer,readArea,mercatorX,mercatorY,TILE_PX} from './built-map.mjs?v=built-2';
 import {buildable,needsPlan,fullBuildable,buildTile,requestBuild,requestPlan,localSource,isSimple,DECOYS,SIMPLE_DECOYS,PLAN_POLL_MS,PLAN_WAIT_MS} from './contribute-tile.mjs?v=contribute-tile-8';
 
 const $=id=>document.getElementById(id);
@@ -121,16 +121,16 @@ function placeAt({lng,lat}){
   const x=mercatorX(lng),y=mercatorY(lat),slack=3/(TILE_PX*2**geoMap.getZoom());
   if(chicago&&(geoMap.getZoom()<7?x>chicago.bounds[0]-slack&&x<chicago.bounds[2]+slack&&y>chicago.bounds[1]-slack&&y<chicago.bounds[3]+slack:chicago.at(lng,lat)))
     return stops.find(place=>place.id===CHICAGO)||null;
-  const page=progress?.pages.features.find(feature=>{const [[w,s],,[e,n]]=feature.geometry.coordinates[0];
-    return x>mercatorX(w)-slack&&x<mercatorX(e)+slack&&y>mercatorY(n)-slack&&y<mercatorY(s)+slack;});
+  const id=locate(lng,lat).id,near=progress?.pages.features.filter(feature=>{const [w,n,e,s]=boxOf(feature);return x>w-slack&&x<e+slack&&y>n-slack&&y<s+slack;})||[];
+  const page=near.find(feature=>feature.properties.id===id)||(slack>1e-4?near[0]:null);
   return page?stops.find(place=>place.id===page.properties.id):null;
 }
 // The square tile a point is in: Chicago's where it is built, else the grid's.
 const tileAt=(lng,lat)=>chicago?.at(lng,lat)?locateInFrame(lng,lat):locate(lng,lat);
 function outline(located){
-  const {tx,tz}=located.tile,size=512,at=located.frame?frameInverse(FRAME):pageInverse(located.page);
-  const corner=located.frame?(x,z)=>at((tx+x)*size,(tz+z)*size):(x,z)=>at(located.envelope.west+(tx+x)*size,located.envelope.north-(tz+z)*size);
-  return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[corner(0,0),corner(1,0),corner(1,1),corner(0,1),corner(0,0)]]}};
+  const {tx,tz}=located.tile,size=512,at=frameInverse(FRAME),corner=(x,z)=>at((tx+x)*size,(tz+z)*size);
+  const ring=located.frame?[corner(0,0),corner(1,0),corner(1,1),corner(0,1),corner(0,0)]:tileRing(located.tile);
+  return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}};
 }
 // Squares drawn over the map: the tile under the pointer, the one open in the panel, the ones being built.
 const SQUARES={hover:{'line-color':'ink','line-width':1.5},chosen:{'line-color':'ink','line-width':2.5},target:{'line-color':'amber','line-width':2.5,'line-dasharray':[2,1]}};
@@ -215,7 +215,7 @@ function facts(rows){
   }
 }
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=area-4');
+  cellPreview??=import('./cell-preview.mjs?v=area-5');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){

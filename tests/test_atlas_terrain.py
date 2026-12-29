@@ -90,7 +90,7 @@ class AtlasTerrainTests(unittest.TestCase):
         self.assertEqual(atlas_terrain.with_source({**plan, 'terrain_source': 'terrarium'}, 'terrarium'), plan)
 
     def test_planned_page_has_no_terrain_source_and_the_same_label(self):
-        fake = lambda a, f, c, cache: {t['id']: (0.0, 120.0) for t in c}
+        fake = lambda lon, lat, c, cache: {t['id']: (0.0, 120.0) for t in c}
         with mock.patch.object(atlas_page, 'sample_tiles', fake):
             plan, skip = atlas_page.plan_page(atlas.address_for(*SF), Path(tempfile.gettempdir()), seed=SF)
         self.assertIsNone(skip)
@@ -100,26 +100,25 @@ class AtlasTerrainTests(unittest.TestCase):
 
     def test_sample_tiles_default_path_reads_the_same_terrarium_pixels(self):
         address = atlas.address_for(*SF)
-        frame = {'crs': atlas.page_manifest(address)['projection']['wkt']}
-        envelope = atlas.page_manifest(address)['generation']['envelope']
-        candidates = [{'id': f'{tx}_0', 'tx': tx, 'west': envelope['west'] + tx * 512, 'north': envelope['north']}
-                      for tx in range(3)]
+        tz = address.z * 32
+        candidates = [{'id': f'{tx}_{tz}', 'tx': tx, 'tz': tz} for tx in range(address.x * 32, address.x * 32 + 3)]
+        lons, lats, _ = atlas_page.sample_points(candidates)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(aws_terrain, 'fetch_tile', fake_fetch(d)):
-            result = atlas_page.sample_tiles(address, frame, candidates, d)
-            again = atlas_page.sample_tiles(address, frame, candidates, d, source='terrarium')
+            result = atlas_page.sample_tiles(lons, lats, candidates, d)
+            again = atlas_page.sample_tiles(lons, lats, candidates, d, source='terrarium')
         self.assertEqual(result, again)
         # Expected from the pixel each sample falls in, independent of the reader's tile loop.
         from pyproj import Transformer
-        inverse = Transformer.from_crs(frame['crs'], 4326, always_xy=True)
+        inverse = Transformer.from_crs(atlas.lobe_crs('north-america'), 4326, always_xy=True)
         offsets = (np.arange(atlas_page.SAMPLES_PER_TILE) + 0.5) * (atlas_page.TILE_M / atlas_page.SAMPLES_PER_TILE)
         for tile in candidates:
-            gx, gy = np.meshgrid(tile['west'] + offsets, tile['north'] - offsets)
+            gx, gy = np.meshgrid(tile['tx'] * 512 + offsets, -tile['tz'] * 512 - offsets)
             lon, lat = inverse.transform(gx.ravel(), gy.ravel())
             px, py = aws_terrain.tile_pixels(np.asarray(lon), np.asarray(lat), atlas_page.TERRAIN_ZOOM)
             values = height(px, py).astype(float)
             self.assertEqual(result[tile['id']], (float(values.min()), float(values.max())))
         with self.assertRaises(ValueError):
-            atlas_page.sample_tiles(address, frame, candidates, '.', source='copernicus')
+            atlas_page.sample_tiles(lons, lats, candidates, '.', source='copernicus')
 
     def test_make_source_default_calls_terrarium_prepare_unchanged(self):
         calls = []
