@@ -128,6 +128,11 @@ def building_top(building):
     return building['roof_y'] if 'roof_y' in building else building['high']
 
 
+def building_top_grid(building):
+    """Top y per cell of the building's full grid: a sloped roof's own top where it has one, else the flat high."""
+    return np.broadcast_to(building_top(building), building['mask'].shape)
+
+
 NO_SHAPED_ROOF = np.iinfo(np.int32).min  # marks a column with no sloped roof (a y can be negative)
 
 
@@ -771,8 +776,9 @@ def build(source, destination, surface_source=None, point_source=None, world_fra
             # branch below; county shells are not written alongside them.
             if local_points is None and lidar_report is None:
                 for building in local_buildings:
+                    # The heightmap is the roof paint_building lays: a sloped roof tops out below its flat high.
                     mask = building['mask'][zs,xs]
-                    column_top[mask] = np.maximum(column_top[mask],building['high'])
+                    column_top[mask] = np.maximum(column_top[mask],building_top_grid(building)[zs,xs][mask])
             if lidar_report is not None:
                 local_roof_mask = roof_mask[zs,xs]
                 local_roof_top = roof_top[zs,xs]
