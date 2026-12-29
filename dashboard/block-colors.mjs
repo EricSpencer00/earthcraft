@@ -17,7 +17,7 @@ const B={
   bricks:[[150,97,83]],nether_bricks:[[44,21,26]],red_nether_bricks:[[69,7,9]],quartz_block:[[236,230,223]],smooth_quartz:[[236,230,223]],quartz_bricks:[[234,229,221]],quartz_pillar:[[235,230,224]],chiseled_quartz_block:[[231,226,218]],
   prismarine:[[99,156,151]],prismarine_bricks:[[99,171,158]],dark_prismarine:[[51,91,75]],sea_lantern:[[172,199,190]],glowstone:[[171,131,84]],shroomlight:[[240,146,70]],
   iron_block:[[220,220,220]],gold_block:[[246,208,61]],diamond_block:[[98,237,228]],emerald_block:[[42,203,87]],lapis_block:[[31,67,140]],redstone_block:[[175,24,5]],coal_block:[[16,15,15]],netherite_block:[[66,61,63]],
-  copper_block:[[192,107,79]],cut_copper:[[191,106,80]],exposed_copper:[[161,125,103]],weathered_copper:[[108,153,110]],oxidized_copper:[[82,162,132]],
+  copper_block:[[192,107,79]],cut_copper:[[191,106,80]],exposed_copper:[[161,125,103]],weathered_copper:[[108,153,110]],oxidized_copper:[[82,162,132]],exposed_cut_copper:[[154,121,101]],weathered_cut_copper:[[109,145,107]],oxidized_cut_copper:[[79,153,126]],
   obsidian:[[15,10,24]],crying_obsidian:[[32,10,60]],netherrack:[[97,38,38]],blackstone:[[42,36,41]],polished_blackstone:[[53,48,56]],polished_blackstone_bricks:[[48,42,49]],basalt:[[80,81,86]],smooth_basalt:[[72,72,78]],
   end_stone:[[219,222,158]],end_stone_bricks:[[218,224,162]],purpur_block:[[169,125,169]],purpur_pillar:[[171,129,171]],
   terracotta:[[152,94,68]],hay_block:[[166,139,12]],bookshelf:[[117,94,59]],sponge:[[195,192,74]],melon:[[111,145,30]],pumpkin:[[198,118,24]],bone_block:[[229,225,207]],

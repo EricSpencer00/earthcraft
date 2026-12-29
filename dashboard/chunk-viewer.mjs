@@ -5,7 +5,10 @@
 // qa=1 adds a fixed-size, chrome-free deterministic capture that sets window.__earthcraftRender.
 import * as THREE from './assets/vendor/three/three.module.min.js';
 import {RegionClient,HF_REPO,hfRegionBase,chunkRegion,PINNED_REVISION,VIEW_CACHES} from './anvil.mjs?v=tiles-2';
-import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast} from './chunk-mesh.mjs?v=blocks-2';
+import {BlockWorld,BlockRegistry,prepareChunk,meshChunk,raycast,setBlockId,refreshTops,copyChunk} from './chunk-mesh.mjs?v=blocks-3';
+import {pageEnvelope,pageProjection,pageInverse,pageId} from './atlas.mjs?v=atlas-7';
+import {frameInverse,frameForward} from './frame.mjs?v=frame-3';
+import {FRAME} from './atlas-lookup.mjs?v=lookup-13';
 import {CHICAGO} from './layers.mjs?v=layers-4';
 import {archiveFetch} from './atlas-range.mjs';
 
@@ -52,11 +55,26 @@ export function parseViewerParams(search,href=globalThis.location?.href||'http:/
     if(!/^-?\d{1,8}_-?\d{1,8}$/.test(q.get('tile')||''))throw Error('tile must be a tile id, such as tile=10_1.');
     archive={url:url.href,tile:q.get('tile')};
   }
+  const hyper=(q.get('hyper')||'').split(';').filter(Boolean).slice(0,8).map(t=>{const p=t.split(',').map(s=>s.trim());if(p.length!==2||!p.every(s=>/^-?\d{1,8}$/.test(s)))throw Error('hyper must be block X,Z pairs, such as hyper=-2680,-11380.');return p.map(Number);});
+  const frame=q.get('frame')||null;if(frame&&!/^(chicago|b\d{4}\/c\d{4})$/.test(frame))throw Error('frame must be chicago or an atlas page such as b0865/c0309.');
   const qa=q.get('qa')==='1',viewName=q.get('view'),view=VIEWS.includes(viewName)?viewName:featured?FEATURED.view:qa?'iso':'orbit';
   const radius=Math.round(number('radius',0,MAX_RADIUS)??(featured?FEATURED.radius:qa?2:3)),floor=number('floor',MIN_Y,MAX_Y);
   const yaw=number('yaw',-3600,3600)??(featured&&view===FEATURED.view?FEATURED.yaw:DEFAULT_YAW[view]);
   return {base,layout,custom:!!custom,revision,center,block,radius,area,archive,view,yaw,pitch:number('pitch',-89,90),
-    width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor)};
+    width:Math.round(number('w',64,4096)??960),height:Math.round(number('h',64,4096)??640),qa,floor:floor===null?null:Math.round(floor),hyper,frame};
+}
+// Block X, Z ↔ WGS84 for the blocks on show: an atlas page's chart (its folder names the page) or Chicago's
+// frame (the tiles/v2 layer and the original world). null for a custom source that names neither.
+export function blockFrame({base='',archive=null,custom=false,frame=null}){
+  const page=text=>{const m=/\bb(\d{4})\/c(\d{4})\b/.exec(text||'');return m?{band:Number(m[1]),column:Number(m[2])}:null;};
+  const source=archive?.url||base;let address=null,chicago=false;
+  if(frame)chicago=frame==='chicago',address=chicago?null:page(frame);
+  else if(/\/tiles\/atlas\/v[34]\/ec1\//.test(source))address=page(source.split('/ec1/')[1]);
+  else chicago=!custom||/\/tiles\/v2\//.test(base);
+  if(chicago)return {name:'Chicago frame',toLonLat:frameInverse(FRAME),toBlock:frameForward(FRAME)};
+  if(!address)return null;
+  const e=pageEnvelope(address),project=pageProjection(address),inverse=pageInverse(address);
+  return {name:pageId(address),toLonLat:(x,z)=>inverse(x+e.west,e.north-z),toBlock:(lon,lat)=>{const [east,north]=project(lon,lat);return [east-e.west,e.north-north];}};
 }
 // Reads a region of this page from its member of a v4 part: the viewer's own tile from the archive it was given,
 // and each neighbour from the part that index.json beside the parts lists for it (issue #157). A region that no
@@ -341,7 +359,107 @@ export function installBlocksPage(doc=document){
   viewer.onRender=updateCamera;
   function describe(hit){return hit?`${hit.name} · X ${hit.x}, Y ${hit.y}, Z ${hit.z}`:'No block under the pointer';}
   function onHover(x,y){if(x===null){hover=null;if(!pinned){viewer.showHighlight(null);$('readout-block').textContent='Point at a block to name it';}return;}hover=viewer.pick(world,x,y,state);if(!pinned){viewer.showHighlight(hover,state.originX,state.originZ);$('readout-block').textContent=describe(hover);}}
-  function onTap(x,y){pinned=viewer.pick(world,x,y,state);viewer.showHighlight(pinned,state.originX,state.originZ);$('readout-block').textContent=pinned?'Selected '+describe(pinned):'No block under the pointer';canvas.focus({preventScroll:true});}
+  function onTap(x,y){pinned=viewer.pick(world,x,y,state);viewer.showHighlight(pinned,state.originX,state.originZ);$('readout-block').textContent=pinned?'Selected '+describe(pinned):'No block under the pointer';canvas.focus({preventScroll:true});if(hyper.on&&pinned)hyperBuild(pinned.x,pinned.z);}
+
+  // Hyper building (docs/HYPER_BUILDING.md): one building at a time, rebuilt from its open records in this
+  // browser only. The published tile is untouched; turning Hyper off restores it.
+  const geo=blockFrame(params),hyper={on:false,originals:new Map(),built:[],busy:null,pending:params.hyper.slice()};
+  let hyperLib=null;
+  const loadHyper=()=>hyperLib??=Promise.all([import('./hyper-building.mjs?v=hyper-1'),import('./hyper-sources.mjs?v=hyper-1')]).then(([core,sources])=>({...core,...sources}));
+  const reader={top:(x,z)=>world.top(x,z),name:(x,y,z)=>{const id=world.block(x,y,z);return id?registry.names[id].replace(/\[.*$/,''):'minecraft:air';},solid:(x,y,z)=>world.block(x,y,z)!==0};
+  const NO_FRAME='This source names no map frame, so its buildings cannot be looked up.';
+  const hyperReport=value=>{window.__earthcraftHyper=value;doc.body.dataset.hyperStatus=value.status;};
+  function setHyper(on,{quiet=false}={}){
+    hyper.on=on;$('hyper-toggle').setAttribute('aria-pressed',String(on));
+    if(on){if(!quiet)setStatus(geo?'Select a building to rebuild it from its open records.':NO_FRAME);}
+    else{hyper.busy?.abort();const had=hyper.built.length;restoreHyper();if(had)setStatus('Hyper buildings removed: the tile is as published.');}
+    syncUrl();
+  }
+  function remeshKeys(keys){
+    const all=new Set();for(const k of keys){const [cx,cz]=k.split(',').map(Number);for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++)all.add((cx+dx)+','+(cz+dz));}
+    let top=viewer.bounds.max.y;
+    for(const k of all){
+      const [cx,cz]=k.split(',').map(Number),c=world.get(cx,cz);if(!c)continue;
+      const m=meshChunk(world,cx,cz,{floorY:state.floorY,originX:state.originX,originZ:state.originZ});
+      state.faces+=m.faces-(faceOf.get(k)?.faces||0);state.blocks+=m.blocks-(faceOf.get(k)?.blocks||0);faceOf.set(k,{faces:m.faces,blocks:m.blocks});viewer.setChunk(k,m);
+      for(const t of c.tops)if(t+1>top)top=t+1;
+    }
+    viewer.bounds.max.y=top;viewer.requestRender();$('stat-blocks').textContent=fmt(state.blocks);$('stat-faces').textContent=fmt(state.faces);
+  }
+  function applyEdits(edits){
+    const touched=new Set();
+    for(const [k,[name,properties]] of edits){
+      const [x,y,z]=k.split(',').map(Number);if(y<MIN_Y||y>MAX_Y)continue;
+      const cx=x>>4,cz=z>>4,ck=cx+','+cz,chunk=world.get(cx,cz);if(!chunk)continue;
+      if(!hyper.originals.has(ck))hyper.originals.set(ck,copyChunk(chunk));
+      setBlockId(chunk,x&15,y,z&15,registry.id({name,properties:properties||undefined}));touched.add(ck);
+    }
+    for(const k of touched)refreshTops(world.get(...k.split(',').map(Number)));
+    remeshKeys(touched);return touched.size;
+  }
+  function restoreHyper(){
+    const keys=[...hyper.originals.keys()];for(const c of hyper.originals.values())world.set(c);
+    hyper.originals.clear();hyper.built=[];$('hyper-panel').hidden=true;if(keys.length)remeshKeys(keys);
+  }
+  const buildingName=osm=>osm.tags.name||[osm.tags['addr:housenumber'],osm.tags['addr:street']].filter(Boolean).join(' ')||`OSM ${osm.type} ${osm.id}`;
+  async function hyperBuild(bx,bz){
+    if(!geo){setStatus(NO_FRAME);hyperReport({status:'error',error:NO_FRAME});return null;}
+    hyper.busy?.abort();const controller=new AbortController(),signal=controller.signal;hyper.busy=controller;
+    hyperReport({status:'building',at:[bx,bz]});
+    try{
+      const lib=await loadHyper(),[lon,lat]=geo.toLonLat(bx+.5,bz+.5),project=(lo,la)=>geo.toBlock(lo,la);
+      setStatus(`Hyper: reading OpenStreetMap at X ${bx}, Z ${bz}…`);
+      const osm=lib.parseOverpass(await lib.readOsm(lon,lat,{signal}),project,[bx+.5,bz+.5]);
+      if(signal.aborted)return null;
+      if(!osm){const message=`No OpenStreetMap building at X ${bx}, Z ${bz}.`;setStatus(message);hyperReport({status:'none',error:message});return null;}
+      if(hyper.built.some(b=>b.osm.id===osm.id&&b.osm.type===osm.type)){setStatus(`${buildingName(osm)} is already rebuilt.`);hyperReport({...window.__earthcraftHyper,status:'done'});return null;}
+      const outline=lib.cellsInRings(osm.rings),{g}=lib.survey(outline,reader);
+      let cx=0,cz=0;for(const [x,z] of outline){cx+=x+.5;cz+=z+.5;}const [clon,clat]=geo.toLonLat(cx/outline.length,cz/outline.length);
+      const inside=(lo,la)=>{const [x,z]=project(lo,la);return lib.insideRings(osm.rings,x,z);};
+      setStatus(`Hyper: ${buildingName(osm)} · reading assessor records, Wikidata and street photos…`);
+      const [assessor,wiki,photos]=await Promise.allSettled([lib.readAssessor(clon,clat,inside,{signal}),osm.tags.wikidata?lib.readWikidata(osm.tags.wikidata,{signal}):null,lib.readPhotos(clon,clat,{signal})]);
+      if(signal.aborted)return null;
+      const record=assessor.value||null,facts=record?.source==='cook'?lib.cookFacts(record.row):record?.source==='nyc'?lib.plutoFacts(record.row):{};
+      const wikidata=wiki.value?lib.wikidataFacts(wiki.value):null;if(wikidata){facts.levels??=wikidata.levels;facts.height??=wikidata.height;}
+      const pics=(photos.value||[]).map(p=>{const [x,z]=project(p.lon,p.lat);return {...p,x,z};});let measured=null,wallColour=null;
+      if(pics.length){
+        setStatus(`Hyper: ${buildingName(osm)} · measuring wall colour in ${pics.length} street photo${pics.length===1?'':'s'}…`);
+        measured=lib.measureWallColour(pics,reader,lib.wallFaces(outline,reader,g),(x,z)=>lib.insideRings(osm.rings,x+.5,z+.5));
+        if(measured.rgb)wallColour={rgb:measured.rgb,source:`Panoramax (${measured.photos.length} photo${measured.photos.length===1?'':'s'}, ${measured.samples} samples)`};
+      }
+      const plan=lib.planBuilding({rings:osm.rings,tags:osm.tags,parts:osm.parts,entrances:osm.entrances,shops:osm.shops,world:reader,facts,wallColour,seed:osm.id});
+      applyEdits(plan.edits);
+      const used=new Set((measured?.photos||[]).map(p=>p.id));
+      const built={at:[bx,bz],osm:{id:osm.id,type:osm.type,tags:osm.tags,parts:osm.parts.length,entrances:osm.entrances.length},report:plan.report,facts,record:record&&{source:record.source,url:record.url,id:record.row.pin||record.row.bbl},
+        wikidata:wikidata&&osm.tags.wikidata,photos:pics.filter(p=>used.has(p.id)).map(({id,author,licence,link,taken})=>({id,author,licence,link,taken})),photosRead:pics.length,
+        failed:[['assessor',assessor],['Wikidata',wiki],['Panoramax',photos]].filter(([,r])=>r.status==='rejected').map(([n,r])=>`${n}: ${r.reason?.message||r.reason}`)};
+      hyper.built.push(built);showHyper(built,lib);syncUrl();
+      const main=plan.report.main,from=['OpenStreetMap',record&&(record.source==='cook'?'Cook County Assessor':'NYC PLUTO'),wikidata&&'Wikidata',built.photos.length&&'Panoramax'].filter(Boolean).join(', ');
+      setStatus(`${buildingName(osm)} rebuilt from ${from}: ${main.storeys} storey${main.storeys===1?'':'s'}, ${main.shape} roof, ${fmt(plan.report.edits)} blocks.`+(built.failed.length?` Not read: ${built.failed.join('; ')}.`:''));
+      hyperReport({status:'done',...built});
+      return built;
+    }catch(error){
+      if(signal.aborted)return null;const message=error?.message||String(error);setStatus('Hyper build failed: '+message);hyperReport({status:'error',error:message});return null;
+    }finally{if(hyper.busy===controller)hyper.busy=null;}
+  }
+  function showHyper(b,lib){
+    const dl=$('hyper-facts'),row=(term,...parts)=>{const d=doc.createElement('div'),dt=doc.createElement('dt'),dd=doc.createElement('dd');dt.textContent=term;
+      for(const p of parts){if(!p)continue;if(dd.childNodes.length)dd.append(' · ');if(typeof p==='string')dd.append(p);else{const a=doc.createElement('a');a.href=p.href;a.textContent=p.text;a.rel='noopener';dd.append(a);}}
+      d.append(dt,dd);dl.append(d);};
+    dl.replaceChildren();const r=b.report,main=r.main;
+    row('Building',{href:`https://www.openstreetmap.org/${b.osm.type}/${b.osm.id}`,text:buildingName({...b.osm})},b.osm.parts?`${b.osm.parts} parts`:null);
+    row('Storeys',r.volumes.map(v=>String(v.storeys)).join(', '),b.osm.tags['building:levels']?'OSM':b.facts.levels?(b.facts.source==='cook'?'assessor':b.facts.source==='nyc'?'PLUTO':'Wikidata'):'height');
+    row('Height',`${r.volumes.map(v=>v.top).reduce((a,c)=>Math.max(a,c))} m`,main.height);
+    row('Roof',r.volumes.map(v=>v.shape).join(', '),r.roofColour.block.replace(/_/g,' '),r.roofColour.source);
+    row('Walls',r.walls.block.replace(/_/g,' ')+(r.walls.mix?` with ${r.walls.mix.replace(/_/g,' ')}`:''),r.walls.colour,r.walls.family);
+    row('Entrances',`${r.entrances.placed} placed`,`${r.entrances.mapped} mapped`);
+    if(b.record)row('Record',{href:b.record.url,text:b.record.source==='cook'?`Cook County PIN ${b.record.id}`:`NYC BBL ${b.record.id}`},b.facts.built?`built ${b.facts.built}`:null,r.chimney?'chimney':null,r.porch?'porch':null);
+    if(b.wikidata)row('Wikidata',{href:`https://www.wikidata.org/wiki/${b.wikidata}`,text:b.wikidata});
+    row('Photos',b.photosRead?`${b.photos.length} of ${b.photosRead} registered`:'none within reach',...b.photos.map((p,i)=>({href:p.link,text:`${i+1}: ${p.author}`})));
+    const credit=[lib.LICENCES.osm,b.record&&lib.LICENCES[b.record.source],b.wikidata&&lib.LICENCES.wikidata,...new Set(b.photos.map(p=>`Panoramax photos, ${p.licence}`))].filter(Boolean);
+    $('hyper-credit').textContent=credit.join(' · ')+'.';$('hyper-panel').hidden=false;
+  }
+
 
   function drawCoverage(){
     const c=$('coverage'),w=state.win,n=w.n,cell=Math.max(4,Math.floor(204/n)),ctx=c.getContext('2d');c.width=c.height=n*cell;
@@ -387,6 +505,8 @@ export function installBlocksPage(doc=document){
     q.set('view',viewer.view);
     if(params.custom)q.set('base',params.base);else if(params.revision!==PINNED_REVISION)q.set('revision',params.revision);
     if(params.layout!=='bucketed')q.set('layout',params.layout);
+    if(params.frame)q.set('frame',params.frame);
+    const builds=hyper.built.map(b=>b.at.join(',')).concat(hyper.pending.map(p=>p.join(',')));if(builds.length)q.set('hyper',builds.join(';'));
     history.replaceState(null,'','?'+q.toString());
   }
   function stats(blocks,faces,regions){
@@ -421,6 +541,7 @@ export function installBlocksPage(doc=document){
     for(const c of coords)state.statuses.set(c.join(','),'pending');drawCoverage();syncUrl();
     wrap.setAttribute('aria-busy','true');report({status:'loading'});
     setStatus(`Reading ${fmt(coords.length)} chunks at ${place()} from ${regions.map(regionName).join(', ')}…`);
+    hyper.busy?.abort();hyper.originals.clear();hyper.built=[];$('hyper-panel').hidden=true;
     world=new BlockWorld(registry);let drawn=0;
     try{
       await client.loadChunks(coords,{signal,onChunk(r){
@@ -444,6 +565,7 @@ export function installBlocksPage(doc=document){
       state.loaded=counts.loaded;
       report({status:counts.loaded===0&&state.errors.length?'error':'done',chunks_requested:coords.length,chunks_loaded:counts.loaded,blocks:result.blocks,faces:result.faces,missing,errors:state.errors.length,
         error:state.errors[0]||null,floor_y:state.floorY,view:viewer.view,yaw:viewer.yaw,pitch:viewer.pitch,center_chunk:center,radius,window:win,regions:regions.map(regionName),base:params.base,requests:client.stats.requests,bytes:client.stats.bytes,unknown_blocks:[...registry.unknown]});
+      if(hyper.pending.length&&counts.loaded){const list=hyper.pending;hyper.pending=[];setHyper(true,{quiet:true});for(const [x,z] of list){await hyperBuild(x,z);if(signal.aborted)return;}}
       if(!params.qa&&counts.loaded)await grow(signal,message);
     }catch(error){
       if(signal.aborted)return;
@@ -509,6 +631,7 @@ export function installBlocksPage(doc=document){
     return false;
   }});
   for(const b of doc.querySelectorAll('.view-switch button'))b.onclick=()=>setView(b.dataset.view);
+  $('hyper-toggle').onclick=()=>setHyper(!hyper.on);
   $('goto').addEventListener('submit',e=>{e.preventDefault();const x=Number($('goto-x').value),z=Number($('goto-z').value);if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)){setStatus('Enter whole-number chunk coordinates.');return;}load(radiusWindow([x,z],Number($('goto-radius').value)));});
   $('floor-form').addEventListener('submit',async e=>{e.preventDefault();const y=Number($('floor-y').value);if(!Number.isInteger(y)||y<MIN_Y||y>MAX_Y){setStatus(`Enter a whole-number Y between ${MIN_Y} and ${MAX_Y}.`);return;}state.floor=state.floorY=y;const result=await mesh();if(result){stats(result.blocks,result.faces,[...new Map(windowChunks(state.win).map(c=>{const r=chunkRegion(...c);return [r.join(','),r];})).values()]);viewer.frame(viewer.view==='street'?streetEye():null,contentPoints());viewer.requestRender();setStatus(`Cut away below Y ${y} · ${fmt(result.blocks)} blocks drawn.`);}});
   const setPanel=open=>{doc.body.dataset.panel=open?'open':'closed';$('panel-toggle').setAttribute('aria-expanded',String(open));};

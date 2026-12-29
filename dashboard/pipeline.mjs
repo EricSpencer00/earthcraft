@@ -112,7 +112,7 @@ export function installPipeline(doc=document){
     const generation=++drawGeneration;
       $('preview-retry').hidden=true;text('preview-status','Reading the published blocks…');
       try{
-        preview??=await import('./cell-preview.mjs?v=area-4');
+        preview??=await import('./cell-preview.mjs?v=area-5');
         if(generation!==drawGeneration)return;
         // A tile in a v4 part is read from the part's stored member; the v3 region is the fallback.
         const [rx,rz]=source.tile.split('_');

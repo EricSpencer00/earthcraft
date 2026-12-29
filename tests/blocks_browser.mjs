@@ -2,7 +2,7 @@
 // 9-chunk Water Tower fixture. No network access is needed: three.js is vendored.
 //   node tests/blocks_browser.mjs [site-root]
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {resolve} from 'node:path';
 import {chromium,expect} from '@playwright/test';
@@ -93,6 +93,24 @@ try{
     await context.close();
     console.log(`${name}: block viewer layout, accessibility and controls passed`);
   }
+
+  // Hyper building: the Water Tower rebuilt from a recorded Overpass answer; the other sources answer empty.
+  // bypassCSP: the test server allows only 'self', production sets no CSP.
+  const hyperContext=await browser.newContext({bypassCSP:true,viewport:{width:1000,height:800}}),hyper=await hyperContext.newPage();watch(hyper);
+  const overpass=await readFile(resolve(root,'tests/fixtures/hyper/water-tower-overpass.json'),'utf8'),cors={'access-control-allow-origin':'*'};
+  await hyper.route('https://overpass-api.de/**',r=>r.fulfill({status:200,contentType:'application/json',headers:cors,body:overpass}));
+  await hyper.route(/datacatalog|panoramax|wikidata|cityofnewyork/,r=>{const url=r.request().url();return r.fulfill({status:200,contentType:'application/json',headers:cors,body:url.includes('panoramax')?'{"features":[]}':url.includes('wikidata')?'{"entities":{}}':'[]'});});
+  await hyper.goto(`${origin}/blocks.html?qa=1&base=/fixtures/region/&region=0,0&chunk=2,2&radius=1&view=iso&w=640&h=480&frame=chicago&hyper=32,33`);
+  await hyper.waitForFunction(()=>window.__earthcraftHyper&&window.__earthcraftHyper.status!=='building',null,{timeout:60000});
+  const built=await hyper.evaluate(()=>window.__earthcraftHyper);
+  assert.equal(built.status,'done',JSON.stringify(built));assert.ok(built.report.edits>500,'the tower is rebuilt');
+  await hyper.goto(`${origin}/blocks.html?base=/fixtures/region/&region=0,0&chunk=2,2&radius=1&frame=chicago&hyper=32,33`);
+  await hyper.waitForFunction(()=>window.__earthcraftHyper?.status==='done',null,{timeout:60000});
+  await hyper.locator('#panel-toggle').click();await expect(hyper.locator('#hyper-panel')).toBeVisible();
+  await expect(hyper.locator('#hyper-toggle')).toHaveAttribute('aria-pressed','true');
+  await expect(hyper.locator('#hyper-credit')).toContainText('OpenStreetMap');
+  await hyperContext.close();
+  console.log('Hyper building passed');
 
   const noWebGL=await browser.newPage();
   await noWebGL.addInitScript(()=>{const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(type,...args){return String(type).startsWith('webgl')?null:original.call(this,type,...args);};});
