@@ -62,6 +62,26 @@ class AwsTerrainTests(unittest.TestCase):
         self.assertLess(count,64*64)
         np.testing.assert_allclose(smooth,nearest,atol=1e-6)                               # cliff stays a cliff
 
+    def test_coarser_zoom_fill_interpolates_at_its_own_zoom(self):
+        # Zoom 15 has no data here (all-zero tiles); zoom 13 does. Cells filled from zoom 13 must be
+        # interpolated between zoom-13 pixel centres, not left nearest because zoom-15 corners are blank.
+        import tempfile
+        lon,lat=-87.62,41.88
+        meta=chart(lon,lat,64);lons,lats=geographic_centres(meta)
+        px,py=tile_pixels(lons,lats,13)
+        ramp=lambda x,y:0.5*(x-px.min())+0*y                    # a gentle slope, 0.5 m per zoom-13 pixel
+        blank=lambda x,y:np.full(np.broadcast(x,y).shape,-32768.0)
+        with tempfile.TemporaryDirectory() as d:
+            coarse=self._tiles(d,ramp);empty=self._tiles(d,blank)
+            fetch=lambda cache,zoom,x,y:(coarse if zoom==13 else empty)(cache,zoom,x,y)
+            with mock.patch.object(aws_terrain,'fetch_tile',fetch):
+                nearest=ramp(px,py).astype(float)
+                zooms=np.full(nearest.shape,13)
+                smooth,count=aws_terrain.bilinear(lons,lats,nearest,Path(d),[],zooms=zooms)
+                self.assertEqual(count,64*64)
+                self.assertLessEqual(np.abs(smooth-nearest).max(),1.0)
+                self.assertGreater(len(np.unique(smooth[0])),len(np.unique(nearest[0])))
+
     def test_gate_rejects_terraced_atlas_terrain(self):
         aws_terrain.check_interpolated({'elevation_interpolated_cells':64*64},64)
         for cells in (None,0,64*64//2-1):
