@@ -143,6 +143,9 @@ class FakeHub:
         meta = self.repos[repo]
         return {'sha': meta['sha'], 'private': meta['private'], 'id': repo}
 
+    def exists(self, repo):
+        return repo in self.repos
+
     def list_files(self, repo, revision=None, prefixes=None):
         files = self.repos[repo]['files']
         return {p: self.remote(p, d) for p, d in files.items()
@@ -671,10 +674,12 @@ class CliTests(unittest.TestCase):
             (src / 'skip.log').write_text('x')
             hub = FakeHub()
             hub.add_repo(REPO, {})
+            hub.add_repo(hs.CURRENT_WRITE_REPO, {})
             ctx = make_ctx(Path(tmp) / 'scratch', hub)
             result = hs.push_files(ctx, src, 'archive/mini-worker-20260929', exclude=['*.log'])
             self.assertEqual(result['files'], 1)
-            self.assertEqual(hub.repos[REPO]['files'], {'archive/mini-worker-20260929/a/one.json': b'{}'})
+            self.assertEqual(hub.repos[hs.CURRENT_WRITE_REPO]['files'],
+                             {'archive/mini-worker-20260929/a/one.json': b'{}'})
             self.assertTrue((src / 'a' / 'one.json').exists())
 
 

@@ -29,6 +29,7 @@ Last full check: 2026-12-23.
 | --- | --- |
 | Tile numbers restart on every page: `13_10` exists in every city. | [#285](https://github.com/EricSpencer00/earthcraft/issues/285) |
 | Every reader looks for a file in shard 3, then 2, then the first. No index says where a tile is. | [#157](https://github.com/EricSpencer00/earthcraft/issues/157) |
+| Normal Earthcraft writers are pinned to the existing current shard 5; a full or missing target fails closed instead of opening another shard. | source policy in `scripts/hf_store.py`; readers still probe existing shards newest-to-oldest |
 | Two page ledgers, `ledger.json` and `breadth-ledger.json`, with 95 pages in both. The map merges them. | [#289](https://github.com/EricSpencer00/earthcraft/issues/289) |
 | 6 of 331 pages marked complete miss one tile: b0433/c1269, b0451/c0833, b0737/c1629, b0883/c0548, b0884/c0549, b0958/c0761. | [#289](https://github.com/EricSpencer00/earthcraft/issues/289) |
 | The map calls a basic page `Detailed` when its versions are current. | [#290](https://github.com/EricSpencer00/earthcraft/issues/290) |

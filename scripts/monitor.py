@@ -84,7 +84,7 @@ def fetch_url(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[Optio
 HF_DATASET = "EricSpencer00/earthcraft"
 HF_API = f"https://huggingface.co/api/datasets/{HF_DATASET}"
 HF_RESOLVE = f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main"
-SHARD_SUFFIX = "-shard-"  # hf_store.py opens <dataset>-shard-2, -3, ... when one reaches 1,000,000 files
+SHARD_SUFFIX = "-shard-"  # existing continuation repos; normal Earthcraft writers target shard 5
 TILE_DIR_RE = re.compile(rf"(?:{re.escape(layers.EARTH)}/b\d+/c\d+|{re.escape(layers.CHICAGO)})/-?\d+_-?\d+")
 
 

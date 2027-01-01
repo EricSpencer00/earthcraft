@@ -18,6 +18,7 @@ class PushBatchTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.hub = FakeHub()
         self.hub.add_repo(REPO, {})
+        self.hub.add_repo(hs.CURRENT_WRITE_REPO, {})
         self.ctx = make_ctx(self.root / 'scratch', self.hub, batch_files=2)
 
     def tearDown(self):

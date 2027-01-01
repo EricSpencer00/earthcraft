@@ -37,8 +37,10 @@ class FakeOpener:
     def __call__(self, request, timeout=None):
         url = urllib.parse.urlsplit(request.full_url)
         self.requests.append(request.full_url)
-        files = self.hub.repos[self.repo]['files']
-        api = f'/api/datasets/{self.repo}/'
+        repo = next((candidate for candidate in self.hub.repos
+                     if f'/datasets/{candidate}/' in url.path), self.repo)
+        files = self.hub.repos[repo]['files']
+        api = f'/api/datasets/{repo}/'
         if url.path.startswith(api + 'revision/'):
             info = {'sha': self.hub.repos[self.repo]['sha']}
             if ('expand[]', 'sha') not in urllib.parse.parse_qsl(url.query):
@@ -56,7 +58,7 @@ class FakeOpener:
                         item['lfs'] = {'oid': remote.sha256, 'size': remote.size}
                     items.append(item)
             return _Response(json.dumps(items).encode())
-        prefix = f'/datasets/{self.repo}/resolve/'
+        prefix = f'/datasets/{repo}/resolve/'
         if url.path.startswith(prefix):
             path = urllib.parse.unquote(url.path[len(prefix):].split('/', 1)[1])
             if path in files:

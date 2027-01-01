@@ -17,11 +17,14 @@ is respected), recorded in a small resumable JSON ledger, and verified on the
 Hub (size plus LFS/Xet SHA-256, or git blob id) before any scratch copy is
 deleted. Nothing on the Hub is ever deleted by this tool.
 
-Hugging Face caps a repository at 1,000,000 files. push-files and push-batch
-therefore write to the newest shard of --repo (<repo>-shard-2, -shard-3, ...)
-and open the next shard by themselves when the Hub refuses a commit as over
-that limit (--no-shards turns this off). DatasetReader finds a path in
-whichever shard holds it, newest first.
+The public Hub has historically refused some repository commits after they
+reported 1,000,000 files (this was observed for Earthcraft). Earthcraft's normal
+push-files and push-batch writes use the existing current shard (shard 5) and
+fail closed if that repository is full; they never create or roll into another
+Earthcraft shard. The base repository name remains the reader and ledger
+argument, and is resolved to shard 5 only at this write boundary. Unrelated
+repositories retain the legacy newest-shard rollover behavior. DatasetReader
+still finds a path in whichever existing shard holds it, newest first.
 
   hf_store.py --scratch DIR [--cap 3G] [--min-free 50G] push-files --src DIR --dest PREFIX
   hf_store.py --scratch DIR push-world --save SAVE [--only-changed] [--dry-run]
@@ -517,16 +520,18 @@ class Retry:
 # --------------------------------------------------------------------------
 # Shards
 #
-# Hugging Face caps one repository at 1,000,000 files. EricSpencer00/earthcraft reached it on
-# 2026-12-09 and every upload failed with HTTP 422. A full dataset now rolls over by itself: writers
-# commit to the newest shard (<base>-shard-2, -shard-3, ...) and open the next one when the Hub
-# refuses a commit as over the limit; readers look for a path in the newest shard first, then older
-# ones, so every published file stays where it is and stays readable.
+# The Hub reported a 1,000,000-file refusal for EricSpencer00/earthcraft on
+# 2026-12-09 and every upload failed with HTTP 422. Existing generic repository callers retain the
+# historical newest-shard rollover; normal Earthcraft writers are pinned to the existing current
+# shard 5 and fail closed on a full target. Readers look for a path in the newest existing shard
+# first, then older ones, so every published file stays where it is and stays readable.
 
 SHARD_SUFFIX = '-shard-'
 SHARD_MAX = 99
 SHARD_CARD_SCHEMA = 'earthcraft.dataset-shard.v1'
 REPO_FULL = re.compile(r'over the limit of [\d,]+ files', re.I)
+CURRENT_WRITE_SHARD = 5
+CURRENT_WRITE_REPO = f'{DEFAULT_REPO}{SHARD_SUFFIX}{CURRENT_WRITE_SHARD}'
 
 
 def shard_repo(base, number):
@@ -556,10 +561,28 @@ def discover_shards(base, exists):
 
 
 def repo_full(error):
-    """True when the Hub refused a commit because the repository is at its file-count limit."""
+    """True when the Hub reported a repository file-count refusal for a commit."""
     response = getattr(error, 'response', None)
     text = f'{error} {getattr(response, "text", "") or ""}'
     return bool(REPO_FULL.search(text))
+
+
+class FixedWriteTargetError(RuntimeError):
+    """A normal Earthcraft write cannot change its explicitly fixed target."""
+
+
+def fixed_write_repo(repo):
+    """Return the fixed Earthcraft write target, or None for an unrelated repository.
+
+    The base dataset is intentionally accepted as an alias because all existing
+    callers use it as their destination. Any other Earthcraft shard is rejected
+    instead of silently accepting a stale or future writer configuration.
+    """
+    if repo in (DEFAULT_REPO, CURRENT_WRITE_REPO):
+        return CURRENT_WRITE_REPO
+    if repo.startswith(DEFAULT_REPO + SHARD_SUFFIX):
+        raise FixedWriteTargetError(f'Unexpected Earthcraft write target {repo}; expected {CURRENT_WRITE_REPO}')
+    return None
 
 
 # The Hub appends one .gitattributes line per LFS file whose name no rule covers, and refuses every commit
@@ -604,7 +627,7 @@ tags:
 # Earthcraft, shard {number}
 
 This dataset continues [{base}](https://huggingface.co/datasets/{base}) after the
-datasets before it reached Hugging Face's limit of 1,000,000 files per repository.
+Hub refused a commit to the dataset at its observed 1,000,000-file threshold.
 It uses the same paths and file formats. Look for a path in the newest shard
 first, then in the older ones (`{base}{SHARD_SUFFIX}N`, down to `{base}`
 itself): the newest copy of a file is in the newest shard that has it.
@@ -1561,7 +1584,7 @@ class Context:
     log_name: str | None = None
     echo: bool = True
     events: list = field(default_factory=list)
-    shards: bool = False  # write to the newest shard of `repo` and roll to a new one when it is full
+    shards: bool = False  # enable shard selection for this operation; Earthcraft uploads pin shard 5
     _shards: list | None = field(default=None, repr=False)
 
     def log(self, **event):
@@ -1576,11 +1599,14 @@ class Context:
             except DiskGuardError:
                 pass
 
-    def committer(self, ledger, label, on_flushed=None):
-        return BatchCommitter(self.hub, self.write_repo(), ledger, self.guard, retry=self.retry, log=self.log,
+    def committer(self, ledger, label, on_flushed=None, *, use_shards=None):
+        use_shards = self.shards if use_shards is None else bool(use_shards)
+        fixed = fixed_write_repo(self.repo) if use_shards else None
+        on_full = self._fixed_write_full if fixed else self.next_shard if use_shards else None
+        return BatchCommitter(self.hub, self.write_repo(use_shards), ledger, self.guard, retry=self.retry, log=self.log,
                               max_bytes=self.batch_bytes, max_files=self.batch_files, label=label,
                               expand=self.expand, on_flushed=on_flushed,
-                              on_full=self.next_shard if self.shards else None,
+                              on_full=on_full,
                               on_attributes=self.compact_attributes)
 
     def compact_attributes(self, repo):
@@ -1617,16 +1643,33 @@ class Context:
     def _exists(self, repo):
         return self.retry.call(lambda: self.hub.exists(repo), what='repo_exists')
 
-    def write_repo(self):
-        """Where new files go: the newest shard of `repo` when shards are on, else `repo` itself."""
-        if not self.shards:
+    def write_repo(self, use_shards=None):
+        """Return the operation's write target without changing the reader's repo argument."""
+        use_shards = self.shards if use_shards is None else bool(use_shards)
+        if not use_shards:
             return self.repo
+        fixed = fixed_write_repo(self.repo)
+        if fixed:
+            if self._shards is None:
+                if not self._exists(fixed):
+                    raise FixedWriteTargetError(f'Current Earthcraft write target {fixed} does not exist; '
+                                                'refusing to create or roll over a shard')
+                self._shards = [fixed]
+            return fixed
         if self._shards is None:
             self._shards = discover_shards(self.repo, self._exists)
         return self._shards[-1]
 
+    @staticmethod
+    def _fixed_write_full(full):
+        raise FixedWriteTargetError(f'Current Earthcraft write target {full} is full; automatic shard creation '
+                                    'and rollover are disabled')
+
     def next_shard(self, full):
         """Open (or join) the shard after `full`; returns its name. Nothing is moved or deleted."""
+        if fixed_write_repo(self.repo) is not None:
+            raise FixedWriteTargetError(f'Automatic shard creation is disabled for Earthcraft; '
+                                        f'normal writes stay on {CURRENT_WRITE_REPO}')
         number = shard_number(self.repo, full) + 1
         if number > SHARD_MAX:
             raise RuntimeError(f'{full} is full and no shard is left after it')
@@ -1679,10 +1722,11 @@ def push_files(ctx, src, dest, include=(), exclude=()):
     src = Path(src).resolve()
     dest = dest.strip('/')
     safe_repo_path(dest)
+    fixed = fixed_write_repo(ctx.repo)
     ctx.check_destination()
     ledger = Ledger(ctx.guard, 'files-' + hashlib.sha256((str(src) + '|' + dest).encode()).hexdigest()[:12],
                     ctx.repo)
-    committer = ctx.committer(ledger, f'Archive {dest}')
+    committer = ctx.committer(ledger, f'Archive {dest}', use_shards=ctx.shards or fixed is not None)
     count = 0
     for directory, directories, files in os.walk(src, followlinks=False):
         directories.sort()
@@ -1727,13 +1771,16 @@ def push_batch(ctx, items, label, create_pr=False, revision=None):
         if entry['path'] in seen:
             raise ValueError(f'Duplicate path in batch: {entry["path"]}')
         seen.add(entry['path'])
+    normal_write = not create_pr and not revision
+    fixed = fixed_write_repo(ctx.repo) if normal_write else None
     if create_pr or revision:  # a contributor proposes files to someone else's dataset; the owner reviews and merges
         ctx.retry.call(lambda: ctx.hub.info(ctx.repo), what='repo_info')
     else:
         ctx.check_destination()
     key = hashlib.sha256(canonical_json(sorted((e['path'], e['sha256']) for e in items))).hexdigest()[:16]
     ledger = Ledger(ctx.guard, 'batch-' + key, ctx.repo)
-    committer = ctx.committer(ledger, label)
+    use_shards = normal_write and (ctx.shards or fixed is not None)
+    committer = ctx.committer(ledger, label, use_shards=use_shards)
     committer.create_pr = bool(create_pr) and not revision
     if revision:  # extend an open pull request (refs/pr/N) instead of opening another
         committer.revision = revision
@@ -1777,7 +1824,17 @@ class StoreClient:
 
     def push(self, items, label):
         if self.ctx is not None:
-            return push_batch(self.ctx, items, label, create_pr=self.create_pr)
+            # Tests and embedded callers may provide a Context directly. Keep
+            # the same normal-upload policy as the subprocess CLI, but do not
+            # alter a caller's context after this operation or affect PRs.
+            fixed = not self.create_pr and fixed_write_repo(self.ctx.repo) is not None
+            previous = self.ctx.shards
+            if fixed:
+                self.ctx.shards = True
+            try:
+                return push_batch(self.ctx, items, label, create_pr=self.create_pr)
+            finally:
+                self.ctx.shards = previous
         scratch = Path(self.scratch)
         scratch.mkdir(parents=True, exist_ok=True)
         manifest = scratch / f'batch-{os.getpid()}-{time.time_ns()}.json'
@@ -2225,7 +2282,8 @@ def build_parser():
     parser.add_argument('--no-expand', action='store_true', help='verify without expand=True')
     parser.add_argument('--log', default=None, help='JSON-lines log file name inside --scratch')
     parser.add_argument('--no-shards', action='store_true',
-                        help='push-files/push-batch: write to --repo itself, never to or into a new shard')
+                        help='push-files/push-batch: disable shard selection for unrelated repositories; '
+                             'normal Earthcraft writes remain fixed to shard 5')
     sub = parser.add_subparsers(dest='command', required=True)
     files = sub.add_parser('push-files', help='archive existing files as-is')
     files.add_argument('--src', type=Path, required=True)
@@ -2264,9 +2322,16 @@ def main(argv=None, hub_factory=Hub):
     hub = None if dry else hub_factory()
     ctx = Context(args.repo, guard, hub, None, args.batch_bytes, args.batch_files, not args.no_expand, args.log)
     ctx.retry = Retry(attempts=args.attempts, log=ctx.log)
-    # Uploads to main roll over to the newest shard; pull requests and the save/migration tools stay on --repo.
+    # Normal uploads may select a shard; the Earthcraft write boundary resolves
+    # the base alias to the existing current shard and never rolls over.
     ctx.shards = (args.command in ('push-files', 'push-batch') and not args.no_shards
                   and not getattr(args, 'create_pr', False))
+    if (args.command == 'push-files' or
+            (args.command == 'push-batch' and not getattr(args, 'create_pr', False))):
+        # --no-shards is retained for unrelated repositories. It must not
+        # silently send a normal Earthcraft upload to the base or a stale shard.
+        if fixed_write_repo(args.repo) is not None:
+            ctx.shards = True
     started = time.monotonic()
     with (guard.watch() if not dry else _null()):
         if args.command == 'push-files':

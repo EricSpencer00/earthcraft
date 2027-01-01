@@ -39,11 +39,13 @@ Use free, keyless open data only. Tiles are built on the owner's local machine a
   create other saves, playtest profiles, or `worlds/` copies. Never write to the save while Minecraft
   holds `session.lock`.
 - **One dataset, in shards:** [`EricSpencer00/earthcraft`](https://huggingface.co/datasets/EricSpencer00/earthcraft)
-  on Hugging Face is the only durable store for generated data. Hugging Face caps a repository at
-  1,000,000 files, so `scripts/hf_store.py` continues it in numbered shards
-  (`EricSpencer00/earthcraft-shard-2`, `-shard-3`, ...): uploads go to the newest shard, and when the
-  Hub refuses a commit as over the limit, hf_store opens the next shard by itself and carries on.
-  Readers find a path in the newest shard that has it ([docs/DATASET.md](docs/DATASET.md#shards)).
+  on Hugging Face is the only durable store for generated data. The public Hub has historically
+  refused some repository commits after reporting 1,000,000 files; Earthcraft observed that refusal,
+  so the published dataset continues in numbered shards
+  (`EricSpencer00/earthcraft-shard-2`, `-shard-3`, ...). Normal Earthcraft uploads are pinned to the
+  existing current shard 5 and fail closed on a full or missing target; they never create or roll into
+  another shard. Readers find a path in the newest existing shard that has it
+  ([docs/DATASET.md](docs/DATASET.md#shards)).
   Do not create any other datasets, and never create a shard by hand.
 
 ## Ledger
