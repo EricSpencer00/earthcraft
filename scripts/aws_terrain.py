@@ -125,12 +125,28 @@ def tile_continuous(lon,lat,zoom=15):
     return ((lon+180)/360*count-0.5,(1-np.arcsinh(np.tan(np.deg2rad(lat)))/np.pi)/2*count-0.5)
 
 
-def bilinear(lons,lats,nearest,cache,assets,zoom=15):
+def bilinear(lons,lats,nearest,cache,assets,zoom=15,zooms=None):
     """Interpolate Terrarium between pixel centres so ~4 m source pixels stop showing as terraces.
 
     Interpolation is used only where the four corner pixels are valid and within SMOOTH_STEP_M of
     each other; everywhere else the nearest pixel stands, so a corrupt pixel never bleeds into its
-    neighbours."""
+    neighbours.
+
+    `zooms`, when given, is the zoom each value was read at. A value filled from a coarser zoom is
+    interpolated between that zoom's pixel centres: its zoom-15 corners hold no data, so reading them
+    would leave every such cell nearest and reject the tile."""
+    if zooms is None:
+        return _bilinear_at(lons,lats,nearest,cache,assets,zoom)
+    zooms=np.asarray(zooms);lons,lats,nearest=np.asarray(lons),np.asarray(lats),np.asarray(nearest,dtype=float)
+    out=np.array(nearest,dtype=float);count=0
+    for z in np.unique(zooms):
+        chosen=zooms==z
+        values,n=_bilinear_at(lons[chosen],lats[chosen],nearest[chosen],cache,assets,int(z))
+        out[chosen]=values;count+=n
+    return out,count
+
+
+def _bilinear_at(lons,lats,nearest,cache,assets,zoom):
     fx,fy=tile_continuous(lons,lats,zoom)
     count=256*2**zoom
     x0,y0=np.floor(fx).astype(np.int64),np.floor(fy).astype(np.int64)
@@ -185,7 +201,7 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=(
         assets.append({**record,'cache_path':str(path.resolve())})
     # Optional (atlas): a zoom-15 pixel with no data takes the same place's pixel at a coarser zoom,
     # which is also an observation. Without fallback zooms (Chicago) missing data still fails.
-    filled=0
+    filled=0;source_zoom=np.full((size,size),15)  # the zoom each cell's elevation was read at
     for zoom in fallback_zooms:
         missing=~np.isfinite(elevation)|(elevation<=-32768)
         if not missing.any():break
@@ -199,11 +215,12 @@ def prepare(lon,lat,size,destination,cache=None,chart_meta=None,fallback_zooms=(
             assets.append({**record,'cache_path':str(path.resolve())})
         good=np.isfinite(values)&(values>-32768)
         patch=elevation[missing];patch[good]=values[good];elevation[missing]=patch;filled+=int(good.sum())
+        zoned=source_zoom[missing];zoned[good]=zoom;source_zoom[missing]=zoned
     if not np.isfinite(elevation).all() or (elevation<=-32768).any():
         raise ValueError('Missing terrain observations; refusing invented fill')
     smoothed=0
     if fallback_zooms:  # atlas pages: interpolate instead of nearest; Chicago keeps nearest
-        elevation,smoothed=bilinear(lons,lats,elevation,cache,assets)
+        elevation,smoothed=bilinear(lons,lats,elevation,cache,assets,zooms=source_zoom)
     destination.mkdir(parents=True)
     raster=destination/'elevation.tif'
     with rasterio.open(raster,'w',driver='GTiff',width=size,height=size,count=1,dtype='float32',

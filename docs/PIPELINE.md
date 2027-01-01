@@ -114,7 +114,8 @@ is unchanged and still refuses missing data.
 
 Terrain sampling: Terrarium zoom 15 is interpolated bilinearly between pixel centres where the four corners agree
 within 50 m, so ~4 m source pixels do not show as terraces on the 1 m grid. Cliffs and corrupt pixels stay nearest.
-A tile under 50% interpolated is rejected.
+A cell filled from a coarser zoom is interpolated between that zoom's pixel centres under the same rule, because its
+zoom-15 corners hold no data. A tile under 50% interpolated is rejected.
 
 Terrain source: the planner's tile elevations (`atlas_page.sample_tiles`) and each tile's heights
 (`regional_generate.make_source`, used by the runner and `browser_build.py`) read terrain through one
