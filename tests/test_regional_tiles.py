@@ -136,6 +136,9 @@ class LifecycleTests(unittest.TestCase):
         self.frame.write_text(json.dumps(FRAME))
         self.hub = FakeHub()
         self.hub.add_repo(REPO, {'README.md': b'card'})
+        for number in range(2, hs.CURRENT_WRITE_SHARD):
+            self.hub.add_repo(hs.shard_repo(REPO, number), {})
+        self.hub.add_repo(hs.CURRENT_WRITE_REPO, {'README.md': b'current'})
         self.ctx = make_ctx(self.root / 'hf', self.hub)
         self.store = hs.StoreClient(ctx=self.ctx)
         write_templates(self.control / 'templates')
@@ -164,7 +167,7 @@ class LifecycleTests(unittest.TestCase):
         with patch('regional_generate.generate_tile', self.fake_generate):
             code = rg.Worker(self.args(), reader=reader_for(self.hub), store=self.store).run()
         self.assertEqual(code, 0)
-        files = self.hub.repos[REPO]['files']
+        files = self.hub.repos[hs.CURRENT_WRITE_REPO]['files']
         for tile in ('0_0', '1_0'):
             rx = tile.split('_')[0]
             self.assertIn(f'{PAGE}/{tile}/region/r.{rx}.0.mcp', files)
@@ -247,7 +250,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((states[0], states[1], states[2]), ('failed', 'pending', 'pending'))
         receipt = json.loads(next((self.control / 'failures').iterdir()).read_text())
         self.assertEqual(receipt['error_type'], 'CacheCapacityError')
-        self.assertIn(f'{PAGE}/1_0/tile.json', self.hub.repos[REPO]['files'])
+        self.assertIn(f'{PAGE}/1_0/tile.json', self.hub.repos[hs.CURRENT_WRITE_REPO]['files'])
 
 
 class JournalTileClaimTests(unittest.TestCase):

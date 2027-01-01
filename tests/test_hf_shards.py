@@ -15,6 +15,9 @@ from regional_fixtures import FakeHub, FakeOpener, REPO, make_ctx  # noqa: E402
 
 SHARD2 = f'{REPO}-shard-2'
 SHARD3 = f'{REPO}-shard-3'
+GENERIC_REPO = 'EricSpencer00/earthcraft-test'
+GENERIC_SHARD2 = f'{GENERIC_REPO}-shard-2'
+GENERIC_SHARD3 = f'{GENERIC_REPO}-shard-3'
 
 
 class FullError(Exception):
@@ -72,8 +75,9 @@ class WriterTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.hub = ShardHub(limit=4)
-        self.hub.add_repo(REPO, {f'old/{i}.txt': b'x' for i in range(3)})
+        self.hub.add_repo(GENERIC_REPO, {f'old/{i}.txt': b'x' for i in range(3)})
         self.ctx = make_ctx(self.root / 'scratch', self.hub, batch_files=2)
+        self.ctx.repo = GENERIC_REPO
         self.ctx.shards = True
 
     def tearDown(self):
@@ -93,55 +97,56 @@ class WriterTests(unittest.TestCase):
     def test_a_full_dataset_rolls_over_to_a_new_public_shard(self):
         items = self.items(3)
         result = hs.push_batch(self.ctx, items, 'Generate tiles/v2: 3 tile(s)')
-        self.assertEqual(result['repo'], SHARD2)
-        self.assertEqual(self.hub.created, [(SHARD2, False)], 'same visibility as the dataset')
-        shard = self.hub.repos[SHARD2]['files']
+        self.assertEqual(result['repo'], GENERIC_SHARD2)
+        self.assertEqual(self.hub.created, [(GENERIC_SHARD2, False)], 'same visibility as the dataset')
+        shard = self.hub.repos[GENERIC_SHARD2]['files']
         self.assertIn('README.md', shard)
         self.assertIn('*.mcp filter=lfs', shard['.gitattributes'].decode(), 'a new shard starts with the LFS rules')
         card = shard['README.md'].decode()
-        self.assertIn(f'continues [{REPO}]', card)
+        self.assertIn(f'continues [{GENERIC_REPO}]', card)
         self.assertIn('ODbL', card)
         for item in items:
             self.assertIn(item['path'], shard)
-            self.assertNotIn(item['path'], self.hub.repos[REPO]['files'])
-        self.assertEqual(len(self.hub.repos[REPO]['files']), 3, 'nothing written to or deleted from the full dataset')
+            self.assertNotIn(item['path'], self.hub.repos[GENERIC_REPO]['files'])
+        self.assertEqual(len(self.hub.repos[GENERIC_REPO]['files']), 3,
+                         'nothing written to or deleted from the full dataset')
         rolled = [e for e in self.ctx.events if e.get('event') == 'shard_rolled']
-        self.assertEqual(rolled[0]['full'], REPO)
-        self.assertEqual(rolled[0]['repo'], SHARD2)
+        self.assertEqual(rolled[0]['full'], GENERIC_REPO)
+        self.assertEqual(rolled[0]['repo'], GENERIC_SHARD2)
         self.assertTrue(any(e.get('event') == 'shard_created' for e in self.ctx.events))
 
     def test_writes_go_to_the_newest_existing_shard(self):
-        self.hub.add_repo(SHARD2, {'README.md': b'card'})
+        self.hub.add_repo(GENERIC_SHARD2, {'README.md': b'card'})
         result = hs.push_batch(self.ctx, self.items(1), 'Generate tiles/v2: 1 tile(s)')
-        self.assertEqual(result['repo'], SHARD2)
+        self.assertEqual(result['repo'], GENERIC_SHARD2)
         self.assertEqual(self.hub.created, [])
 
     def test_a_full_shard_opens_the_next_one(self):
-        self.hub.add_repo(SHARD2, {f's/{i}': b'y' for i in range(4)})
+        self.hub.add_repo(GENERIC_SHARD2, {f's/{i}': b'y' for i in range(4)})
         result = hs.push_batch(self.ctx, self.items(1), 'x')
-        self.assertEqual(result['repo'], SHARD3)
-        self.assertEqual([repo for repo, _ in self.hub.created], [SHARD3])
+        self.assertEqual(result['repo'], GENERIC_SHARD3)
+        self.assertEqual([repo for repo, _ in self.hub.created], [GENERIC_SHARD3])
 
     def test_push_files_rolls_over_too(self):
         src = self.root / 'ledger'
         src.mkdir()
         (src / 'ledger.json').write_text('{}')
         (src / 'plan.json').write_text('{}')
-        self.hub.add_repo(REPO, {f'old/{i}.txt': b'x' for i in range(4)})
+        self.hub.add_repo(GENERIC_REPO, {f'old/{i}.txt': b'x' for i in range(4)})
         result = hs.push_files(self.ctx, src, 'tiles/atlas/v3/ec1')
-        self.assertEqual(result['repo'], SHARD2)
-        self.assertIn('tiles/atlas/v3/ec1/ledger.json', self.hub.repos[SHARD2]['files'])
+        self.assertEqual(result['repo'], GENERIC_SHARD2)
+        self.assertIn('tiles/atlas/v3/ec1/ledger.json', self.hub.repos[GENERIC_SHARD2]['files'])
 
     def test_without_shards_a_full_dataset_still_fails(self):
         self.ctx.shards = False
         with self.assertRaises(FullError):
             hs.push_batch(self.ctx, self.items(3), 'x')
-        self.assertNotIn(SHARD2, self.hub.repos)
+        self.assertNotIn(GENERIC_SHARD2, self.hub.repos)
 
     def test_pull_requests_never_roll_over(self):
         with self.assertRaises(FullError):
             hs.push_batch(self.ctx, self.items(3), 'x', create_pr=True)
-        self.assertNotIn(SHARD2, self.hub.repos)
+        self.assertNotIn(GENERIC_SHARD2, self.hub.repos)
 
     def test_the_cli_turns_shards_on_for_uploads_only(self):
         manifest = self.root / 'batch.json'
@@ -149,9 +154,93 @@ class WriterTests(unittest.TestCase):
         scratch = self.root / 'cli-scratch'
         with mock.patch.dict('os.environ', {}, clear=False), mock.patch('builtins.print'):
             code = hs.main(['--scratch', str(scratch), '--min-free', '0', '--attempts', '1',
-                            'push-batch', '--manifest', str(manifest)], hub_factory=lambda: self.hub)
+                            '--repo', GENERIC_REPO, 'push-batch', '--manifest', str(manifest)],
+                           hub_factory=lambda: self.hub)
         self.assertEqual(code, 0)
-        self.assertEqual(len([p for p in self.hub.repos[SHARD2]['files'] if p.endswith('tile.json')]), 3)
+        self.assertEqual(len([p for p in self.hub.repos[GENERIC_SHARD2]['files'] if p.endswith('tile.json')]), 3)
+
+
+class FixedWriterTests(unittest.TestCase):
+    """Earthcraft's normal write boundary is fixed to the already-existing shard 5."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.hub = ShardHub(limit=20)
+        self.hub.add_repo(REPO, {'README.md': b'base'})
+        self.hub.add_repo(hs.CURRENT_WRITE_REPO, {'README.md': b'current'})
+        self.ctx = make_ctx(self.root / 'scratch', self.hub, batch_files=2)
+        self.ctx.shards = False
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def item(self, name='one'):
+        local = self.root / f'{name}.bin'
+        local.write_bytes(b'\0' + name.encode())
+        digest = hs.hash_file(local)
+        return {'path': f'tiles/v2/{name}/tile.json', 'local': str(local),
+                'sha256': digest.sha256, 'bytes': digest.size}
+
+    def test_store_client_push_and_push_files_use_current_shard(self):
+        direct = self.item('direct')
+        result = hs.push_batch(self.ctx, [direct], 'Direct normal API')
+        self.assertEqual(result['repo'], hs.CURRENT_WRITE_REPO)
+        self.assertIn(direct['path'], self.hub.repos[hs.CURRENT_WRITE_REPO]['files'])
+        self.assertNotIn(direct['path'], self.hub.repos[REPO]['files'])
+        item = self.item()
+        result = hs.StoreClient(ctx=self.ctx).push([item], 'Generate one')
+        self.assertEqual(result['repo'], hs.CURRENT_WRITE_REPO)
+        self.assertIn(item['path'], self.hub.repos[hs.CURRENT_WRITE_REPO]['files'])
+        self.assertNotIn(item['path'], self.hub.repos[REPO]['files'])
+        source = self.root / 'archive'
+        source.mkdir()
+        (source / 'control.json').write_text('{}')
+        result = hs.push_files(self.ctx, source, 'control')
+        self.assertEqual(result['repo'], hs.CURRENT_WRITE_REPO)
+        self.assertIn('control/control.json', self.hub.repos[hs.CURRENT_WRITE_REPO]['files'])
+
+    def test_full_current_shard_fails_without_create_or_fallback(self):
+        self.hub.limit = 1
+        before = dict(self.hub.repos[hs.CURRENT_WRITE_REPO]['files'])
+        item = self.item()
+        with self.assertRaisesRegex(hs.FixedWriteTargetError, 'full.*automatic shard creation and rollover'):
+            hs.push_batch(self.ctx, [item], 'Generate one')
+        self.assertEqual(self.hub.created, [])
+        self.assertEqual(self.hub.repos[hs.CURRENT_WRITE_REPO]['files'], before)
+        self.assertNotIn(item['path'], self.hub.repos[REPO]['files'])
+        self.assertNotIn(hs.shard_repo(REPO, hs.CURRENT_WRITE_SHARD + 1), self.hub.repos)
+        self.assertTrue(Path(item['local']).exists())
+        ledger_dir = self.root / 'scratch' / 'ledger'
+        self.assertFalse(ledger_dir.exists() and any(ledger_dir.iterdir()), 'failed commit changed no ledger state')
+
+    def test_missing_or_stale_earthcraft_target_fails_closed(self):
+        self.hub.repos.pop(hs.CURRENT_WRITE_REPO)
+        with self.assertRaisesRegex(hs.FixedWriteTargetError, 'does not exist'):
+            hs.push_batch(self.ctx, [self.item()], 'Generate one')
+        self.hub.add_repo(f'{REPO}-shard-4', {'README.md': b'stale'})
+        self.ctx.repo = f'{REPO}-shard-4'
+        with self.assertRaisesRegex(hs.FixedWriteTargetError, 'expected ' + hs.CURRENT_WRITE_REPO):
+            hs.push_batch(self.ctx, [self.item('stale')], 'Generate stale')
+
+    def test_next_shard_refuses_earthcraft_before_any_hub_call(self):
+        class NoProviderHub:
+            def __init__(self):
+                self.calls = []
+
+            def __getattr__(self, name):
+                self.calls.append(name)
+                raise AssertionError(f'provider call was not allowed: {name}')
+
+        hub = NoProviderHub()
+        self.ctx.hub = hub
+        with self.assertRaisesRegex(hs.FixedWriteTargetError, 'Automatic shard creation is disabled'):
+            self.ctx.next_shard(REPO)
+        self.assertEqual(hub.calls, [])
+        self.ctx.repo = f'{REPO}-shard-4'
+        with self.assertRaisesRegex(hs.FixedWriteTargetError, 'expected ' + hs.CURRENT_WRITE_REPO):
+            self.ctx.next_shard(self.ctx.repo)
+        self.assertEqual(hub.calls, [])
 
 
 class MultiOpener:
@@ -258,13 +347,15 @@ class AttributesTests(unittest.TestCase):
             bloated = DEFAULT + ''.join(f'tiles/x/{i}/r.0.0.mcp filter=lfs diff=lfs merge=lfs -text\n'
                                         for i in range(50))
             hub.add_repo(REPO, {'.gitattributes': bloated.encode()})
+            hub.add_repo(hs.CURRENT_WRITE_REPO, {'.gitattributes': bloated.encode()})
             ctx = make_ctx(Path(tmp) / 'scratch', hub)
+            ctx.shards = True
             local = Path(tmp) / 'tile.json'
             local.write_text('{}')
             digest = hs.hash_file(local)
             hs.push_batch(ctx, [{'path': 'tiles/x/1/tile.json', 'local': str(local), 'sha256': digest.sha256,
                                  'bytes': digest.size}], 'x')
-            files = hub.repos[REPO]['files']
+            files = hub.repos[hs.CURRENT_WRITE_REPO]['files']
             self.assertIn('tiles/x/1/tile.json', files)
             self.assertEqual(files['.gitattributes'].decode(), hs.compact_gitattributes(DEFAULT))
             done = [e for e in ctx.events if e.get('event') == 'attributes_compacted']

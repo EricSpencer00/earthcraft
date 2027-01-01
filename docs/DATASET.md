@@ -21,12 +21,16 @@ Pin a commit when you read it, and read every other file at that same commit.
 
 ## Shards
 
-Hugging Face allows at most 1,000,000 files in one repository. The main dataset
-reached that on 2026-12-09, so it continues in numbered shards with the same
+The public Hub refused a commit to the main dataset after reporting 1,000,000
+files on 2026-12-09, so the dataset continues in numbered shards with the same
 layout: `EricSpencer00/earthcraft-shard-2`, then `-shard-3`, and so on.
-`scripts/hf_store.py` writes to the newest shard and opens the next one by
-itself when the Hub refuses a commit as over the limit. Nothing already
-published moves.
+Normal `scripts/hf_store.py` Earthcraft uploads use the existing current target
+`EricSpencer00/earthcraft-shard-5`. The base dataset name remains the common
+reader/writer argument, but the write boundary resolves it to shard 5 and
+fails closed if that target is full, missing, or an unexpected Earthcraft shard
+is configured. It does not create or roll into another shard. Nothing already
+published moves. Unrelated repositories retain the generic newest-shard
+behavior.
 
 A file lives in one shard only, except small files that are rewritten (such as
 `tiles/atlas/v3/ec1/ledger.json`), whose newest copy is in the newest shard. To

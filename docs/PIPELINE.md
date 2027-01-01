@@ -197,9 +197,9 @@ resumes from its journal on the next attempt, as it does on the next hourly run.
 - **Token.** Uploads need a Hugging Face write token. On a Mac or Linux host, export `HF_TOKEN`.
   In a Claude Code cloud session, save it as a network secret for host `huggingface.co` (not
   `*.huggingface.com`). The runner then sends the placeholder `proxy-injected`, and the proxy
-  supplies the real token. The token must also be allowed to create datasets in the owner's
-  account: when the dataset or its newest shard is full, the run opens the next shard
-  (`EricSpencer00/earthcraft-shard-N`, [DATASET.md](DATASET.md#shards)) and keeps publishing.
+  supplies the real token. The token must be allowed to write the existing current target,
+  `EricSpencer00/earthcraft-shard-5` ([DATASET.md](DATASET.md#shards)); normal writers fail closed
+  when that target is full or unavailable and do not create another shard.
 - **Cloud network hosts.** A cloud session needs these hosts allowed: `huggingface.co`,
   `cdn-lfs.hf.co`, `cas-bridge.xethub.hf.co`, `cas-server.xethub.hf.co`,
   `elevation-tiles-prod.s3.amazonaws.com`, `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`,

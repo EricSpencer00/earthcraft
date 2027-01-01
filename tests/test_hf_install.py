@@ -34,6 +34,9 @@ class InstallTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.hub = FakeHub()
         self.hub.add_repo(REPO, {'README.md': b'card'})
+        for number in range(2, hs.CURRENT_WRITE_SHARD):
+            self.hub.add_repo(hs.shard_repo(REPO, number), {})
+        self.hub.add_repo(hs.CURRENT_WRITE_REPO, {'README.md': b'current'})
         self.store = hs.StoreClient(ctx=make_ctx(self.root / 'hf', self.hub))
         self.save = self.root / 'save'
         (self.save / 'region').mkdir(parents=True)
@@ -78,7 +81,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertFalse(self.scratch.exists() and any(self.scratch.rglob('*')))
         self.assertEqual(self.reader.opener.requests, [], 'nothing was downloaded')
-        self.assertFalse(any(p.startswith('archive/') for p in self.hub.repos[REPO]['files']))
+        self.assertFalse(any(p.startswith('archive/') for p in self.hub.repos[hs.CURRENT_WRITE_REPO]['files']))
 
     def test_new_tile_is_added_backups_are_archived_and_scratch_returns_to_zero(self):
         package = self.publish('0_0')
@@ -88,7 +91,7 @@ class InstallTests(unittest.TestCase):
         quality = json.loads((self.save / 'regional-quality.json').read_text())['tiles']['512:0_0']
         self.assertEqual((quality['quality'], quality['added_chunks']), ('scan-roof', 1024))
         self.assertEqual(quality['source_receipt_sha256'], package.receipts['appearance']['sha256'])
-        files = self.hub.repos[REPO]['files']
+        files = self.hub.repos[hs.CURRENT_WRITE_REPO]['files']
         prefix = 'archive/install-backups/test-attempt/'
         archived = sorted(p for p in files if p.startswith(prefix))
         self.assertIn(prefix + '0_0/city-coverage.json.gz', archived)
@@ -112,7 +115,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(merged[0], scan[0])
         quality = json.loads((self.save / 'regional-quality.json').read_text())['tiles']['512:0_0']
         self.assertEqual((quality['upgraded_chunks'], quality['existing_or_edited_chunks_preserved']), (1023, 1))
-        backup = self.hub.repos[REPO]['files']['archive/install-backups/test-attempt/0_0/region/r.0.0.mca.gz']
+        backup = self.hub.repos[hs.CURRENT_WRITE_REPO]['files']['archive/install-backups/test-attempt/0_0/region/r.0.0.mca.gz']
         self.assertEqual(records(gzip.decompress(backup)), current)
 
     def test_lq_package_never_overwrites_existing_chunks(self):
