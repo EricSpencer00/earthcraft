@@ -10,9 +10,9 @@
   <link rel="preload" href="./assets/fonts/source-serif-4-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/libre-franklin-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css?v=build-16">
-  <link rel="stylesheet" href="./blocks.css?v=featured-1">
+  <link rel="stylesheet" href="./blocks.css?v=hyper-1">
   <script src="./blocks-boot.js?v=blocks-2"></script>
-  <script src="./chunk-viewer.mjs?v=part-3" type="module"></script>
+  <script src="./chunk-viewer.mjs?v=hyper-1" type="module"></script>
   <script src="./nav.mjs?v=nav-1" type="module"></script>
 </head>
 <body data-panel="closed" data-view="orbit">
@@ -29,6 +29,7 @@
     <div class="map-tools viewer-tools">
       <nav class="featured" aria-label="Featured places"><a href="./blocks.html">Loyola</a><a href="./blocks.html?base=https%3A%2F%2Fhuggingface.co%2Fdatasets%2FEricSpencer00%2Fearthcraft-shard-3%2Fresolve%2Fmain%2Ftiles%2Fatlas%2Fv3%2Fec1%2Fb0865%2Fc0309%2F24_7%2Fregion%2F&amp;layout=flat-auto&amp;area=12288%2C3584%2C512&amp;view=iso">San Francisco</a><a href="./blocks.html?chunk=2,2&amp;radius=3&amp;view=orbit">Water Tower</a></nav>
       <div class="layer-switch view-switch" role="group" aria-label="Camera"><button type="button" data-view="orbit" aria-pressed="true">Orbit</button><button type="button" data-view="iso" aria-pressed="false">Iso</button><button type="button" data-view="top" aria-pressed="false">Top</button><button type="button" data-view="street" aria-pressed="false">Street</button></div>
+      <button id="hyper-toggle" type="button" aria-pressed="false">Hyper</button>
     </div>
     <div class="map-bottom viewer-readout"><p id="viewer-status" role="status">Reading region headers…</p><p class="readout"><span id="readout-camera">—</span><span id="readout-block">Point at a block to name it</span></p></div>
     <p id="viewer-help" class="sr-only">Orbit: drag to turn, right-drag or Shift-drag to pan, scroll to zoom. Street: drag to look, W A S D or arrow keys to walk, Q and E to change height. Keys 1 to 4 switch camera; R resets.</p>
@@ -43,6 +44,7 @@
         <p class="record-note">North is up. Select a square to centre on that chunk.</p>
         <dl class="selection-details viewer-stats"><div><dt>Centre chunk</dt><dd id="stat-center">—</dd></div><div><dt>Region files</dt><dd id="stat-regions">—</dd></div><div><dt>Blocks drawn</dt><dd id="stat-blocks">—</dd></div><div><dt>Faces</dt><dd id="stat-faces">—</dd></div><div><dt>Range requests</dt><dd id="stat-requests">—</dd></div><div><dt>Transferred</dt><dd id="stat-bytes">—</dd></div></dl>
         <form id="floor-form" class="floor-form"><label for="floor-y">Cut away below Y</label><input id="floor-y" inputmode="numeric" pattern="-?[0-9]+" maxlength="5"><button type="submit">Apply</button></form>
+        <section id="hyper-panel" aria-labelledby="hyper-title" hidden><h2 id="hyper-title">Hyper building</h2><dl id="hyper-facts" class="selection-details"></dl><p id="hyper-credit" class="record-note"></p></section>
         <h2>Source</h2>
         <p id="source-note" class="record-note"></p>
         <p id="unknown-blocks" class="record-note" hidden></p>

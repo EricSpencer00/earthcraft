@@ -71,6 +71,8 @@ Viewer URL options:
 | `layout=flat` | Raw region files directly in that folder, as in `tiles/v2/<tile>/region/`. Default is the bucketed `world/region/` layout. |
 | `layout=flat-packed` | Packed `.mcp` regions (`scripts/region_pack.py`) in that folder, as new `tiles/v2` tiles publish them. |
 | `qa=1` | Canvas only, for screenshots (used by `scripts/qa_sample.mjs`). |
+| `frame` | `chicago` or an atlas page `bNNNN/cNNNN`, when `base` does not name one; Hyper needs it to place OpenStreetMap. |
+| `hyper=x,z;…` | Rebuild the buildings at these block positions (up to 8) at full detail: [HYPER_BUILDING.md](HYPER_BUILDING.md). The Hyper button writes it. |
 
 ## Module versions
 

@@ -6,6 +6,8 @@ on:
       - dashboard/**
       - tests/dashboard_browser.mjs
       - tests/blocks_browser.mjs
+      - tests/hyper_building.mjs
+      - tests/fixtures/hyper/**
       - tests/pipeline.mjs
       - tests/pipeline_browser.mjs
       - tests/anvil.mjs
@@ -32,6 +34,8 @@ on:
       - dashboard/**
       - tests/dashboard_browser.mjs
       - tests/blocks_browser.mjs
+      - tests/hyper_building.mjs
+      - tests/fixtures/hyper/**
       - tests/pipeline.mjs
       - tests/pipeline_browser.mjs
       - tests/anvil.mjs
@@ -92,6 +96,7 @@ jobs:
           node tests/frame.mjs
           node tests/view_cache.mjs
           node tests/dashboard_browser.mjs
+          node tests/hyper_building.mjs
           node tests/blocks_browser.mjs
           node tests/pipeline.mjs
           node tests/pipeline_browser.mjs

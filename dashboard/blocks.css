@@ -15,6 +15,9 @@ body[data-view='street'] #viewer { cursor: crosshair; }
 .featured a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 2px; color: var(--ink); font-size: 13px; text-decoration: none; }
 .featured a:hover { background: var(--surface); }
 .view-switch { margin-left: auto; }
+#hyper-toggle { margin-left: 6px; font-size: 13px; }
+#hyper-toggle[aria-pressed='true'] { color: var(--accent-ink); background: var(--green); border-color: var(--green); }
+#hyper-facts dd { overflow-wrap: anywhere; }
 .viewer-readout { max-width: min(640px, calc(100% - 40px)); }
 #viewer-status { margin: 0 0 4px; font-size: 12px; overflow-wrap: anywhere; }
 .readout { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; font: 12px var(--font-data); }

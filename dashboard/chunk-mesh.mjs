@@ -1,7 +1,7 @@
 // Block meshing without a renderer: face culling across loaded chunk borders,
 // per-face shading by normal, vertex ambient occlusion, and a separate
 // transparent buffer for glass, water and leaves. Output is plain typed arrays.
-import {blockStyle} from './block-colors.mjs?v=blocks-2';
+import {blockStyle} from './block-colors.mjs?v=blocks-3';
 
 export const OPAQUE=1,TRANSLUCENT=2,SHAPE=4,WATER=8,CROSS=16;
 const FLOOR=1;// reserved opaque id below the cut-away floor
@@ -40,6 +40,19 @@ export function prepareChunk(chunk,registry){
   }
   return prepared;
 }
+// Column tops of a prepared chunk, again after its blocks change.
+export function refreshTops(prepared){
+  prepared.tops.fill(-32768);const ys=[...prepared.sections.keys()].sort((a,b)=>b-a);
+  for(let i=0;i<256;i++)search:for(const sy of ys){const s=prepared.sections.get(sy);if(s.uniform){prepared.tops[i]=sy*16+15;break;}if(s.uniform===0)continue;for(let ly=15;ly>=0;ly--)if(s.ids[ly*256+i]){prepared.tops[i]=sy*16+ly;break search;}}
+}
+// Set one block of a prepared chunk (local x, z; absolute y). Call refreshTops when done.
+export function setBlockId(prepared,x,y,z,id){
+  const sy=y>>4;let s=prepared.sections.get(sy);
+  if(!s){if(!id)return;s={ids:new Uint16Array(4096)};prepared.sections.set(sy,s);}
+  else if(s.uniform!==undefined){if(s.uniform===id)return;s={ids:new Uint16Array(4096).fill(s.uniform)};prepared.sections.set(sy,s);}
+  s.ids[((y&15)*16+z)*16+x]=id;prepared.minY=Math.min(prepared.minY,sy*16);prepared.maxY=Math.max(prepared.maxY,sy*16+15);
+}
+export const copyChunk=p=>({...p,sections:new Map([...p.sections].map(([y,s])=>[y,s.ids?{ids:s.ids.slice()}:{...s}])),tops:p.tops.slice()});
 export function idAt(prepared,x,y,z){const s=prepared?.sections.get(y>>4);return !s?0:s.uniform??s.ids[((y&15)*16+z)*16+x];}
 
 // World of prepared chunks keyed by absolute chunk coordinate.

@@ -221,7 +221,7 @@ function facts(rows){
   }
 }
 function showCell(canvas,options){
-  cellPreview??=import('./cell-preview.mjs?v=area-4');
+  cellPreview??=import('./cell-preview.mjs?v=area-5');
   return cellPreview.then(module=>module.showCell(canvas,{radius:2,...options}));
 }
 function drawCell(token,options,empty='No blocks stored here.'){
@@ -378,7 +378,7 @@ function showBuilt(tile,published=false){
 }
 function closeBuildCard(){if(building)return;pendingBuild=null;$('build-card').hidden=true;showTarget(null);}
 let liveModule=null;
-const liveView=()=>liveModule??=import('./build-live.mjs?v=live-2');
+const liveView=()=>liveModule??=import('./build-live.mjs?v=live-3');
 function buildSteps(names){
   const list=$('build-steps');list.replaceChildren(...names.map(name=>{const li=document.createElement('li');li.textContent=name;li.append(document.createElement('small'));return li;}));
   return (index,state,note='')=>{const li=list.children[index];if(!li)return;li.dataset.state=state;li.querySelector('small').textContent=note;};

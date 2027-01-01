@@ -4,7 +4,7 @@
 // the generator's own data (browser_build.watcher), sent the moment it exists; nothing here is invented or shown
 // ahead of the build. The generator makes them seconds apart, so each layer waits for the one before it.
 import * as THREE from './assets/vendor/three/three.module.min.js';
-import {blockStyle} from './block-colors.mjs?v=blocks-2';
+import {blockStyle} from './block-colors.mjs?v=blocks-3';
 import {drawHud} from './build-hud.mjs?v=hud-1';
 
 const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
